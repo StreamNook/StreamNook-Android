@@ -1,7 +1,8 @@
 // Touch-first player surface: the video element plus a tap-driven glass control
 // overlay. No Plyr; hls.js runs via useMobileHlsEngine.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowClockwise, Bell, BellSlash, CaretLeft, ChatTeardropText, Columns, Gear, MoonStars, Pause, Play, Rows, Screencast, ShareNetwork, SpeakerHigh, SpeakerSlash, UsersThree, CaretDown, X, CornersIn, CornersOut } from 'phosphor-react';
+import { ArrowClockwise, Bell, BellSlash, CaretLeft, ChatTeardropText, Columns, Gear, MoonStars, Pause, Play, Rows, Scissors, Screencast, ShareNetwork, SpeakerHigh, SpeakerSlash, UsersThree, CaretDown, X, CornersIn, CornersOut } from 'phosphor-react';
+import { BAR_ORDER, barGiveWay, clipSlotShown, type BarSlot } from './playerBar';
 import { SubscribeBadge } from '../ui/menuIcons';
 import { shareText } from '../nativeBridge';
 import { mutedIncludes, setLiveAlert } from '../notifyChannels';
@@ -40,6 +41,8 @@ import { useChannelSheet } from '../watch/MobileChannelSheet';
 import { createZoomSurface, fillScale, registerZoomSurface, type ZoomSurface } from './videoFill';
 import { useZoomToFill } from './zoomToFill';
 import { ADS_NOTE, pill } from '../watch/verticalView';
+import { WatchTagArea } from '../watch/WatchTagArea';
+import { liveStreamTags, liveTagsApply } from '../../utils/streamTags';
 
 const CONTROLS_HIDE_MS = 3000;
 // Every bottom-bar glyph at one size, so no button out-pulls another.
@@ -87,10 +90,6 @@ const GIVE_WAY_SUBSCRIBE = 3;
 const GAP_SUB = 8;
 const GAP_METRICS = 8;
 
-/** The bottom bar's buttons, left to right: the most used at the right, under
- *  the thumb, Minimize last. Clip joins after Share once the phone clips land
- *  (the iPhone has it there already). */
-const BAR_ORDER = ['cast', 'share', 'mute', 'reload', 'settings', 'chat', 'rotate', 'minimize'] as const;
 
 /** Close video (SN-37): a bare glyph a step quieter than the name, as the
  *  header's other controls, in a 40 px target. */
@@ -312,6 +311,15 @@ export const MobilePlayer: React.FC<{
   const liveTitle = liveFacts.title || currentStream?.title || '';
   const liveCategory = liveFacts.game || currentStream?.game_name || '';
   const liveStartedAt = liveFacts.started || currentStream?.started_at;
+  // SN-298: the live stream's tags, from the channel state this player already
+  // watches (the row's while not known). Live Twitch only: a VOD, a clip, an
+  // offline room or another platform draws none; a live rewind keeps them.
+  const tagGate = { provider: streamProvider(currentStream), mediaType: currentMediaType, offlineRoom: offline };
+  const liveTags = liveStreamTags({ ...tagGate, stateTags: channelState?.tags, rowTags: currentStream?.tags });
+  const tagLine = liveTags && liveTags.length > 0 ? liveTags : null;
+  // Landscape full screen has the room: its scrim covers a tag line from the
+  // first frame for every live Twitch stream, so it never grows when tags land.
+  const tagScrim = liveTagsApply(tagGate);
 
   // A stream that arrived without its avatar (a lookup hiccup on open) gets
   // one repair, keyed so a second miss for the same channel does not loop.
@@ -348,6 +356,55 @@ export const MobilePlayer: React.FC<{
   const [togetherOpen, setTogetherOpen] = useState(false);
   const [castOpen, setCastOpen] = useState(false);
   const castOffered = useCastState().offered;
+  const signedIn = useAppStore((s) => s.isAuthenticated);
+  // The bottom bar: which buttons this stream shows, and what gives way on a narrow row
+  // (playerBar.ts). The free width is measured, the buttons' sizes are constants.
+  const clipShown = clipSlotShown({
+    signedIn,
+    twitch: !!currentStream && streamProv === 'twitch',
+    live: currentMediaType === 'live',
+    vod: !!vod,
+    offline,
+    clipPlaying: currentMediaType === 'clip',
+  });
+  const shownSlots: BarSlot[] = BAR_ORDER.filter((slot) => {
+    switch (slot) {
+      case 'cast':
+        return castOffered;
+      case 'share':
+        return !!currentStream;
+      case 'clip':
+        return clipShown;
+      case 'mute':
+      case 'reload':
+        return !vod;
+      case 'settings':
+        return true;
+      case 'chat':
+        return !!onToggleFullscreen;
+      case 'rotate':
+        return !!onRotate;
+      case 'minimize':
+        return !!onMinimize;
+    }
+  });
+  const barRowRef = useRef<HTMLDivElement | null>(null);
+  const barLeftRef = useRef<HTMLDivElement | null>(null);
+  const [barFree, setBarFree] = useState(Number.POSITIVE_INFINITY);
+  const hiddenSlots = barGiveWay(shownSlots, shownSlots.length + (onToggleLayout ? 1 : 0), barFree);
+  const shownCount = shownSlots.length;
+  useLayoutEffect(() => {
+    const row = barRowRef.current;
+    const left = barLeftRef.current;
+    if (!row || !left || typeof ResizeObserver === 'undefined') return;
+    // The video cluster's -ml-3 and the buttons' -mr-[13px] lend the row their width.
+    const measure = () => setBarFree(row.clientWidth - left.offsetWidth + (vod ? 12 : 0) + 13);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    observer.observe(left);
+    return () => observer.disconnect();
+  }, [vod, roomVod, castOffered, shownCount, controlsVisible]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -949,7 +1006,7 @@ export const MobilePlayer: React.FC<{
             aria-hidden
             className="absolute inset-x-0 top-0 pointer-events-none"
             style={{
-              height: immersive ? 'calc(var(--sn-safe-t, 0px) + 72px)' : 72,
+              height: immersive ? (tagScrim ? 'calc(var(--sn-safe-t, 0px) + 104px)' : 'calc(var(--sn-safe-t, 0px) + 72px)') : 72,
               background: 'linear-gradient(to bottom, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0.3) 60%, transparent 100%)',
             }}
           />
@@ -1074,9 +1131,14 @@ export const MobilePlayer: React.FC<{
                     {liveTitle && (
                       <div className="text-[13px] leading-[17px] text-white/85 truncate">{liveTitle}</div>
                     )}
-                    {liveCategory && (
-                      <div className="text-[12px] leading-4 text-white/70 truncate">{liveCategory}</div>
+                    {tagLine && !immersive ? (
+                      <WatchTagArea tags={tagLine} variant="inline" category={liveCategory} />
+                    ) : (
+                      liveCategory && (
+                        <div className="text-[12px] leading-4 text-white/70 truncate">{liveCategory}</div>
+                      )
                     )}
+                    {tagLine && immersive && <WatchTagArea tags={tagLine} variant="line" />}
                   </>
                 )}
               </div>
@@ -1134,11 +1196,11 @@ export const MobilePlayer: React.FC<{
               onTouch={scheduleHide}
             />
           )}
-          <div className="flex items-center justify-between">
+          <div ref={barRowRef} className="flex items-center justify-between">
           {vod ? (
             // Where LIVE sits on a live stream: the way back to the room when its
             // latest broadcast plays, then back and forward ten seconds and the speed.
-            <div className="-ml-3 flex shrink-0 items-center">
+            <div ref={barLeftRef} className="-ml-3 flex shrink-0 items-center">
               {roomVod && (
                 <button
                   onClick={(e) => {
@@ -1164,6 +1226,7 @@ export const MobilePlayer: React.FC<{
             /* A status, not a control: a dot and the word, no filled badge.
                Gone while playback has failed, which is not live. */
             <div
+              ref={barLeftRef}
               className={`flex shrink-0 items-center gap-[5px] ${state === 'error' ? 'opacity-0' : ''}`}
               role="img"
               aria-label="Live"
@@ -1184,8 +1247,21 @@ export const MobilePlayer: React.FC<{
               under the thumb, Minimize last. One list, so a change of order is
               one line (iPhone keeps the same list in PlayerChrome). */}
           <div className="flex min-w-0 items-center -mr-[13px]">
-            {BAR_ORDER.map((slot) => (
+            {BAR_ORDER.filter((slot) => !hiddenSlots.has(slot)).map((slot) => (
               <React.Fragment key={slot}>
+                {slot === 'clip' && clipShown && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void useAppStore.getState().createClip();
+                      scheduleHide();
+                    }}
+                    className="sn-bar-btn flex items-center justify-center text-white"
+                    aria-label="Create clip"
+                  >
+                    <Scissors size={BAR_ICON} />
+                  </button>
+                )}
                 {slot === 'cast' && (
                   <>
                   {/* Cast and mirroring, together: the two ways onto a TV. Only on

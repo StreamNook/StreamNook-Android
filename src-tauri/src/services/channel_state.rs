@@ -38,6 +38,7 @@ use crate::models::settings::AppState;
 use crate::models::stream::TwitchStream;
 use crate::services::account_automations::{self, LiveEdge};
 use crate::services::channel_relationship::{self, Relationship};
+use crate::services::charity::CharityCampaign;
 use crate::services::collaboration::{self, Collaboration};
 use crate::services::shared_chat::{self, SharedChat};
 use crate::services::twitch_service::TwitchService;
@@ -49,6 +50,9 @@ const POINTS_PERIOD: Duration = Duration::from_secs(60);
 const PINNED_PERIOD: Duration = Duration::from_secs(30);
 /// Follows and subs change through this app (set at once) or rarely elsewhere.
 const RELATIONSHIP_PERIOD: Duration = Duration::from_secs(10 * 60);
+/// A fundraiser's total moves as viewers donate; the Donate panel closing
+/// reads it again at once.
+const CHARITY_PERIOD: Duration = Duration::from_secs(2 * 60);
 /// How long a live answer from the watch session holds while Helix, which
 /// lists a new stream a minute or more late, still leaves the channel out.
 const LIVE_HINT_GRACE: Duration = Duration::from_secs(5 * 60);
@@ -148,6 +152,10 @@ pub struct ChannelState {
     /// while offline.
     pub title: Option<String>,
     pub game_name: Option<String>,
+    /// The live broadcast's tags, from the same poll: `None` while not known
+    /// (offline, a hint that did not know them, a signed-out poll whose tags
+    /// read failed), `Some([])` when known to be none.
+    pub tags: Option<Vec<String>>,
     pub viewers_at: Option<u64>,
     pub points: Option<ChannelPoints>,
     pub points_at: Option<u64>,
@@ -165,6 +173,10 @@ pub struct ChannelState {
     /// first answer.
     pub relationship: Option<Relationship>,
     pub relationship_at: Option<u64>,
+    /// The channel's Twitch Charity fundraiser; `None` when it runs none (or
+    /// before the first answer, which `charity_at` tells apart).
+    pub charity: Option<CharityCampaign>,
+    pub charity_at: Option<u64>,
     /// Numbers each pinned fetch as it starts. Fetches overlap (the poll, a
     /// refresh after a pin, the follow-up checks), and only the newest one to
     /// start may write, so a slow answer from before a pin can never put the
@@ -199,6 +211,7 @@ pub enum ChannelUpdate {
         started_at: Option<String>,
         title: Option<String>,
         game_name: Option<String>,
+        tags: Option<Vec<String>>,
         at: u64,
     },
     Points {
@@ -225,6 +238,11 @@ pub enum ChannelUpdate {
     Relationship {
         login: String,
         relationship: Option<Relationship>,
+        at: u64,
+    },
+    Charity {
+        login: String,
+        charity: Option<CharityCampaign>,
         at: u64,
     },
 }
@@ -310,7 +328,7 @@ pub fn start(app: AppHandle) {
             }
         }
     });
-    let relationships = inner;
+    let relationships = inner.clone();
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(RELATIONSHIP_PERIOD).await;
@@ -319,6 +337,18 @@ pub fn start(app: AppHandle) {
             }
             for login in fully_watched_logins(&relationships).await {
                 refresh_relationship(&relationships, &login, true).await;
+            }
+        }
+    });
+    let charity = inner;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(CHARITY_PERIOD).await;
+            if crate::services::window_visibility::phone_idle() {
+                continue;
+            }
+            for login in fully_watched_logins(&charity).await {
+                refresh_charity(&charity, &login, false).await;
             }
         }
     });
@@ -355,6 +385,7 @@ pub async fn watch(login: &str, channel_id: &str, live_only: bool) -> ChannelSta
                 refresh_points(&inner, &l).await;
                 refresh_pinned(&inner, &l).await;
                 refresh_bits(&inner, &l).await;
+                refresh_charity(&inner, &l, false).await;
             }
         });
     }
@@ -504,7 +535,8 @@ pub async fn note_live(row: &TwitchStream) {
 }
 
 /// Manual refresh of one section (`viewers`, `points`, `pinned`, `bits`,
-/// `relationship`) for a watched channel: after a pin, a claim, a spend.
+/// `relationship`, `charity`) for a watched channel: after a pin, a claim, a
+/// spend.
 pub async fn refresh(login: &str, section: &str) -> Result<(), String> {
     let inner = SERVICE.get().ok_or("channel state not started")?;
     let login = login.to_lowercase();
@@ -517,6 +549,7 @@ pub async fn refresh(login: &str, section: &str) -> Result<(), String> {
         "pinned" => refresh_pinned(inner, &login).await,
         "bits" => refresh_bits(inner, &login).await,
         "relationship" => refresh_relationship(inner, &login, true).await,
+        "charity" => refresh_charity(inner, &login, true).await,
         other => return Err(format!("unknown channel section: {other}")),
     }
     Ok(())
@@ -530,6 +563,8 @@ struct Live {
     started_at: Option<String>,
     title: Option<String>,
     game_name: Option<String>,
+    /// `None` while not known, `Some([])` when known to be none.
+    tags: Option<Vec<String>>,
 }
 
 /// A live row as the state stores it; empty fields read as unknown.
@@ -540,7 +575,52 @@ fn live_of(row: &TwitchStream) -> Live {
         started_at: some(&row.started_at),
         title: some(&row.title),
         game_name: some(&row.game_name),
+        tags: row.tags.clone(),
     }
+}
+
+/// Rows from Helix always know their tags (no tags is "none"); rows from the
+/// public GQL never ask for them, so theirs stay unknown until the public
+/// tags read answers.
+fn known_rows(rows: &mut [TwitchStream], from_helix: bool) {
+    if !from_helix {
+        return;
+    }
+    for row in rows.iter_mut() {
+        if row.tags.is_none() {
+            row.tags = Some(Vec::new());
+        }
+    }
+}
+
+/// A poll that does not know a live channel's tags keeps the ones already
+/// known for the same broadcast, so a public poll in a signed-in session never
+/// blanks them; a new broadcast starts unknown.
+fn carry_tags(prev: &ChannelState, now: &mut Live) {
+    if now.viewer_count.is_some() && now.tags.is_none() && prev.started_at == now.started_at {
+        now.tags = prev.tags.clone();
+    }
+}
+
+/// The live section a channel's state holds now.
+fn live_before(s: &ChannelState) -> Live {
+    Live {
+        viewer_count: s.viewer_count,
+        started_at: s.started_at.clone(),
+        title: s.title.clone(),
+        game_name: s.game_name.clone(),
+        tags: s.tags.clone(),
+    }
+}
+
+/// Writes a poll's live section into a channel's state.
+fn store_live(s: &mut ChannelState, now: Live, at: u64) {
+    s.viewer_count = now.viewer_count;
+    s.started_at = now.started_at;
+    s.title = now.title;
+    s.game_name = now.game_name;
+    s.tags = now.tags;
+    s.viewers_at = Some(at);
 }
 
 /// Writes a live answer from the watch session into a channel's state, held
@@ -556,6 +636,7 @@ fn apply_live_hint(s: &mut ChannelState, live: &Live, until: u64, at: u64) -> bo
     s.started_at = live.started_at.clone();
     s.title = live.title.clone();
     s.game_name = live.game_name.clone();
+    s.tags = live.tags.clone();
     s.viewers_at = Some(at);
     true
 }
@@ -580,6 +661,7 @@ fn publish_viewers(app: &AppHandle, login: String, l: Live, at: u64) {
             started_at: l.started_at,
             title: l.title,
             game_name: l.game_name,
+            tags: l.tags,
             at,
         },
     );
@@ -635,10 +717,19 @@ async fn refresh_viewers(inner: &Inner) {
         return;
     }
     let streams = match TwitchService::get_streams_by_user_ids(&ids).await {
-        Ok(streams) => streams,
+        Ok(mut streams) => {
+            known_rows(&mut streams, true);
+            streams
+        }
         // Signed out (Helix needs an account): the public GQL answers the same.
+        // Its rows carry no tags, so one public tags read (at most 3 s, its
+        // failure leaves them unknown) asks for them.
         Err(e) => match TwitchService::get_live_public(&ids, &[]).await {
-            Ok(streams) => streams,
+            Ok(mut streams) => {
+                known_rows(&mut streams, false);
+                crate::services::stream_tags::fill_public_tags(&mut streams).await;
+                streams
+            }
             Err(public) => {
                 debug!("[ChannelState] viewers: {e}; public: {public}");
                 return;
@@ -647,6 +738,16 @@ async fn refresh_viewers(inner: &Inner) {
     };
     let rows: HashMap<String, TwitchStream> = streams.into_iter().map(|s| (s.user_id.clone(), s)).collect();
     let live: HashMap<String, Live> = rows.iter().map(|(id, s)| (id.clone(), live_of(s))).collect();
+    // The stream pulse samples every answer, before the holds and the change
+    // filter below (a steady count is a sample too). A channel Helix left out
+    // is unknown here, not offline: the two-miss hold decides that.
+    for (login, id) in &by_login {
+        let answer = match live.get(id) {
+            Some(l) => crate::services::stream_pulse::Viewers::Live(l.viewer_count, l.started_at.clone()),
+            None => crate::services::stream_pulse::Viewers::Unknown,
+        };
+        crate::services::stream_pulse::note_viewers("twitch", login, answer);
+    }
     let at = now_secs();
     let mut changed: Vec<(String, Live)> = Vec::new();
     let mut went_live: Vec<TwitchStream> = Vec::new();
@@ -663,8 +764,9 @@ async fn refresh_viewers(inner: &Inner) {
     {
         let mut state = inner.state.write().await;
         for (login, id) in &by_login {
-            let now = live.get(id).cloned().unwrap_or_default();
+            let mut now = live.get(id).cloned().unwrap_or_default();
             if let Some(s) = state.get_mut(login) {
+                carry_tags(s, &mut now);
                 if now.viewer_count.is_some() {
                     s.live_hint_until = 0;
                 } else if held_by_hint(false, s.viewer_count.is_some(), s.live_hint_until, at) {
@@ -678,12 +780,7 @@ async fn refresh_viewers(inner: &Inner) {
                     s.viewers_at = Some(at);
                     continue;
                 }
-                let before = Live {
-                    viewer_count: s.viewer_count,
-                    started_at: s.started_at.clone(),
-                    title: s.title.clone(),
-                    game_name: s.game_name.clone(),
-                };
+                let before = live_before(s);
                 // The answer before this one (a hold or a hint also wrote it).
                 let before_at = s.viewers_at;
                 if before != now || !s.answered {
@@ -727,11 +824,7 @@ async fn refresh_viewers(inner: &Inner) {
                 }
                 s.answered = true;
                 s.live_confirmed = now.viewer_count.is_some();
-                s.viewer_count = now.viewer_count;
-                s.started_at = now.started_at;
-                s.title = now.title;
-                s.game_name = now.game_name;
-                s.viewers_at = Some(at);
+                store_live(s, now, at);
             }
         }
     }
@@ -759,6 +852,8 @@ async fn refresh_viewers(inner: &Inner) {
     }
     for (id, login) in &went_offline {
         crate::services::watch_session::on_polled_offline(&inner.app, id, login);
+        // Confirmed offline (after the two-miss hold): the pulse's count ends here.
+        crate::services::stream_pulse::note_viewers("twitch", login, crate::services::stream_pulse::Viewers::Offline);
     }
     let live_logins = live_logins(&*inner.state.read().await, &by_login);
     refresh_collab(inner, &by_login, &live_logins).await;
@@ -1164,6 +1259,43 @@ pub async fn refresh_all_bits() {
     }
 }
 
+/// The channel's Twitch Charity fundraiser. `fresh` skips the short cache (the
+/// Donate panel just closed). A failed read keeps what was held.
+async fn refresh_charity(inner: &Inner, login: &str, fresh: bool) {
+    if !inner.watched.read().await.contains_key(login) {
+        return;
+    }
+    let charity = match crate::services::charity::channel_campaign(login, fresh).await {
+        Ok(c) => c,
+        Err(e) => {
+            debug!("[ChannelState] charity for {login}: {e}");
+            return;
+        }
+    };
+    let at = now_secs();
+    let changed = {
+        let mut state = inner.state.write().await;
+        let Some(s) = state.get_mut(login) else { return };
+        let changed = s.charity_at.is_none() || s.charity != charity;
+        s.charity = charity.clone();
+        s.charity_at = Some(at);
+        changed
+    };
+    if changed {
+        emit(&inner.app, ChannelUpdate::Charity { login: login.to_string(), charity, at });
+    }
+}
+
+/// The Donate panel for `login` closed: read its total again now, so a
+/// donation just made shows without waiting for the next poll.
+pub fn charity_panel_closed(login: &str) {
+    let login = login.to_lowercase();
+    tauri::async_runtime::spawn(async move {
+        let Some(inner) = SERVICE.get() else { return };
+        refresh_charity(inner, &login, true).await;
+    });
+}
+
 async fn refresh_pinned(inner: &Inner, login: &str) {
     let channel_id = match inner.watched.read().await.get(login) {
         Some(w) => w.channel_id.clone(),
@@ -1312,6 +1444,7 @@ mod tests {
             started_at: Some("2026-10-20T18:00:03Z".into()),
             title: Some("back".into()),
             game_name: Some("Just Chatting".into()),
+            tags: None,
         }
     }
 
@@ -1450,5 +1583,151 @@ mod tests {
         assert!(poll.contains("s.live_confirmed = now.viewer_count.is_some();"));
         // The two-miss hold runs first, so an offline edge arrives only after the second miss.
         assert!(poll.find("hold_live(").unwrap() < poll.find("live_edge(").unwrap());
+    }
+
+    fn polled_row(tags: Option<&[&str]>) -> TwitchStream {
+        let mut row: TwitchStream = serde_json::from_value(json!({
+            "id": "s", "user_id": "1", "user_name": "A", "user_login": "a", "title": "t",
+            "viewer_count": 1, "game_name": "Art", "thumbnail_url": "", "started_at": "2026-11-23T10:00:00Z"
+        }))
+        .expect("a minimal stream row");
+        row.tags = tags.map(|t| t.iter().map(|s| s.to_string()).collect());
+        row
+    }
+
+    /// The source of one function: from its head to the first line that closes
+    /// it at `indent`. CRLF is normalized (the Windows checkout is CRLF).
+    fn body(src: &str, head: &str, indent: &str) -> String {
+        let src = src.replace("\r\n", "\n");
+        let start = src.find(head).unwrap_or_else(|| panic!("{head} not found"));
+        let close = format!("\n{indent}}}\n");
+        let end = src[start..].find(&close).unwrap_or_else(|| panic!("{head} never closes")) + start;
+        src[start..end].to_string()
+    }
+
+    #[test]
+    fn known_rows_by_source() {
+        // Fails without known_rows: unknown and none stay one value, and public rows would read "known none".
+        let mut helix = vec![polled_row(None), polled_row(Some(&["A"]))];
+        known_rows(&mut helix, true);
+        assert_eq!(helix[0].tags, Some(Vec::new()));
+        assert_eq!(helix[1].tags, Some(vec!["A".to_string()]));
+        let mut public = vec![polled_row(None)];
+        known_rows(&mut public, false);
+        assert_eq!(public[0].tags, None);
+    }
+
+    #[test]
+    fn live_of_passes_tags_through() {
+        // Fails without the `tags` copy in live_of: the poll would never see a tag edit.
+        assert!(live_of(&polled_row(Some(&["A"]))).tags == Some(vec!["A".to_string()]));
+        assert!(live_of(&polled_row(None)).tags.is_none());
+    }
+
+    #[test]
+    fn a_live_hint_writes_tags_only_when_it_knows_them() {
+        // Fails without the hint's write: a tagless hint wrote [] and blanked tagged streams for up to 5 minutes.
+        let mut s = ChannelState { answered: true, tags: Some(vec!["Old".into()]), ..Default::default() };
+        assert!(apply_live_hint(&mut s, &live_row(), 400, 100));
+        assert_eq!(s.tags, None, "a hint that does not know the tags writes unknown, never []");
+        let mut s = ChannelState { answered: true, ..Default::default() };
+        let known = Live { tags: Some(vec!["X".into()]), ..live_row() };
+        assert!(apply_live_hint(&mut s, &known, 400, 100));
+        assert_eq!(s.tags, Some(vec!["X".to_string()]));
+    }
+
+    #[test]
+    fn carry_tags_keeps_known_tags_through_a_public_poll() {
+        // Fails without carry_tags: a public fallback poll blanks the chips for a minute.
+        let prev = ChannelState {
+            viewer_count: Some(3),
+            started_at: Some("S1".into()),
+            tags: Some(vec!["A".into()]),
+            ..Default::default()
+        };
+        let mut same = Live { viewer_count: Some(4), started_at: Some("S1".into()), ..Default::default() };
+        carry_tags(&prev, &mut same);
+        assert!(same.tags == Some(vec!["A".to_string()]), "same broadcast carries");
+        let mut new_broadcast = Live { viewer_count: Some(4), started_at: Some("S2".into()), ..Default::default() };
+        carry_tags(&prev, &mut new_broadcast);
+        assert!(new_broadcast.tags.is_none(), "a new broadcast starts unknown");
+        let mut offline = Live::default();
+        carry_tags(&prev, &mut offline);
+        assert!(offline.tags.is_none(), "offline carries nothing");
+        let mut known = Live { viewer_count: Some(4), started_at: Some("S1".into()), tags: Some(Vec::new()), ..Default::default() };
+        carry_tags(&prev, &mut known);
+        assert!(known.tags == Some(Vec::new()), "a poll that knows the tags wins");
+    }
+
+    #[test]
+    fn live_before_and_store_live_round_trip() {
+        // Fails without the helpers: a `before` built without tags differs every poll, or stale tags stay stored.
+        let mut s = ChannelState::default();
+        let live = Live { tags: Some(vec!["A".into()]), ..live_row() };
+        store_live(&mut s, live.clone(), 77);
+        assert!(live_before(&s) == live);
+        assert_eq!(s.viewers_at, Some(77));
+        assert_eq!(s.tags, Some(vec!["A".to_string()]));
+        let retagged = Live { tags: Some(vec!["B".into()]), ..live.clone() };
+        assert!(live_before(&s) != retagged, "a tag-only change is a change");
+    }
+
+    #[test]
+    fn viewers_update_serializes_tags() {
+        // Fails without the field: the `viewers` section has no tags.
+        let update = ChannelUpdate::Viewers {
+            login: "a".into(),
+            viewer_count: Some(1),
+            started_at: None,
+            title: None,
+            game_name: None,
+            tags: Some(vec!["A".into()]),
+            at: 5,
+        };
+        let v = serde_json::to_value(&update).unwrap();
+        assert_eq!(v["section"], "viewers");
+        assert_eq!(v["tags"], json!(["A"]));
+        let unknown = ChannelUpdate::Viewers {
+            login: "a".into(),
+            viewer_count: Some(1),
+            started_at: None,
+            title: None,
+            game_name: None,
+            tags: None,
+            at: 5,
+        };
+        let v = serde_json::to_value(&unknown).unwrap();
+        assert!(v.get("tags").is_some_and(|t| t.is_null()), "unknown is sent as null");
+        let state = ChannelState { tags: Some(Vec::new()), ..Default::default() };
+        assert_eq!(serde_json::to_value(&state).unwrap()["tags"], json!([]));
+    }
+
+    #[test]
+    fn the_poll_uses_the_tag_helpers_on_the_right_arms() {
+        // Fails without the calls: a helper written but not called proves nothing; `true` on the public
+        // arm would mark unknown tags as none.
+        let poll = body(include_str!("channel_state.rs"), "async fn refresh_viewers(", "");
+        let public_arm = poll.find("Err(e) => match TwitchService::get_live_public(").expect("the public arm");
+        assert_eq!(poll.matches("known_rows(&mut streams, true)").count(), 1);
+        assert!(poll.find("known_rows(&mut streams, true)").unwrap() < public_arm);
+        assert_eq!(poll.matches("known_rows(&mut streams, false)").count(), 1);
+        assert!(poll.find("known_rows(&mut streams, false)").unwrap() > public_arm);
+        let shape = concat!(
+            "Ok(mut streams) => {\n",
+            "                known_rows(&mut streams, false);\n",
+            "                crate::services::stream_tags::fill_public_tags(&mut streams).await;\n",
+            "                streams\n",
+            "            }\n",
+            "            Err(public) => {\n",
+            "                debug!(\"[ChannelState] viewers: {e}; public: {public}\");\n",
+            "                return;\n",
+        );
+        assert!(poll.contains(shape), "the public arm reads tags after liveness and its failure path is unchanged");
+        for helper in ["carry_tags(s, &mut now);", "let before = live_before(s);", "store_live(s, now, at);", "s.live_confirmed = now.viewer_count.is_some();"] {
+            assert!(poll.contains(helper), "refresh_viewers lacks {helper}");
+        }
+        assert!(poll.find("s.live_confirmed = now.viewer_count.is_some();").unwrap() < poll.find("store_live(s, now, at);").unwrap());
+        let publish = body(include_str!("channel_state.rs"), "fn publish_viewers(", "");
+        assert!(publish.contains("tags: l.tags,"), "the event carries the live section's tags");
     }
 }

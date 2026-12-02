@@ -250,7 +250,7 @@ fn main_window_chrome(
     // (`icon_as_template`): three of the four macOS calls only exist on
     // macOS, so a plain chain would not compile on Windows.
     #[cfg(target_os = "macos")]
-    let builder = builder
+    let builder = crate::platform::writing_tools::without_writing_tools(builder)
         .decorations(true)
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
@@ -1272,6 +1272,26 @@ pub fn run() {
                     None => error!("[Main] No `main` window in the config"),
                 }
             }
+            // macOS builds the main window here too (tauri.macos.conf.json sets
+            // `create: false`): WebKit takes the Writing Tools switch only from
+            // the configuration a webview is created with, and setup runs on the
+            // main thread, where that configuration can be made
+            // (platform::writing_tools). Every property comes from the config.
+            #[cfg(target_os = "macos")]
+            {
+                let config = app.config().app.windows.iter().find(|w| w.label == "main").cloned();
+                match config {
+                    Some(config) => {
+                        if let Err(e) = crate::rt::WebviewWindowBuilder::from_config(app.handle(), &config)
+                            .map(crate::platform::writing_tools::without_writing_tools)
+                            .and_then(|builder| builder.build())
+                        {
+                            error!("[Main] Failed to create the main window: {e}");
+                        }
+                    }
+                    None => error!("[Main] No `main` window in the config"),
+                }
+            }
             let app_handle = app.handle().clone();
             // Mobile: resolve the app-private data dir once, up front, so every
             // file-based token/cookie/cache/settings store writes to a writable
@@ -1768,6 +1788,11 @@ pub fn run() {
             // the SAME `streamer-went-live` event so the notification UI is
             // shared. Started here (not earlier in setup) because it needs the
             // AppState, which only exists at this point.
+            // A Kick follow made on kick.com arrives without signing in again.
+            commands::provider_browse::start_kick_follow_resync(
+                app_handle.clone(),
+                app_state_for_provider_live.clone(),
+            );
             services::provider_live_service::start(app_handle.clone(), app_state_for_provider_live);
 
             // Who's-live polling for FAVOURITED channels, which may not be
@@ -2258,17 +2283,20 @@ pub fn run() {
             begin_twitch_web_login,
             finish_twitch_web_login,
             create_clip,
-            get_live_broadcast,
             create_vod_clip,
             clip_create,
             channel_media,
+            stream_clips,
             vod_replay_begin,
             vod_replay_tick,
             vod_replay_stop,
             my_clips_list,
             my_clips_forget,
-            begin_clip_edit,
-            finalize_clip,
+            clip_open,
+            clip_draft,
+            clip_finish,
+            clip_close,
+            clip_session_get,
             get_clip_render_status,
             delete_clip,
             twitch_start_device_login,
@@ -2281,6 +2309,10 @@ pub fn run() {
             open_twitch_login_window,
             // Two bodies: a desktop panel, and the phone's login overlay or sheet.
             open_subscribe_window,
+            // Twitch's Donate page for a channel's charity fundraiser; two
+            // bodies, like Subscribe.
+            open_charity_window,
+            channel_charity_campaign,
             #[cfg(any(desktop, target_os = "android"))]
             open_bits_window,
             #[cfg(desktop)]
@@ -2347,6 +2379,8 @@ pub fn run() {
             get_streams_by_game_id,
             get_streams_by_game_with_tags,
             category_tag_suggestions,
+            get_streams_by_tags,
+            search_stream_tags,
             get_clips_by_game,
             get_clips_by_broadcaster,
             get_clip_reactions,
@@ -2794,6 +2828,10 @@ pub fn run() {
             predict,
             watch_channel_poll_view,
             chat_top_stack,
+            watch_dock_layout,
+            watch_dock_edit,
+            services::stream_pulse::stream_pulse_watch,
+            services::stream_pulse::stream_pulse_view,
             lift_theme_palette,
             redeem_channel_reward,
             redeem_reward,
@@ -2949,6 +2987,7 @@ pub fn run() {
             watch_start,
             watch_stop,
             sleep_timer_start,
+            sleep_timer_extend,
             sleep_timer_cancel,
             sleep_timer_state,
             watch_open_room,
@@ -3068,16 +3107,33 @@ pub fn run() {
             #[cfg(mobile)]
             note_app_resumed,
             // The phone chat pane's tabs and its Add a chat sheet.
+            // The dock's working cards: the account's role in the watched channel.
+            #[cfg(mobile)]
+            commands::stream_manager::stream_manager_role,
+            #[cfg(mobile)]
+            commands::dock_cards::dock_command_pad,
+            #[cfg(mobile)]
+            commands::dock_cards::dock_command_pad_edit,
             #[cfg(mobile)]
             commands::chat_tabs::chat_tabs_get,
             #[cfg(mobile)]
             commands::chat_tabs::chat_tabs_sync_stream,
+            #[cfg(mobile)]
+            commands::chat_tabs::chat_tabs_set_chat_from,
+            #[cfg(mobile)]
+            commands::chat_tabs::get_chat_from_choices,
+            #[cfg(mobile)]
+            commands::chat_tabs::chat_from_suggest,
             #[cfg(mobile)]
             commands::chat_tabs::chat_tabs_add,
             #[cfg(mobile)]
             commands::chat_tabs::chat_tabs_remove,
             #[cfg(mobile)]
             commands::chat_tabs::chat_tabs_set_active,
+            #[cfg(mobile)]
+            commands::chat_tabs::chat_tabs_set_second,
+            #[cfg(mobile)]
+            commands::chat_tabs::chat_tabs_swap,
             #[cfg(mobile)]
             commands::chat_tabs::chat_tabs_connect,
             #[cfg(mobile)]
@@ -3112,6 +3168,7 @@ pub fn run() {
             // Cross-platform channel links (one streamer, several platforms)
             get_channel_links,
             update_channel_link,
+            set_chat_from,
             probe_channel_links,
 
             // Resub notification commands

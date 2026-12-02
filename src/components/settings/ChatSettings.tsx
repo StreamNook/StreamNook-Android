@@ -13,6 +13,8 @@ import { useAccountRosterStore } from '../../stores/accountRosterStore';
 // settings stop offering knobs that quietly do nothing.
 import { IS_MOBILE } from '../../utils/platform';
 import { setSettingsFields } from '../../utils/settingsFields';
+import { readHoverPauseConfig, RESUME_DELAYS_MS } from '../../utils/hoverPause';
+import { useSettingsFieldDraft } from './useSettingsFieldDraft';
 import PanelChannelList from '../plugins/PanelChannelList';
 import { Tooltip } from '../ui/Tooltip';
 import { Dropdown } from '../ui/Dropdown';
@@ -33,7 +35,7 @@ import { sideChatMin } from '../../mobile/watch/sideChat';
 import { useNameColorAdjust } from '../../hooks/useNameColor';
 import { CURRENCY_OPTIONS } from '../../services/currencyService';
 import { EVENT_CATEGORIES, EVENT_TEMPLATE_EXAMPLES, PROVIDER_CATEGORY_LABELS, PROVIDER_EVENT_CATEGORIES } from '../overlay/overlayConfig';
-import type { ChatEventCategory, ChatEventSettings, CommandFilter } from '../../types';
+import type { ChatEventCategory, ChatEventSettings, CommandFilter, PauseOn } from '../../types';
 import { MentionPinsBlock } from '../mentions/MentionPins';
 import { SAMPLE_PINS } from './pinSamples';
 import { Minus, Plus } from 'phosphor-react';
@@ -67,6 +69,8 @@ import limerinoLogo from '../../assets/limerino-logo.png';
 import jilchatLogo from '../../assets/jilchat-logo.png';
 import bchatLogo from '../../assets/bchat-logo.png';
 import { badgeFoldLimit } from '../../utils/badgeFold';
+import { BadgeOrderSettings } from './BadgeOrderSettings';
+import { resetBadgeVisibility, useBadgeOrderResetArrow } from './badgeOrderEditor';
 import { useSmileyStyle } from './useSmileyStyle';
 import { SmileyStylePicker } from './SmileyStylePicker';
 
@@ -456,24 +460,6 @@ const HiddenNameEditor = ({
 
 const PROVIDER_LABELS: Record<string, string> = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok' };
 
-/** Add-on badge services, by the lowercase id each resolved badge carries. */
-const BADGE_PROVIDERS: { id: string; label: string }[] = [
-  { id: 'streamnook', label: 'StreamNook' },
-  { id: '7tv', label: '7TV' },
-  { id: 'ffz', label: 'FFZ' },
-  { id: 'bttv', label: 'BTTV' },
-  { id: 'chatterino', label: 'Chatterino' },
-  { id: 'homies', label: 'Homies' },
-  { id: 'homies-custom', label: 'Homies custom' },
-  { id: 'moltorino', label: 'Moltorino' },
-  { id: 'limerino', label: 'Limerino' },
-  { id: 'jilchat', label: 'JilChat' },
-  { id: 'bchat', label: 'bChat' },
-  { id: 'chatsen', label: 'Chatsen' },
-  { id: 'chatty', label: 'Chatty' },
-  { id: 'dankchat', label: 'DankChat' },
-];
-
 /** The chat clients' own icons, bundled like the Badges gallery's. */
 const SERVICE_ICONS: Record<string, string> = {
   streamnook: streamNookMark,
@@ -520,6 +506,9 @@ function replySoundChoice(cd: { reply_sound?: string; mention_sound_replies?: bo
   return cd.mention_sound_replies === false ? 'none' : 'same';
 }
 
+/** Hover pause's "Resume after" choices: 0.25s, 0.5s, 0.75s, 1s, 2.5s, 5s. */
+const RESUME_AFTER_OPTIONS = RESUME_DELAYS_MS.map((ms) => ({ value: String(ms), label: `${ms / 1000}s` }));
+
 const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {}) => {
   const livePreview = !IS_MOBILE && !hidePlacement;
   useRequestSettingsWide(livePreview);
@@ -542,6 +531,19 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
   // platform's roster row): a row for a surface or platform it lacks is simply
   // not drawn.
   const caps = useClientCapabilities();
+  // Chat Behavior's chat_render rows write one path each (never the whole
+  // group, which a popout's stale copy would write back): what the viewer just
+  // chose shows until that write is answered.
+  const hoverPauseDraft = useSettingsFieldDraft<PauseOn>('chat_render.pause_on');
+  const resumeAfterDraft = useSettingsFieldDraft<number>('chat_render.pause_resume_ms');
+  const smoothDraft = useSettingsFieldDraft<boolean>('chat_render.smooth_scroll_on_resume');
+  const scrollbackDraft = useSettingsFieldDraft<number>('chat_render.message_buffer_cap');
+  const hoverCfg = readHoverPauseConfig(settings.chat_render);
+  const hoverOn = (hoverPauseDraft.draft ?? hoverCfg.mode) === 'hover';
+  const resumeAfter = resumeAfterDraft.draft ?? hoverCfg.resumeMs;
+  const smoothOn = smoothDraft.draft ?? settings.chat_render?.smooth_scroll_on_resume ?? true;
+  const scrollbackMax = IS_MOBILE ? 300 : 1000;
+  const scrollback = Math.min(scrollbackMax, scrollbackDraft.draft ?? settings.chat_render?.message_buffer_cap ?? 100);
   // Twitch's roster row says true on every build; before the roster answers it
   // is assumed, so the Twitch line never blinks in.
   const twitchWatch = useAccountRosterStore((s) => s.roster?.main.find((a) => a.id === 'twitch')?.can_watch ?? true);
@@ -587,6 +589,9 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
   const [pictureAnimationHover, setPictureAnimationHover] = useState<ProfilePictureAnimation | null>(null);
   const [pictureSourceHover, setPictureSourceHover] = useState<ProfilePictureSource | null>(null);
   const [foldPreview, setFoldPreview] = useState<number | null>(null);
+  // The Badge order row's arrow resets the order only; the services' switches
+  // reset with the Add-on badges arrow.
+  const badgeOrderReset = useBadgeOrderResetArrow();
   const pictureSource = profilePictureSource(settings.cosmetics?.profile_picture_source);
   const savedPictureAnimation = (settings.cosmetics?.profile_picture_animation ??
     DEFAULT_PROFILE_PICTURE_ANIMATION) as ProfilePictureAnimation;
@@ -697,9 +702,11 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
     chat_dock_switcher: stored?.chat_dock_switcher,
     username_colon: stored?.username_colon,
   };
-  const badgeProviderHidden = (id: string) => cd.hidden_badge_providers.includes(id);
-  const toggleBadgeProvider = (id: string) =>
-    void editSettingsList('chat_design.hidden_badge_providers', { op: 'toggle', value: id });
+  // The Add-on badges arrow covers the master switch and every badge service
+  // (their switches sit in the Badge order list); Rust resets the services.
+  const addonMasterReset = resetFor(['chat_design.show_third_party_badges', true]);
+  const addonBadgesReset =
+    addonMasterReset || cd.hidden_badge_providers.length > 0 ? () => resetBadgeVisibility(addonMasterReset) : undefined;
 
   // The stored group goes first so a field `cd` does not list (the ones the
   // Moderation tab owns: slider steps and length, line buttons) survives a
@@ -787,12 +794,6 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
       chat_blend: { ...settings.chat_blend, ...patch },
     });
 
-  const setRender = (patch: Partial<NonNullable<typeof settings.chat_render>>) =>
-    updateSettings({
-      ...settings,
-      chat_render: { ...settings.chat_render, ...patch },
-    });
-
   const setCosmetics = (patch: Partial<NonNullable<typeof settings.cosmetics>>) =>
     updateSettings({
       ...settings,
@@ -873,6 +874,66 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
                     enabled={settings.chat_auto_hide ?? false}
                     onChange={() =>
                       updateSettings({ ...settings, chat_auto_hide: !(settings.chat_auto_hide ?? false) })
+                    }
+                  />
+                }
+              />
+            </SubControls>
+          )}
+        </SettingsRow>
+        <SettingsRow
+          title="Vertical screens"
+          onReset={resetFor(['vertical_screens.enabled', false])}
+          description="When the window is taller than it is wide, only the video and chat stay on screen: the video fills the width and chat fills the space underneath, whatever Position says."
+          help="Made for a monitor turned on its side: maximize StreamNook there and the stream sits on top with chat below, while the title bar and sidebar tuck away and slide back in when you move to the top or left edge. It follows the window's shape, so a tall window on a wide screen gets it too, and going back to a wide window puts everything back. Hidden chat stays hidden, and Compact View keeps its own layout. While the window is tall, the aspect-ratio lock stands down, since chat takes whatever the video leaves."
+          control={
+            <Toggle
+              enabled={settings.vertical_screens?.enabled ?? false}
+              onChange={() =>
+                updateSettings({
+                  ...settings,
+                  vertical_screens: { ...settings.vertical_screens, enabled: !(settings.vertical_screens?.enabled ?? false) },
+                })
+              }
+            />
+          }
+        >
+          {(settings.vertical_screens?.enabled ?? false) && (
+            <SubControls>
+              <SubControl
+                title="Hide title bar"
+                description="Slides down when you move to the top edge."
+                onReset={resetFor(['vertical_screens.hide_title_bar', true])}
+                control={
+                  <Toggle
+                    enabled={settings.vertical_screens?.hide_title_bar ?? true}
+                    onChange={() =>
+                      updateSettings({
+                        ...settings,
+                        vertical_screens: {
+                          ...settings.vertical_screens,
+                          hide_title_bar: !(settings.vertical_screens?.hide_title_bar ?? true),
+                        },
+                      })
+                    }
+                  />
+                }
+              />
+              <SubControl
+                title="Hide sidebar"
+                description="Slides in when you move to the left edge."
+                onReset={resetFor(['vertical_screens.hide_sidebar', true])}
+                control={
+                  <Toggle
+                    enabled={settings.vertical_screens?.hide_sidebar ?? true}
+                    onChange={() =>
+                      updateSettings({
+                        ...settings,
+                        vertical_screens: {
+                          ...settings.vertical_screens,
+                          hide_sidebar: !(settings.vertical_screens?.hide_sidebar ?? true),
+                        },
+                      })
                     }
                   />
                 }
@@ -1545,8 +1606,8 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           onReset={resetFor(['chat_events.hidden_provider_events', []])}
           description="Turn event kinds off per platform."
         >
-          {/* The same rule and indent as the other switch lists (Services under
-              Add-on badges), one titled group per platform. */}
+          {/* The same rule and indent as the other switch lists, one titled
+              group per platform. */}
           <SubControls>
             {(Object.keys(PROVIDER_EVENT_CATEGORIES) as Array<keyof typeof PROVIDER_EVENT_CATEGORIES>).filter(canWatch).map((provider) => (
               <div key={provider} className="w-full space-y-2">
@@ -2025,9 +2086,9 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
 
         <SettingsRow
           title="Add-on badges"
-          onReset={resetFor(['chat_design.show_third_party_badges', true])}
+          onReset={addonBadgesReset}
           description="Badges from 7TV, FFZ, Chatterino, Homies, Limerino, JilChat and the other badge services, plus StreamNook membership badges."
-          help="Services turns individual badge services off. My badge takes your StreamNook badge off your own name on your screen, for clean screenshots."
+          help="Badge order below turns single services on or off. My badge takes your StreamNook badge off your own name on your screen, for clean screenshots."
           control={
             <Toggle
               enabled={cd.show_third_party_badges}
@@ -2037,18 +2098,6 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         >
           {cd.show_third_party_badges && (
             <SubControls>
-              <SubControl
-                title="Services"
-                onReset={resetFor(['chat_design.hidden_badge_providers', []])}
-                stacked
-                control={
-                  <SwitchList
-                    items={BADGE_PROVIDERS.map((p) => ({ id: p.id, label: p.label, mark: <ServiceMark id={p.id} size={14} /> }))}
-                    isOn={(id) => !badgeProviderHidden(id)}
-                    onToggle={toggleBadgeProvider}
-                  />
-                }
-              />
               <SubControl
                 title="My badge"
                 onReset={resetFor(['chat_design.show_own_streamnook_badge', true])}
@@ -2061,6 +2110,24 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
               />
             </SubControls>
           )}
+        </SettingsRow>
+
+        <SettingsRow
+          title="Badge order"
+          onReset={badgeOrderReset}
+          description={
+            IS_MOBILE
+              ? 'The order badges sit in next to names, left to right. Drag a handle to move one, or tap two handles to swap them.'
+              : 'The order badges sit in next to names, left to right. Drag a handle to move one, or click two handles to swap them.'
+          }
+          help="Twitch's own badges (Kick's and YouTube's on their rows) move as one block. A service you turn off keeps its place for when you turn it back on. User cards and profiles follow this order. With Badges before +N set, your StreamNook badge and then the add-on badges furthest left stay out of the +N."
+        >
+          <BadgeOrderSettings
+            showBadges={cd.show_badges}
+            showAddons={cd.show_third_party_badges}
+            foldLimit={badgeFoldLimit(cd.badge_fold_limit)}
+            serviceMark={(id) => <ServiceMark id={id} size={14} />}
+          />
         </SettingsRow>
 
         <SettingsRow
@@ -3365,7 +3432,11 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
 
       <SettingsSection
         label="Chat Behavior"
-        description="Deleted messages, shared chat, scrolling, and how much chat is kept."
+        description={
+          caps.hover_pause
+            ? 'Deleted messages, shared chat, hover pause and scrolling, and how much chat is kept.'
+            : 'Deleted messages, shared chat, scrolling, and how much chat is kept.'
+        }
       >
         <SettingsRow
           title="Deleted messages"
@@ -3412,23 +3483,47 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           }
         />
 
+        {caps.hover_pause && (
+          <SettingsRow
+            title="Hover pause"
+            onReset={resetFor(['chat_render.pause_on', 'scroll']) && (() => hoverPauseDraft.write('scroll'))}
+            description="Chat also pauses while your mouse is over it, then picks up again on its own once you move away or keep still. Scrolling up always pauses chat."
+            control={<Toggle enabled={hoverOn} onChange={() => hoverPauseDraft.write(hoverOn ? 'scroll' : 'hover')} />}
+          >
+            {hoverOn && (
+              <SubControls>
+                <SubControl
+                  title="Resume after"
+                  onReset={resetFor(['chat_render.pause_resume_ms', 750]) && (() => resumeAfterDraft.write(750))}
+                  description="How long chat waits after your mouse stops or leaves before it moves again."
+                  stacked
+                  control={
+                    <SegmentedSelect<string>
+                      value={String(resumeAfter)}
+                      onChange={(value) => resumeAfterDraft.write(Number(value))}
+                      options={RESUME_AFTER_OPTIONS}
+                    />
+                  }
+                />
+              </SubControls>
+            )}
+          </SettingsRow>
+        )}
+
         <SettingsRow
           title="Smooth resume"
-          onReset={resetFor(['chat_render.smooth_scroll_on_resume', true])}
-          description={`Animates the scroll back to the bottom when you ${IS_MOBILE ? 'tap' : 'click'} Resume; auto-scroll for new messages stays instant.`}
-          control={
-            <Toggle
-              enabled={settings.chat_render?.smooth_scroll_on_resume ?? true}
-              onChange={() =>
-                setRender({ smooth_scroll_on_resume: !(settings.chat_render?.smooth_scroll_on_resume ?? true) })
-              }
-            />
+          onReset={resetFor(['chat_render.smooth_scroll_on_resume', true]) && (() => smoothDraft.write(true))}
+          description={
+            caps.hover_pause
+              ? 'Animates the scroll back to the bottom when you click Resume or a hover pause ends; auto-scroll for new messages stays instant.'
+              : `Animates the scroll back to the bottom when you ${IS_MOBILE ? 'tap' : 'click'} Resume; auto-scroll for new messages stays instant.`
           }
+          control={<Toggle enabled={smoothOn} onChange={() => smoothDraft.write(!smoothOn)} />}
         />
 
         <SettingsRow
-          title={`Scrollback: ${Math.min(IS_MOBILE ? 300 : 1000, settings.chat_render?.message_buffer_cap ?? 100)} messages`}
-          onReset={resetFor(['chat_render.message_buffer_cap', 100])}
+          title={`Scrollback: ${scrollback} messages`}
+          onReset={resetFor(['chat_render.message_buffer_cap', 100]) && (() => scrollbackDraft.write(100))}
           description={
             IS_MOBILE
               ? 'How many messages each chat keeps to scroll back through. Phones stop at 300: more than that costs memory and smoothness with nothing extra to see.'
@@ -3438,10 +3533,10 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           <input
             type="range"
             min="50"
-            max={IS_MOBILE ? 300 : 1000}
+            max={scrollbackMax}
             step="10"
-            value={Math.min(IS_MOBILE ? 300 : 1000, settings.chat_render?.message_buffer_cap ?? 100)}
-            onChange={(e) => setRender({ message_buffer_cap: parseInt(e.target.value, 10) })}
+            value={scrollback}
+            onChange={(e) => scrollbackDraft.write(parseInt(e.target.value, 10))}
             className="w-full accent-accent cursor-pointer"
           />
         </SettingsRow>

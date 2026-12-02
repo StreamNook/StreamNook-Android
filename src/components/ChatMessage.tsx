@@ -23,6 +23,7 @@ const EMOTE_TOOLTIP_DELAY_MS = 60;
 import { computePaintStyle, getBadgeImageUrl, pickPaintLayerImage, queueCosmeticForCaching } from '../services/seventvService';
 import { StyledChatName } from './chat/StyledChatName';
 import { ChatBadgeIcons, type ResolvedTwitchBadge } from './chat/ChatBadgeIcons';
+import { rankForStored, type BadgeOrderRank } from '../utils/badgeOrder';
 import { visibleChatterBadges } from '../utils/chatterBadges';
 import { badgeFoldLimit } from '../utils/badgeFold';
 import { usePinStore } from '../stores/pinStore';
@@ -879,6 +880,7 @@ function UsernameWithCosmetics({
   userOverrides,
   paintShadowMode,
   onUsernameClick,
+  rank,
 }: {
   username: string;
   userIdProp: string | null;
@@ -886,6 +888,8 @@ function UsernameWithCosmetics({
   userOverrides: Parameters<typeof getDisplayedName>[2];
   paintShadowMode: Parameters<typeof computePaintStyle>[2];
   onUsernameClick: ChatMessageProps['onUsernameClick'];
+  /** The row's badge order, from the ChatMessage that draws this name. */
+  rank: BadgeOrderRank;
 }) {
   // Battery Saver or Freeze emotes draws the paint's first frame (utils/lowPower).
   const stillPaints = useStillChat();
@@ -941,6 +945,7 @@ function UsernameWithCosmetics({
             thirdPartyBadges={EMPTY_THIRD_PARTY}
             streamNookMemberId={null}
             keyPrefix="recipient"
+            rank={rank}
           />
         </span>
       )}
@@ -980,6 +985,11 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
   // previously re-rendered every mounted row - memo does not gate a
   // component's own hook-driven updates).
   const chatDesign = useAppStore((s) => s.settings.chat_design);
+  // The viewer's badge order (SN-296), from the read above: no store
+  // subscription per row. Keyed by the stored array; `rankForStored` gives
+  // the same object for the same order, so a settings reread with an
+  // unchanged order changes no badge strip's props.
+  const badgeRank = useMemo(() => rankForStored(chatDesign?.badge_order), [chatDesign?.badge_order]);
   const chatBlend = useAppStore((s) => s.settings.chat_blend);
   const chatCustomization = useAppStore((s) => s.settings.chat_customization);
   const chatHighlights = useAppStore((s) => s.settings.chat_highlights);
@@ -2735,6 +2745,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
             onBadgeClick={onBadgeClick}
             foldLimit={foldLimit}
             keyPrefix="ev0"
+            rank={badgeRank}
           />
         </span>
       );
@@ -2905,6 +2916,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
             onBadgeClick={onBadgeClick}
             foldLimit={foldLimit}
             keyPrefix="ev1"
+            rank={badgeRank}
           />
         </span>
       );
@@ -3023,6 +3035,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
             onBadgeClick={onBadgeClick}
             foldLimit={foldLimit}
             keyPrefix="ev2"
+            rank={badgeRank}
           />
         </span>
       );
@@ -3106,6 +3119,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
             onBadgeClick={onBadgeClick}
             foldLimit={foldLimit}
             keyPrefix="ev3"
+            rank={badgeRank}
           />
         </span>
       );
@@ -3192,6 +3206,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
               userOverrides={userOverrides}
               paintShadowMode={paintShadowMode}
               onUsernameClick={onUsernameClick}
+              rank={badgeRank}
             />
           );
         } else {
@@ -3296,7 +3311,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
                 </span>
                 {(giftRecipientsExpanded ? giftRecipients : giftRecipients.slice(0, 8)).map((r, i, arr) => (
                   <span key={r.userId}>
-                    <UsernameWithCosmetics username={r.userName} userIdProp={r.userId} displayName={r.displayName} userOverrides={userOverrides} paintShadowMode={paintShadowMode} onUsernameClick={onUsernameClick} />
+                    <UsernameWithCosmetics username={r.userName} userIdProp={r.userId} displayName={r.displayName} userOverrides={userOverrides} paintShadowMode={paintShadowMode} onUsernameClick={onUsernameClick} rank={badgeRank} />
                     {i < arr.length - 1 ? <span>, </span> : null}
                   </span>
                 ))}
@@ -3346,6 +3361,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
             onBadgeClick={onBadgeClick}
             foldLimit={foldLimit}
             keyPrefix="ev4"
+            rank={badgeRank}
           />
         </span>
       );
@@ -3480,8 +3496,8 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
   // A pin is on screen for a while and never flashes.
   if (pinned) animationClass = '';
 
-  // Alternating row backgrounds are handled in CSS (.chat-striped > row:nth-child)
-  // so they cost zero React re-renders. See ChatMessageList + globals.css.
+  // Alternating row backgrounds are the row's data-stripe, fixed per message by
+  // ChatMessageList (utils/chatStripes), so they cost no re-render here.
 
   // Build border class based on settings
   // Divider anchored to the TOP of each message instead of the bottom. That
@@ -3847,6 +3863,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
                 onBadgeClick={onBadgeClick}
                 foldLimit={foldLimit}
                 keyPrefix="badge"
+                rank={badgeRank}
               />
             </span>
           ) : null}
@@ -3872,7 +3889,8 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
                     replies, as the row's Reply button says (SN-264). */}
                 <span
                     style={{ ...(actionTextStyle === usernameStyle ? null : usernameStyle), fontWeight: 700 }}
-                    className="cursor-pointer hover:underline inline-block"
+                    // Whole or ellipsized, never split mid-word (as StyledChatName).
+                    className="cursor-pointer hover:underline inline-block max-w-full whitespace-nowrap [overflow:clip] text-ellipsis align-baseline"
                     onClick={(e) => {
                       const userId = clickUserId;
                       const displayName = parsed.displayName || parsed.tags.get('display-name') || parsed.username;

@@ -36,10 +36,11 @@ import { behindLiveFromEdge, edgeTargetForGap, resolveLiveEdgeGap } from '../../
 import { Logger } from '../../utils/logger';
 import { recoverFromSequenceMismatch } from '../../utils/hlsSequenceMismatch';
 import { isCodecFailure } from '../../utils/codecFailure';
-import { createStallReporter, reportSegment } from './linkAdapt';
+import { createStallReporter, reportFirstFrame, reportLoad, reportSegment } from './linkAdapt';
 import { SEAM_MAX_SECS, learnedLLCushion, rememberLLCushion } from '../../utils/llCushion';
 import { streamProvider } from '../../utils/streamProvider';
 import { resyncOnResume } from './pausePolicy';
+import { unpauseBehaviorOf } from '../../utils/pausePark';
 import { takeViewerPause } from './viewerPause';
 import { isMainParked } from '../appPresence';
 
@@ -374,6 +375,11 @@ export function useMobileHlsEngine(videoRef: React.RefObject<HTMLVideoElement | 
       // A start the app was sent to the background during is judged once it
       // is back on screen, not while a hidden WebView holds playback.
       let firstFrame = false;
+      // This build is a new load: Rust watches for its first frame and, on a
+      // phone in Auto, measures the link and starts lower when none comes. Every
+      // rebuild (a fallback, a timed reload, after a long pause, after a
+      // restart) passes through here, so each gets its own number.
+      const loadId = reportLoad();
       const armStartGiveUp = () => {
         startGiveUpTimer = window.setTimeout(() => {
           startGiveUpTimer = null;
@@ -506,7 +512,7 @@ export function useMobileHlsEngine(videoRef: React.RefObject<HTMLVideoElement | 
         // rebuild a failed load takes, not a stale playhead. Same URL, so an
         // audio-only stream stays audio-only. The core's own park flag counts
         // too: its timer and this one start a moment apart.
-        if (!vodStart && !frozen && (resyncOnResume(pausedAt, Date.now(), pauseChosen) || isMainParked())) {
+        if (!vodStart && !frozen && (resyncOnResume(pausedAt, Date.now(), pauseChosen, unpauseBehaviorOf(useAppStore.getState().settings.video_player) === 'live') || isMainParked())) {
           Logger.info(
             `[MobilePlayer] ${pauseChosen ? 'paused past the live window' : 'interrupted'} for ${Math.round(
               (Date.now() - (pausedAt ?? Date.now())) / 1000,
@@ -534,6 +540,7 @@ export function useMobileHlsEngine(videoRef: React.RefObject<HTMLVideoElement | 
           firstFrame = true;
           clearTimer(startGiveUpTimer);
           startGiveUpTimer = null;
+          reportFirstFrame(loadId);
         }
         // Playing again earns the next failure its full set of reloads.
         reloads = 0;
@@ -545,8 +552,10 @@ export function useMobileHlsEngine(videoRef: React.RefObject<HTMLVideoElement | 
         // Spinner only. The earning gate is deliberately untouched here: a
         // rebuffer is not a pause.
         Logger.debug('[MobilePlayer] buffer stall (earning gate unchanged)');
-        // A seek or the first load is not the link's doing.
-        if (!video.paused && !video.seeking && video.currentTime > 0) stalls.begin();
+        // A seek or the first load is not the link's doing: no stall before this
+        // build's first frame (the low-latency path seeks to the live start
+        // before anything shows, so the playhead alone cannot tell).
+        if (firstFrame && !video.paused && !video.seeking && video.currentTime > 0) stalls.begin();
         setState('stalled');
         // A rebuffer that never moves on is a dead stream. Judged by the
         // playhead, not by a timer alone: a backgrounded WebView fires timers

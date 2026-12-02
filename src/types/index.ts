@@ -109,6 +109,11 @@ export interface VideoPlayerSettings {
    *  read at launch on Windows, so a change applies on the next start. Typed
    *  in Rust. */
   media_keys?: boolean;
+  /** What playing a paused LIVE stream does (SN-247, SN-302). 'resume' (default)
+   *  picks up where you paused, and jumps to live once the pause has outlived
+   *  the stream's window (about 30 seconds). 'live' always jumps to the live
+   *  edge. A VOD always resumes. Typed in Rust. */
+  unpause_behavior?: 'resume' | 'live';
   /** Volume moved per wheel notch, 0.01-0.25. Default 0.05. */
   wheel_volume_step?: number;
   /** Reopen a VOD where you left off. Default true. Typed in Rust. */
@@ -421,6 +426,13 @@ export interface ChatDesignSettings {
   // 'ffz', 'bttv', 'chatterino', 'homies', 'moltorino', 'chatsen', 'chatty',
   // 'dankchat', 'limerino', 'jilchat', 'bchat'). Default none.
   hidden_badge_providers?: string[];
+  // The viewer's badge order (SN-296): badge tier ids, left to right
+  // ('platform', '7tv', the chat clients, 'streamnook';
+  // src/utils/badgeTierOrder.json). Empty or absent is the default order.
+  // Rust owns it with hidden_badge_providers: both change only through
+  // edit_settings_list (move, swap, reset) and reset_settings, never through
+  // updateSettings. Default [].
+  badge_order?: string[];
   // Your own StreamNook badge beside your name on this screen (chat rows,
   // profile headers). False leaves it out here only, for clean screenshots;
   // others still see it. Default true.
@@ -966,6 +978,46 @@ export interface ChatBurstSettings {
   vary_repeats?: boolean;
 }
 
+// One docked widget (services/watch_dock.rs DockWidget). Strings, so a list from a newer
+// version still loads: kinds as `watch_dock.rs` KINDS names them (older `you_here`,
+// `live_pulse`, `together` and `sleep_timer` read as the card they joined); size `small`,
+// `medium`, `large`.
+export interface DockWidget {
+  kind: string;
+  size: string;
+}
+
+// Chat's share of each large-window layout's split (0.1 to 0.9), as the viewer dragged it.
+// Absent is the layout's default (the fold on an iPhone Duo). A and B: chat's share of the
+// usable width; D and upright: of the height under the picture's top. Layout C uses
+// `fullscreen_chat.width`. Mirrored in models/settings.rs.
+export interface WatchDockSplits {
+  a?: number;
+  b?: number;
+  d?: number;
+  upright?: number;
+  // Two chats at once: the top room's share of the chat column (0.25 to 0.75).
+  chats?: number;
+}
+
+// The large-window layouts (the open iPhone Duo, iPad) and the widget dock.
+// Mirrored in models/settings.rs (WatchDockSettings).
+export interface WatchDockSettings {
+  // `auto`, `a` (picture and widgets beside chat), `b` (cinema), `c` (chat over the
+  // picture) or `d` (stacked). Default `auto`.
+  arrangement?: string;
+  splits?: WatchDockSplits;
+  // The drag handle on each layout's split. Default true.
+  handle?: boolean;
+  // The docked widgets in order; absent is the fresh install's dock.
+  widgets?: DockWidget[];
+  // Where a prediction or poll goes: `dock` (the default) or `chat`.
+  live_cards?: string;
+  // The Commands card's pinned commands in order (`builtin:<name>`, `custom:<trigger>`);
+  // absent is the fresh install's pad. Written only by Rust (`dock_command_pad_edit`).
+  commands?: string[];
+}
+
 // What counts as a mention of you, and which chats keep them quiet.
 // Mirrored in models/settings.rs (MentionSettings).
 export interface MentionSettings {
@@ -1095,7 +1147,17 @@ export interface ChatRenderSettings {
   // Max messages held in the local buffer per channel. Default 100.
   // Range 50-1000. Larger = more scrollback at memory cost.
   message_buffer_cap?: number;
+  // Hover pause (desktop): 'hover' also pauses chat while the mouse moves over
+  // it. Default 'scroll' (only scrolling up pauses). Read through
+  // utils/hoverPause.ts readHoverPauseConfig, which snaps any other value.
+  pause_on?: PauseOn;
+  // How long chat waits after the mouse stops or leaves before it moves again,
+  // in ms: 250, 500, 750, 1000, 2500 or 5000. Default 750. A number.
+  pause_resume_ms?: number;
 }
+
+/** What pauses chat: scrolling up only, or also a mouse moving over it. */
+export type PauseOn = 'scroll' | 'hover';
 
 export interface ImageUploaderSettings {
   // Paste upload (desktop): an image pasted into the message box uploads.
@@ -1448,6 +1510,9 @@ export interface MultiNookTileMeta {
   live: boolean;
   title: string | null;
   game_name: string | null;
+  /** The live stream's tags as Rust knows them; null when not known (offline,
+   *  or a signed-out row whose tags could not be read), which keeps the slot's. */
+  tags: string[] | null;
   broadcaster_type: string | null;
   /** The channel's account, looked up once per session: fills a saved grid's
    *  missing id and name and replaces an expired avatar. */
@@ -1457,7 +1522,7 @@ export interface MultiNookTileMeta {
 }
 
 /** How MultiNook arranges its tiles (Rust: models/settings.rs MultiNookLayoutMode). */
-export type MultiNookLayoutMode = 'grid' | 'main_row' | 'main_column';
+export type MultiNookLayoutMode = 'grid' | 'main_row' | 'main_column' | 'sliced';
 
 /** The MultiNook layout (Rust: MultiNookLayout). */
 export interface MultiNookLayout {
@@ -1496,6 +1561,7 @@ export interface MultiNookSlot {
   loadError?: boolean;       // Ephemeral: the proxy failed to start (offline/unreachable). Not persisted.
   offline?: boolean;         // Ephemeral: Rust's live check (Twitch tiles) says the channel is not streaming; undefined until it answers. Not persisted.
   title?: string;            // Ephemeral: current stream title, refreshed from Helix while the grid is open. Not persisted, since a saved title goes stale the moment the streamer edits it.
+  tags?: string[];           // Ephemeral: the live stream's tags (multi-nook://meta), drawn under a full tile's title. Not persisted, like the title.
   broadcasterType?: string;  // Ephemeral: 'partner' | 'affiliate' | ''. Drives the verified mark on the tile. Resolved from helix/users, which every slot-creating path already calls.
   raid?: MultiNookRaid;      // Ephemeral: the channel this tile's streamer raided. Covers the tile with a card until dismissed. Not persisted.
   startedCap?: number | null; // Ephemeral: the small-tile cap this tile's stream was started under (null = its own quality). A change means a restart. Not persisted.
@@ -1768,6 +1834,8 @@ export interface DiscordPresenceSettings {
   app_name: 'streamnook' | 'platform';
   idle_mode: 'phrases' | 'custom' | 'hidden';
   idle_text: string;
+  /** Off clears the status while the app runs only in the tray. */
+  show_in_tray: boolean;
 }
 
 export interface Settings {
@@ -1776,6 +1844,16 @@ export interface Settings {
   // When chat_placement is 'left' or 'right', hide the docked chat and reveal it
   // on hover toward that edge (it slides in and the player flexes to make room).
   chat_auto_hide?: boolean;
+  // Vertical screens: while the window is taller than it is wide, the player
+  // runs the full width at 16:9 and chat fills the space under it, whatever
+  // chat_placement says (unless that is 'hidden'). Off unless chosen. While
+  // that layout is on, the title bar and the sidebar tuck away and come back
+  // on hover, unless switched off here (both default on).
+  vertical_screens?: {
+    enabled?: boolean;
+    hide_title_bar?: boolean;
+    hide_sidebar?: boolean;
+  };
   // Chat brought up over the video in the player's full screen (the chat
   // button or C). Same WebView, no second window: the docked chat panel is
   // lifted above Plyr's fullscreen layer as a translucent column.
@@ -1830,6 +1908,8 @@ export interface Settings {
   cosmetics?: CosmeticsSettings;
   chat_burst?: ChatBurstSettings;
   mentions?: MentionSettings;
+  /** The large-window layouts and the widget dock (the open iPhone Duo, iPad). */
+  watch_dock?: WatchDockSettings;
   /** Account automations. Backend-owned (models/automations.rs): changed only through the automations commands, never a settings patch. */
   automations?: Automations;
   /** Automation preferences, written field by field. */
@@ -2000,6 +2080,10 @@ export interface ChannelLinkGroup {
   /** `provider:channel` members kept linked but left out of this streamer's
    *  combined feed (the chat header's platform marks). */
   hidden?: string[];
+  /** `provider:channel` of the member whose chat this streamer's chat panel
+   *  shows and sends to, whichever platform is watched. Absent = Combined.
+   *  Backend-owned: written only by the `set_chat_from` command. */
+  chat_from?: string;
 }
 
 /** Merging other platforms' chat into the normal chat panel. Mirrors
@@ -2290,6 +2374,9 @@ export interface ChannelState {
   /** The live broadcast's title and category; null while offline. */
   title: string | null;
   game_name: string | null;
+  /** The live broadcast's tags: null while not known (offline, a hint, or a
+   *  signed-out poll whose tags read failed), `[]` when known to have none. */
+  tags: string[] | null;
   viewers_at: number | null;
   points: ChannelPoints | null;
   points_at: number | null;
@@ -2306,6 +2393,30 @@ export interface ChannelState {
    *  null until the first answer. */
   relationship: ChannelRelationship | null;
   relationship_at: number | null;
+  /** The channel's Twitch Charity fundraiser; null when it runs none (or
+   *  before the first answer, which `charity_at` tells apart). */
+  charity: CharityCampaign | null;
+  charity_at: number | null;
+}
+
+/** A channel's Twitch Charity fundraiser, ready to show (Rust
+ *  `charity::CharityCampaign`; every string is built in Rust). */
+export interface CharityCampaign {
+  id: string;
+  charity_name: string;
+  charity_logo_url: string | null;
+  /** Raised so far, in the currency's smallest unit. */
+  raised: number;
+  goal: number | null;
+  currency: string;
+  /** "$2,031.00", as twitch.tv writes it. */
+  raised_text: string;
+  /** "$10,000.00"; null without a goal. */
+  goal_text: string | null;
+  /** 0 to 100 toward the goal; null without a goal. */
+  percent: number | null;
+  /** "$2,031.00 raised of $10,000.00", or "$2,031.00 raised" without a goal. */
+  progress_text: string;
 }
 
 /** One changed section, the payload of the `channel-state` event. */
@@ -2317,13 +2428,15 @@ export type ChannelStateUpdate =
       started_at: string | null;
       title: string | null;
       game_name: string | null;
+      tags: string[] | null;
       at: number;
     }
   | { section: 'points'; login: string; points: ChannelPoints | null; at: number }
   | { section: 'bits'; login: string; bits: ChannelBitsFace | null; at: number }
   | { section: 'pinned'; login: string; pinned: unknown[]; at: number }
   | { section: 'collab'; login: string; collab: Collaboration | null; shared_chat: SharedChat | null; at: number }
-  | { section: 'relationship'; login: string; relationship: ChannelRelationship | null; at: number };
+  | { section: 'relationship'; login: string; relationship: ChannelRelationship | null; at: number }
+  | { section: 'charity'; login: string; charity: CharityCampaign | null; at: number };
 
 /** One channel's bulk hype-train status, as Rust reports it. */
 export interface HypeTrainBulkStatus {

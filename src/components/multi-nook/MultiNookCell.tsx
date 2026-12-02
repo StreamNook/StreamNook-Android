@@ -7,6 +7,8 @@ import { CODEC_UNPLAYABLE, useMultiNookPlayer } from './useMultiNookPlayer';
 import { usemultiNookStore } from '../../stores/multiNookStore';
 import { useContextMenuStore } from '../../stores/contextMenuStore';
 import { useAppStore } from '../../stores/AppStore';
+import { useClipSessionStore } from '../../stores/clipSessionStore';
+import { isMainWindow } from '../../utils/platform';
 import { buildProviderUrl } from '../../utils/streamProvider';
 import { qualityLabel } from '../../utils/quality';
 import { prepareSettingsMenu } from '../../utils/plyrSettingsMenu';
@@ -26,7 +28,9 @@ import { playerOverlayButtonOn } from '../../utils/playerOverlayButtons';
 import { PlayerVolumeOsd } from '../PlayerVolumeOsd';
 import { useVolumeOsd } from '../../hooks/useVolumeOsd';
 import StreamTitleWithEmojis from '../StreamTitleWithEmojis';
+import StreamTagChips from '../StreamTagChips';
 import { Tooltip } from '../ui/Tooltip';
+import { DonateButton } from '../charity/DonateButton';
 import { LiveAlertBell } from '../LiveAlertBell';
 import { TwitchVerifiedMark } from '../ui/TwitchGlyph';
 import { ProviderLogo } from '../ProviderLogo';
@@ -87,10 +91,14 @@ const clearPendingTileClick = () => {
   }
 };
 
+/** A tag chip on a tile opens the Tag page for that tag (it leaves the tile's
+ *  full screen itself). */
+const openTagFromTile = (tag: string) => useAppStore.getState().openTagPage([tag]);
+
 const MultiNookCellInner: React.FC<MultiNookCellProps> = ({ slot, cssOrder, gridSpanClass = '', customStyle = {}, isMaximized = false, sizeTier = 'full', canMakeMain = false }) => {
   const full = sizeTier === 'full';
   const mini = sizeTier === 'mini';
-  const { id, provider, channelLogin, channelName, channelId, volume, muted, isFocused, streamUrl, isMinimized = false, loadError, profileImageUrl, title, broadcasterType, raid } = slot;
+  const { id, provider, channelLogin, channelName, channelId, volume, muted, isFocused, streamUrl, isMinimized = false, loadError, profileImageUrl, title, tags, broadcasterType, raid } = slot;
   // Actions only, so read them without subscribing. A bare `usemultiNookStore()`
   // here subscribed this tile to the WHOLE store, which meant any mutation
   // (including a volume drag on a sibling tile) re-rendered every tile in the
@@ -127,12 +135,14 @@ const MultiNookCellInner: React.FC<MultiNookCellProps> = ({ slot, cssOrder, grid
   // so unmuting restores the focus/mute mix that was playing before. Selector
   // subscription: the tile only re-renders when the flag itself flips.
   const isAllMuted = usemultiNookStore((s) => s.isAllMuted);
+  // The clip editor's preview has the speaker while it is open (like mute-all, never saved).
+  const clipEditorOpen = useClipSessionStore((s) => s.state.view !== null) && isMainWindow();
 
   const { videoRef, playerRef, isPlaying, isBuffering, error } = useMultiNookPlayer({
     streamUrl,
     streamId: id,
     volume,
-    muted: muted || isAllMuted,
+    muted: muted || isAllMuted || clipEditorOpen,
     isMinimized,
   });
 
@@ -275,6 +285,8 @@ const MultiNookCellInner: React.FC<MultiNookCellProps> = ({ slot, cssOrder, grid
     subscriberBadgePending,
     handleSubscribeClick,
     offersMembership,
+    charity,
+    handleDonateClick,
   } = useChannelSocial({
     provider: provider ?? 'twitch',
     userId: channelId,
@@ -913,6 +925,15 @@ const MultiNookCellInner: React.FC<MultiNookCellProps> = ({ slot, cssOrder, grid
                 </p>
               </Tooltip>
             )}
+            {/* The live stream's tags (SN-298), under the title like the solo
+                player's, on full Twitch tiles that are live. Each chip is a
+                button, so the tile's click and double-click handlers leave it
+                alone; the overlay here takes pointer events. */}
+            {full && (provider ?? 'twitch') === 'twitch' && slot.offline !== true && !loadError && !!tags && tags.length > 0 && (
+              <div className="mt-1 min-w-0">
+                <StreamTagChips tags={tags} look="glass" onOpen={openTagFromTile} />
+              </div>
+            )}
           </div>
 
           {/* Controls Overlay - Top Right */}
@@ -999,6 +1020,17 @@ const MultiNookCellInner: React.FC<MultiNookCellProps> = ({ slot, cssOrder, grid
                     )}
                   </button>
                 </Tooltip>
+            )}
+            {/* Donate, while the channel runs a Twitch Charity fundraiser. */}
+            {showSubscribeButton && charity && (
+              <DonateButton
+                campaign={charity}
+                onClick={() => void handleDonateClick()}
+                className={glassButton}
+                markSize={16}
+                side="top"
+                iconOnly
+              />
             )}
 
             {/* Make main: swap places with the large tile; sound and chat follow. */}

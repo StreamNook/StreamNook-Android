@@ -1,0 +1,6987 @@
+[
+  {
+    "name": "duo_wide_fresh_install",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [
+        "hype_train"
+      ],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 137.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 147.0,
+            "width": 451.0,
+            "height": 98.0
+          }
+        },
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 255.0,
+            "width": 451.0,
+            "height": 123.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "duo_wide_hype_train_running",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 139.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 149.0,
+            "width": 451.0,
+            "height": 99.0
+          }
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 258.0,
+            "width": 451.0,
+            "height": 66.0
+          }
+        }
+      ],
+      "folded": [
+        "streamer"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "duo_camera_leading",
+    "request": {
+      "widgets": null,
+      "width": 367.0,
+      "height": 412.0,
+      "form": "",
+      "idle": [
+        "hype_train"
+      ],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 367.0,
+            "height": 152.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 162.0,
+            "width": 367.0,
+            "height": 106.0
+          }
+        },
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 278.0,
+            "width": 367.0,
+            "height": 134.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 367.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "ipad_13_columns",
+    "request": {
+      "widgets": null,
+      "width": 816.0,
+      "height": 562.0,
+      "form": "",
+      "idle": [
+        "hype_train"
+      ],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 816.0,
+            "height": 215.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 225.0,
+            "width": 816.0,
+            "height": 140.0
+          }
+        },
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 375.0,
+            "width": 816.0,
+            "height": 187.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 816.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "lone_small_draws_medium",
+    "request": {
+      "widgets": [
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 300.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 116.0
+          }
+        },
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 126.0,
+            "width": 451.0,
+            "height": 174.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "points_inline",
+        "drop"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "large_shrinks_then_folds",
+    "request": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "large"
+        },
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        }
+      ],
+      "width": 451.0,
+      "height": 300.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "large"
+        },
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "large",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 246.0
+          }
+        }
+      ],
+      "folded": [
+        "streamer",
+        "points"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 256.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "free_row_offered",
+    "request": {
+      "widgets": [
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        }
+      ],
+      "width": 451.0,
+      "height": 420.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "points",
+          "size": "small",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 221.0,
+            "height": 160.0
+          }
+        },
+        {
+          "kind": "sound",
+          "size": "small",
+          "rect": {
+            "x": 231.0,
+            "y": 0.0,
+            "width": 220.0,
+            "height": 160.0
+          }
+        }
+      ],
+      "folded": [],
+      "free": {
+        "x": 0.0,
+        "y": 170.0,
+        "width": 451.0,
+        "height": 250.0
+      },
+      "pills": [],
+      "owns": [
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "all_kinds_share_the_spare",
+    "request": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 900.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 200.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 210.0,
+            "width": 451.0,
+            "height": 130.0
+          }
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 350.0,
+            "width": 451.0,
+            "height": 76.0
+          }
+        },
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 436.0,
+            "width": 451.0,
+            "height": 172.0
+          }
+        },
+        {
+          "kind": "sound",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 618.0,
+            "width": 451.0,
+            "height": 124.0
+          }
+        }
+      ],
+      "folded": [],
+      "free": {
+        "x": 0.0,
+        "y": 752.0,
+        "width": 451.0,
+        "height": 148.0
+      },
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "measured_heights",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [
+        "hype_train"
+      ],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {
+        "drops": 150.0,
+        "streamer": 118.5
+      }
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 190.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 200.0,
+            "width": 451.0,
+            "height": 124.0
+          }
+        }
+      ],
+      "folded": [
+        "streamer"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "empty_dock",
+    "request": {
+      "widgets": [],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [],
+      "cells": [],
+      "folded": [],
+      "free": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 451.0,
+        "height": 378.0
+      },
+      "pills": [],
+      "owns": [],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "too_short_for_a_row",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 100.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [],
+      "folded": [
+        "drops",
+        "points",
+        "hype_train",
+        "streamer"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 451.0,
+        "height": 100.0
+      },
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "withheld",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 30.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "poll",
+          "id": "poll-1",
+          "phase": "open",
+          "hidden": false
+        }
+      ],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [],
+      "folded": [
+        "drops",
+        "points",
+        "hype_train",
+        "streamer"
+      ],
+      "pills": [],
+      "live_in_chat": true,
+      "withheld": true,
+      "owns": [],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "editing_shows_idle",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [
+        "hype_train",
+        "drops"
+      ],
+      "editing": true,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "idle": true,
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 139.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 149.0,
+            "width": 451.0,
+            "height": 99.0
+          }
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium",
+          "idle": true,
+          "rect": {
+            "x": 0.0,
+            "y": 258.0,
+            "width": 451.0,
+            "height": 66.0
+          }
+        }
+      ],
+      "folded": [
+        "streamer"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "all_idle_still_draws",
+    "request": {
+      "widgets": [
+        {
+          "kind": "hype_train",
+          "size": "small"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [
+        "hype_train",
+        "drops"
+      ],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "hype_train",
+          "size": "medium",
+          "idle": true,
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 101.0
+          }
+        },
+        {
+          "kind": "drops",
+          "size": "large",
+          "resized": true,
+          "idle": true,
+          "rect": {
+            "x": 0.0,
+            "y": 111.0,
+            "width": 451.0,
+            "height": 267.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "hype",
+        "drop"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "prediction_takes_over",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "prediction",
+          "id": "prediction-1",
+          "phase": "open",
+          "hidden": false
+        }
+      ],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [],
+      "folded": [],
+      "live": {
+        "kind": "prediction",
+        "id": "prediction-1",
+        "pill": false,
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 451.0,
+          "height": 324.0
+        }
+      },
+      "pills": [
+        "drops",
+        "points",
+        "hype_train",
+        "streamer"
+      ],
+      "pills_rect": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "owns": [
+        "prediction",
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "takeover_without_room_for_pills",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 220.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "poll",
+          "id": "poll-1",
+          "phase": "open",
+          "hidden": false
+        }
+      ],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [],
+      "folded": [
+        "drops",
+        "points",
+        "hype_train",
+        "streamer"
+      ],
+      "live": {
+        "kind": "poll",
+        "id": "poll-1",
+        "pill": false,
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 451.0,
+          "height": 220.0
+        }
+      },
+      "pills": [],
+      "owns": [
+        "poll"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "poll_hidden_until_result",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "poll",
+          "id": "poll-1",
+          "phase": "open",
+          "hidden": true
+        }
+      ],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 54.0,
+            "width": 451.0,
+            "height": 153.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 217.0,
+            "width": 451.0,
+            "height": 107.0
+          }
+        }
+      ],
+      "folded": [
+        "hype_train",
+        "streamer"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "live": {
+        "kind": "poll",
+        "id": "poll-1",
+        "pill": true,
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 451.0,
+          "height": 44.0
+        }
+      },
+      "pills": [],
+      "owns": [
+        "poll",
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "prediction_waiting",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "prediction",
+          "id": "prediction-1",
+          "phase": "waiting",
+          "hidden": false
+        }
+      ],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 54.0,
+            "width": 451.0,
+            "height": 153.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 217.0,
+            "width": 451.0,
+            "height": 107.0
+          }
+        }
+      ],
+      "folded": [
+        "hype_train",
+        "streamer"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "live": {
+        "kind": "prediction",
+        "id": "prediction-1",
+        "pill": true,
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 451.0,
+          "height": 44.0
+        }
+      },
+      "pills": [],
+      "owns": [
+        "prediction",
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "prediction_result",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "prediction",
+          "id": "prediction-1",
+          "phase": "result",
+          "hidden": true
+        }
+      ],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 54.0,
+            "width": 451.0,
+            "height": 153.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 217.0,
+            "width": 451.0,
+            "height": 107.0
+          }
+        }
+      ],
+      "folded": [
+        "hype_train",
+        "streamer"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "live": {
+        "kind": "prediction",
+        "id": "prediction-1",
+        "pill": true,
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 451.0,
+          "height": 44.0
+        }
+      },
+      "pills": [],
+      "owns": [
+        "prediction",
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "live_cards_in_chat",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "prediction",
+          "id": "prediction-1",
+          "phase": "open",
+          "hidden": false
+        }
+      ],
+      "live_cards": "chat",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 139.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 149.0,
+            "width": 451.0,
+            "height": 99.0
+          }
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 258.0,
+            "width": 451.0,
+            "height": 66.0
+          }
+        }
+      ],
+      "folded": [
+        "streamer"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "live_in_chat": true,
+      "owns": [
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "short_dock_keeps_the_card_in_chat",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 150.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "poll",
+          "id": "poll-1",
+          "phase": "open",
+          "hidden": false
+        }
+      ],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [],
+      "folded": [
+        "drops",
+        "points",
+        "hype_train",
+        "streamer"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 451.0,
+        "height": 150.0
+      },
+      "pills": [],
+      "live_in_chat": true,
+      "owns": [
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "poll_first_order",
+    "request": {
+      "widgets": null,
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "prediction",
+          "id": "prediction-1",
+          "phase": "open",
+          "hidden": false
+        },
+        {
+          "kind": "poll",
+          "id": "poll-1",
+          "phase": "open",
+          "hidden": false
+        }
+      ],
+      "live_cards": "",
+      "order": "poll-first",
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [],
+      "folded": [],
+      "live": {
+        "kind": "poll",
+        "id": "poll-1",
+        "pill": false,
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 451.0,
+          "height": 324.0
+        }
+      },
+      "pills": [
+        "drops",
+        "points",
+        "hype_train",
+        "streamer"
+      ],
+      "pills_rect": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "live_in_chat": true,
+      "owns": [
+        "poll",
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "upright_strip",
+    "request": {
+      "widgets": null,
+      "width": 645.0,
+      "height": 132.0,
+      "form": "strip",
+      "idle": [
+        "hype_train"
+      ],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 354.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "small",
+          "rect": {
+            "x": 364.0,
+            "y": 0.0,
+            "width": 172.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 546.0,
+            "y": 0.0,
+            "width": 354.0,
+            "height": 132.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 900.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "upright_strip_two_cards_fill",
+    "request": {
+      "widgets": [
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        }
+      ],
+      "width": 645.0,
+      "height": 132.0,
+      "form": "strip",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "points",
+          "size": "small",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 317.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "sound",
+          "size": "small",
+          "rect": {
+            "x": 327.0,
+            "y": 0.0,
+            "width": 318.0,
+            "height": 132.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "points_inline"
+      ],
+      "content_width": 645.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "upright_strip_with_a_prediction",
+    "request": {
+      "widgets": null,
+      "width": 645.0,
+      "height": 132.0,
+      "form": "strip",
+      "idle": [],
+      "editing": false,
+      "live": [
+        {
+          "kind": "prediction",
+          "id": "prediction-1",
+          "phase": "open",
+          "hidden": false
+        }
+      ],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 354.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "small",
+          "rect": {
+            "x": 364.0,
+            "y": 0.0,
+            "width": 172.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium",
+          "rect": {
+            "x": 546.0,
+            "y": 0.0,
+            "width": 354.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 910.0,
+            "y": 0.0,
+            "width": 354.0,
+            "height": 132.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "live_in_chat": true,
+      "owns": [
+        "drop",
+        "points_inline",
+        "hype"
+      ],
+      "content_width": 1264.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "bars_hold_pills",
+    "request": {
+      "widgets": null,
+      "width": 0.0,
+      "height": 0.0,
+      "form": "pills",
+      "idle": [
+        "hype_train"
+      ],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [],
+      "folded": [],
+      "pills": [
+        "drops",
+        "points",
+        "streamer"
+      ],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 0.0,
+      "gallery": [
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "unknown_and_repeated_kinds",
+    "request": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "small"
+        },
+        {
+          "kind": "future_kind",
+          "size": "huge"
+        },
+        {
+          "kind": "drops",
+          "size": "large"
+        },
+        {
+          "kind": "POINTS",
+          "size": ""
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "future_kind",
+          "size": "huge"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "large",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 223.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 233.0,
+            "width": 451.0,
+            "height": 145.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice2_kinds_on_an_ipad",
+    "request": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "emote_board",
+          "size": "medium"
+        },
+        {
+          "kind": "mentions",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "clips",
+          "size": "medium"
+        }
+      ],
+      "width": 816.0,
+      "height": 900.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "emote_board",
+          "size": "medium"
+        },
+        {
+          "kind": "mentions",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "clips",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "streamer",
+          "size": "large",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 816.0,
+            "height": 380.0
+          }
+        },
+        {
+          "kind": "emote_board",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 390.0,
+            "width": 816.0,
+            "height": 170.0
+          }
+        },
+        {
+          "kind": "mentions",
+          "size": "small",
+          "rect": {
+            "x": 0.0,
+            "y": 570.0,
+            "width": 403.0,
+            "height": 170.0
+          }
+        },
+        {
+          "kind": "sound",
+          "size": "small",
+          "rect": {
+            "x": 413.0,
+            "y": 570.0,
+            "width": 403.0,
+            "height": 170.0
+          }
+        },
+        {
+          "kind": "clips",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 750.0,
+            "width": 816.0,
+            "height": 150.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "mention_arrival"
+      ],
+      "content_width": 816.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "second_chat_large_on_the_duo",
+    "request": {
+      "widgets": [
+        {
+          "kind": "second_chat",
+          "size": "large"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "second_chat",
+          "size": "large"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "second_chat",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 211.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "small",
+          "rect": {
+            "x": 0.0,
+            "y": 221.0,
+            "width": 221.0,
+            "height": 157.0
+          }
+        },
+        {
+          "kind": "sound",
+          "size": "small",
+          "rect": {
+            "x": 231.0,
+            "y": 221.0,
+            "width": 220.0,
+            "height": 157.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice2_large_forms_shrink_then_fold",
+    "request": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "clips",
+          "size": "large"
+        },
+        {
+          "kind": "second_chat",
+          "size": "large"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "clips",
+          "size": "large"
+        },
+        {
+          "kind": "second_chat",
+          "size": "large"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 166.0
+          }
+        },
+        {
+          "kind": "clips",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 176.0,
+            "width": 451.0,
+            "height": 148.0
+          }
+        }
+      ],
+      "folded": [
+        "second_chat"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice2_idle_until_data",
+    "request": {
+      "widgets": [
+        {
+          "kind": "emote_board",
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [
+        "emote_board",
+        "clips"
+      ],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "emote_board",
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "sound",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 154.0
+          }
+        },
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 164.0,
+            "width": 451.0,
+            "height": 214.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "mentions_own_the_arrival_card",
+    "request": {
+      "widgets": [
+        {
+          "kind": "mentions",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "mentions",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "mentions",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 157.0
+          }
+        },
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 167.0,
+            "width": 451.0,
+            "height": 211.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "mention_arrival",
+        "drop"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice2_strip",
+    "request": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "second_chat",
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "size": "small"
+        }
+      ],
+      "width": 645.0,
+      "height": 132.0,
+      "form": "strip",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "second_chat",
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "size": "small"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 354.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "sound",
+          "size": "small",
+          "rect": {
+            "x": 364.0,
+            "y": 0.0,
+            "width": 172.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "second_chat",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 546.0,
+            "y": 0.0,
+            "width": 354.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "mentions",
+          "size": "small",
+          "rect": {
+            "x": 910.0,
+            "y": 0.0,
+            "width": 172.0,
+            "height": 132.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "mention_arrival"
+      ],
+      "content_width": 1082.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice2_pills",
+    "request": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "size": "medium"
+        },
+        {
+          "kind": "mentions",
+          "size": "small"
+        },
+        {
+          "kind": "clips",
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "second_chat",
+          "size": "large"
+        }
+      ],
+      "width": 0.0,
+      "height": 0.0,
+      "form": "pills",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "size": "medium"
+        },
+        {
+          "kind": "mentions",
+          "size": "small"
+        },
+        {
+          "kind": "clips",
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "second_chat",
+          "size": "large"
+        }
+      ],
+      "cells": [],
+      "folded": [],
+      "pills": [
+        "streamer",
+        "emote_board",
+        "mentions",
+        "clips",
+        "sound",
+        "second_chat"
+      ],
+      "owns": [
+        "mention_arrival"
+      ],
+      "content_width": 0.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "merged_kinds_read_as_their_card",
+    "request": {
+      "widgets": [
+        {
+          "kind": "you_here",
+          "size": "small"
+        },
+        {
+          "kind": "live_pulse",
+          "size": "medium"
+        },
+        {
+          "kind": "together",
+          "size": "small"
+        },
+        {
+          "kind": "sleep_timer",
+          "size": "small"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 119.0
+          }
+        },
+        {
+          "kind": "sound",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 129.0,
+            "width": 451.0,
+            "height": 104.0
+          }
+        },
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 243.0,
+            "width": 451.0,
+            "height": 135.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "drop"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_viewer_sees_no_role_card",
+    "request": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "channel",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "channel",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 200.0
+          }
+        }
+      ],
+      "folded": [],
+      "free": {
+        "x": 0.0,
+        "y": 210.0,
+        "width": 451.0,
+        "height": 168.0
+      },
+      "pills": [],
+      "owns": [
+        "drop"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_moderation_beside_drops",
+    "request": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "moderator"
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "moderation",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 231.0
+          }
+        },
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 241.0,
+            "width": 451.0,
+            "height": 137.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "drop"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_moderation_folds_alone_drops_draws",
+    "request": {
+      "widgets": [
+        {
+          "kind": "channel",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "broadcaster"
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "channel",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "channel",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 140.0
+          }
+        },
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 150.0,
+            "width": 451.0,
+            "height": 174.0
+          }
+        }
+      ],
+      "folded": [
+        "moderation"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [
+        "drop"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_first_working_card_folds_alone",
+    "request": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 200.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "moderator"
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 146.0
+          }
+        }
+      ],
+      "folded": [
+        "moderation"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 156.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [
+        "drop"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_ordinary_card_folds_the_tail",
+    "request": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 300.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "moderator"
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "large"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "streamer",
+          "size": "large",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 246.0
+          }
+        }
+      ],
+      "folded": [
+        "drops",
+        "moderation"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 256.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [
+        "drop"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_moderation_large_beside_hype",
+    "request": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "large"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "moderator"
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "large"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "moderation",
+          "size": "large",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 304.0
+          }
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 314.0,
+            "width": 451.0,
+            "height": 64.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_moderation_large_size_back",
+    "request": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "large"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "moderator"
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "moderation",
+          "size": "large"
+        },
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "hype_train",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "moderation",
+          "size": "large",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 324.0
+          }
+        }
+      ],
+      "folded": [
+        "drops",
+        "hype_train"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [
+        "drop",
+        "hype"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_fresh_dock_plus_moderation",
+    "request": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "moderator"
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 189.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 199.0,
+            "width": 451.0,
+            "height": 125.0
+          }
+        }
+      ],
+      "folded": [
+        "streamer",
+        "moderation"
+      ],
+      "more": {
+        "x": 0.0,
+        "y": 334.0,
+        "width": 451.0,
+        "height": 44.0
+      },
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_late_card_in_the_free_row",
+    "request": {
+      "widgets": [
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 700.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "moderator",
+      "late": [
+        "moderation"
+      ]
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "points",
+          "size": "small",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 221.0,
+            "height": 160.0
+          }
+        },
+        {
+          "kind": "sound",
+          "size": "small",
+          "rect": {
+            "x": 231.0,
+            "y": 0.0,
+            "width": 220.0,
+            "height": 160.0
+          }
+        },
+        {
+          "kind": "moderation",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 170.0,
+            "width": 451.0,
+            "height": 250.0
+          }
+        }
+      ],
+      "folded": [],
+      "free": {
+        "x": 0.0,
+        "y": 430.0,
+        "width": 451.0,
+        "height": 270.0
+      },
+      "pills": [],
+      "owns": [
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_late_card_waits",
+    "request": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "moderator",
+      "late": [
+        "moderation"
+      ]
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "drops",
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        },
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "drops",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 451.0,
+            "height": 137.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "medium",
+          "resized": true,
+          "rect": {
+            "x": 0.0,
+            "y": 147.0,
+            "width": 451.0,
+            "height": 98.0
+          }
+        },
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 255.0,
+            "width": 451.0,
+            "height": 123.0
+          }
+        }
+      ],
+      "folded": [],
+      "pills": [],
+      "owns": [
+        "drop",
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_strip_folds_working_cards",
+    "request": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        }
+      ],
+      "width": 645.0,
+      "height": 132.0,
+      "form": "strip",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {},
+      "role": "moderator"
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "streamer",
+          "size": "medium"
+        },
+        {
+          "kind": "moderation",
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "size": "small"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "streamer",
+          "size": "medium",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 354.0,
+            "height": 132.0
+          }
+        },
+        {
+          "kind": "sound",
+          "size": "small",
+          "rect": {
+            "x": 364.0,
+            "y": 0.0,
+            "width": 172.0,
+            "height": 132.0
+          }
+        }
+      ],
+      "folded": [
+        "moderation"
+      ],
+      "more": {
+        "x": 546.0,
+        "y": 0.0,
+        "width": 172.0,
+        "height": 132.0
+      },
+      "pills": [],
+      "owns": [],
+      "content_width": 718.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "points",
+          "name": "Channel points",
+          "line": "Your balance here, and the bonus when it is ready.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "commands",
+          "name": "Commands",
+          "line": "Your go-to chat commands, one tap away.",
+          "sizes": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        }
+      ]
+    }
+  },
+  {
+    "name": "slice3_commands_small_pair",
+    "request": {
+      "widgets": [
+        {
+          "kind": "commands",
+          "size": "small"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        }
+      ],
+      "width": 451.0,
+      "height": 378.0,
+      "form": "",
+      "idle": [],
+      "editing": false,
+      "live": [],
+      "live_cards": "",
+      "order": null,
+      "heights": {}
+    },
+    "layout": {
+      "widgets": [
+        {
+          "kind": "commands",
+          "size": "small"
+        },
+        {
+          "kind": "points",
+          "size": "small"
+        }
+      ],
+      "cells": [
+        {
+          "kind": "commands",
+          "size": "small",
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 221.0,
+            "height": 176.0
+          }
+        },
+        {
+          "kind": "points",
+          "size": "small",
+          "rect": {
+            "x": 231.0,
+            "y": 0.0,
+            "width": 220.0,
+            "height": 176.0
+          }
+        }
+      ],
+      "folded": [],
+      "free": {
+        "x": 0.0,
+        "y": 186.0,
+        "width": 451.0,
+        "height": 192.0
+      },
+      "pills": [],
+      "owns": [
+        "points_inline"
+      ],
+      "content_width": 451.0,
+      "gallery": [
+        {
+          "kind": "drops",
+          "name": "Drops",
+          "line": "Your drop progress on this channel, reward by reward.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "hype_train",
+          "name": "Hype train",
+          "line": "The level, how close the next one is and the time left.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "streamer",
+          "name": "This stream",
+          "line": "Who is live, how many are watching, your time here and who they stream with.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "emote_board",
+          "name": "Emote board",
+          "line": "The emotes chat is using most right now, and how fast it is moving.",
+          "sizes": [
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "second_chat",
+          "name": "Second chat",
+          "line": "Another chat beside this one, right in the dock.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "large"
+        },
+        {
+          "kind": "mentions",
+          "name": "Your mentions",
+          "line": "The latest times someone said your name.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "clips",
+          "name": "Clips this stream",
+          "line": "The newest clips from this broadcast.",
+          "sizes": [
+            "medium",
+            "large"
+          ],
+          "size": "medium"
+        },
+        {
+          "kind": "sound",
+          "name": "Sound and sleep",
+          "line": "The volume, mute and a sleep timer, right beside the stream.",
+          "sizes": [
+            "small",
+            "medium"
+          ],
+          "size": "small"
+        }
+      ]
+    }
+  }
+]

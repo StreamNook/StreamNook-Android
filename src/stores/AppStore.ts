@@ -7,19 +7,22 @@ import { Logger, setDiagnosticsEnabled } from '../utils/logger';
 import { noticeHidden, type NoticeId } from '../utils/notices';
 import { getAppVersion } from '../utils/appVersion';
 // Direct import (not via the keybindings index) to avoid a storecommands cycle.
-import { getPlayerControls, playheadSecs } from '../keybindings/playerControls';
+import { playheadSecs } from '../keybindings/playerControls';
 import { qualitiesEquivalent } from '../utils/quality';
 import { compactChatPlacement } from '../utils/compactView';
 import { reportCodecPreference } from '../utils/codecPreference';
 import { setInlineEmoteScale } from '../services/emoteService';
 import { updatePresence } from '../services/supabaseService';
-import { patchSettings, settingsDiff } from '../utils/settingsBroadcast';
+import { keepRustOwnedChatDesign, patchSettings, RUST_OWNED_CHAT_DESIGN_FIELDS, settingsDiff } from '../utils/settingsBroadcast';
 import { IS_MOBILE, isMainWindow } from '../utils/platform';
+import { clipTargetOf, type ClipRequest } from '../utils/clipTarget';
+import { openClip } from './clipSessionStore';
 import { makeKey, parseKey } from '../utils/providerKey';
 import { clearPauseIntent, forgetOwnChannel, holdOwnChannel } from '../utils/pausePark';
 import { favoritesDiffer, RUST_ONLY_KEYS, settlePending, type FavoritePending } from '../utils/favoriteLabel';
 import { buildProviderUrl, streamProvider } from '../utils/streamProvider';
-import { categoryNavigation, type StreamCategoryTarget } from '../utils/streamCategory';
+import { categoryNavigation, categorySelectionKey, type StreamCategoryTarget } from '../utils/streamCategory';
+import { MAX_PAGE_TAGS, normalizePageTags } from '../utils/streamTags';
 import { signInRequiredFrom } from '../utils/signInRequired';
 import { transientSwapVerdict } from '../utils/transientSwap';
 import type { PlaybackAdapt } from '../utils/linkAdapt';
@@ -137,8 +140,11 @@ function adSourceFrom(result: StreamStartResult): AdSource | null {
  * part of its unobtrusive top-left stream note instead. Silent when the two are
  * equivalent (e.g. "480" vs "480p30"), which is just a naming difference.
  */
-function logQualityFallback(requested: string, actual: string) {
-  if (qualitiesEquivalent(requested, actual)) return;
+function logQualityFallback(requested: string | undefined, actual: string | undefined) {
+  // A start before settings load (a launch link) asks with no quality: the
+  // stream is fine, and there is no preference to have fallen back from. This
+  // used to throw on `.trim()` and fail the whole start.
+  if (!requested || !actual || qualitiesEquivalent(requested, actual)) return;
   Logger.info(`[Stream] Quality fallback: ${requested} -> ${actual}`);
 }
 
@@ -160,7 +166,39 @@ export interface Toast {
 
 export type SettingsTab = 'Profile' | 'Interface' | 'Player' | 'Chat' | 'Moderation' | 'Overlay' | 'Theme' | 'Integrations' | 'Plugins' | 'Notifications' | 'Automations' | 'Cache' | 'Command Palette' | 'Keybindings' | 'Backup' | 'Support' | 'Analytics';
 
-export type HomeTab = 'following' | 'recommended' | 'browse' | 'search' | 'category';
+export type HomeTab = 'following' | 'recommended' | 'browse' | 'search' | 'category' | 'tag';
+
+/** Where the Tag page was opened from: the Home tab, and for a category
+ *  return the category itself. */
+export interface TagPageReturn {
+  tab: HomeTab;
+  category: TwitchCategory | null;
+}
+
+/** Where leaving the Tag page lands (Back, or a platform with no tags). A
+ *  missing return, a category return with no category, or a return to the Tag
+ *  page itself lands on Following when signed in and Discover when signed
+ *  out, never on an empty category tab. */
+export function tagReturnTarget(ret: TagPageReturn | null, isAuthenticated: boolean): TagPageReturn {
+  if (!ret || ret.tab === 'tag' || (ret.tab === 'category' && !ret.category)) {
+    return { tab: isAuthenticated ? 'following' : 'recommended', category: null };
+  }
+  return { tab: ret.tab, category: ret.tab === 'category' ? ret.category : null };
+}
+
+/** Whether the Tag page's forward step can be taken from here: the tab Back
+ *  landed on, and for a category return that same category. NavFlipper and
+ *  `navigateForward` share it, so the control never offers a step the store
+ *  will not take. */
+export function tagForwardFits(
+  rec: { from: TagPageReturn } | null,
+  tab: HomeTab,
+  category: TwitchCategory | null,
+): boolean {
+  if (!rec || rec.from.tab !== tab) return false;
+  if (tab !== 'category') return true;
+  return !!rec.from.category && !!category && categorySelectionKey(rec.from.category) === categorySelectionKey(category);
+}
 
 export interface MediaInfo {
   id?: string;
@@ -402,11 +440,19 @@ export interface AppState {
    *  viewer lands back exactly where they were. `created` (with `editUrl`) marks a
    *  clip the user just made, so the modal shows the full action bar underneath
    *  (Copy / Send to chat / Edit / Open) — the all-in-one post-create surface. */
-  clipModal: { url: string; info: MediaInfo; created?: boolean; editUrl?: string; shareOnly?: boolean } | null;
+  clipModal: {
+    url: string;
+    info: MediaInfo;
+    created?: boolean;
+    editUrl?: string;
+    shareOnly?: boolean;
+    /** The room a made clip belongs to: "Send to chat" posts there, not to the watched room. */
+    room?: { login: string; channelId: string };
+  } | null;
   openClipModal: (
     url: string,
     info: MediaInfo,
-    opts?: { created?: boolean; editUrl?: string; shareOnly?: boolean },
+    opts?: { created?: boolean; editUrl?: string; shareOnly?: boolean; room?: { login: string; channelId: string } },
   ) => void;
   closeClipModal: () => void;
   /** In-popout VOD player (parallel to clipModal). A VOD needs the HLS relay, so
@@ -415,26 +461,10 @@ export interface AppState {
   vodModal: { url: string; info: MediaInfo } | null;
   openVodModal: (url: string, info: MediaInfo) => void;
   closeVodModal: () => void;
-  /** True while a Create Clip request is in flight (drives the Clip button spinner). */
-  isCreatingClip: boolean;
-  /** Clip the channel/VOD currently being watched (live → instant Helix; VOD →
-   *  opens the trim editor). */
-  createClip: () => Promise<void>;
-  /** Active trim-editor session (a VOD by `vodId` OR a live broadcast by
-   *  `broadcastId`, plus where in it), or null. */
-  clipEditor: {
-    vodId?: string;
-    broadcastId?: string;
-    offsetSeconds: number;
-    channelName: string;
-  } | null;
-  openClipEditor: (opts: {
-    vodId?: string;
-    broadcastId?: string;
-    offsetSeconds: number;
-    channelName: string;
-  }) => void;
-  closeClipEditor: () => void;
+  /** Opens the clip editor (Rust's clip session) for what plays, or for the room a
+   *  `/clip` was typed in. A window without the editor hands the request to the main
+   *  window, which knows what plays. */
+  createClip: (req?: ClipRequest) => Promise<void>;
   setCurrentStream: (stream: TwitchStream | null) => void;
   chatPlacement: string;
   isLoading: boolean;
@@ -502,6 +532,9 @@ export interface AppState {
    *  in detail by its history key, or null for the list. Presentation only;
    *  the songs are Rust's. */
   songsPanel: { focus: string | null } | null;
+  /** Your clips (components/clips/MyClipsPanelHost), opened from the title
+   *  bar's account menu. Presentation only; the list is Rust's. */
+  myClipsOpen: boolean;
   showDashboardOverlay: boolean;
   whisperTargetUser: { id: string; login: string; display_name: string; profile_image_url?: string } | null;
   isHomeActive: boolean;
@@ -583,6 +616,13 @@ export interface AppState {
   homeProviderCategory: ProviderCategory | null;
   /** The platform category last backed out of, so Forward can re-enter it. */
   homeLastExitedProviderCategory: ProviderCategory | null;
+  /** The Tag page's picked tags (1 to 5) while `homeActiveTab` is 'tag'; [] otherwise. */
+  homeTagPage: string[];
+  /** Where Back leaves the Tag page for; null off the Tag page. */
+  homeTagReturn: TagPageReturn | null;
+  /** The Tag page you last backed out of and where you backed out to, so
+   *  Forward can re-enter it from there; cleared by any new destination. */
+  homeLastExitedTag: { tags: string[]; from: TagPageReturn } | null;
   /**
    * Tab the most recent search was launched from. Used to send the user back to
    * a real page (instead of an empty "search" view) after they exit a stream
@@ -634,6 +674,13 @@ export interface AppState {
   removeToast: (id: number) => void;
   loadSettings: () => Promise<void>;
   updateSettings: (newSettings: Settings) => Promise<void>;
+  /** Sets Rust-owned `chat_design` fields (`RUST_OWNED_CHAT_DESIGN_FIELDS`) in
+   *  this window's store from an answer Rust just gave (the badge services
+   *  switches, SN-296). Local only: it writes nothing anywhere, and a name
+   *  outside that list is ignored. */
+  setRustOwnedChatDesign: (
+    fields: Partial<Pick<NonNullable<Settings['chat_design']>, 'badge_order' | 'hidden_badge_providers'>>,
+  ) => void;
   watchStreaks: Record<string, number>;
   /** Twitch channel id -> its Shared Viewership group, for the stream cards.
    *  Owned by Rust's home snapshot; only channels in a group are present, and
@@ -735,6 +782,8 @@ export interface AppState {
   openSongs: (focus?: string | null) => void;
   closeSongs: () => void;
   setSongsFocus: (key: string | null) => void;
+  openMyClips: () => void;
+  closeMyClips: () => void;
   setShowDashboardOverlay: (show: boolean) => void;
   openWhisperWithUser: (user: { id: string; login: string; display_name: string; profile_image_url?: string }) => void;
   clearWhisperTargetUser: () => void;
@@ -768,6 +817,16 @@ export interface AppState {
   setHomeProviderCategory: (category: ProviderCategory | null) => void;
   /** Open what a stream's category label points at (utils/streamCategory). */
   openStreamCategory: (target: StreamCategoryTarget) => void;
+  /** Open the Tag page (SN-298) on up to 5 tags: White_Space removed, case
+   *  duplicates dropped, the first 5 kept; nothing for none. Leaves full
+   *  screen and another platform's view first, like a category. */
+  openTagPage: (tags: string[]) => void;
+  /** The Tag page's picks changed on the page: [] steps back out, more than
+   *  5 is refused (false, nothing written). False off the Tag page. */
+  setTagPageTags: (tags: string[]) => boolean;
+  /** Drop the Tag page's forward step (a deliberate new destination: the tab
+   *  strip, a category pill). */
+  forgetTagForward: () => void;
   /** A category link: open the category's screen at once by id, with no name (Home asks for it). */
   openCategoryFromLink: (id: string) => void;
   /** An answer named a category: give every nameless copy of that id the name and art. */
@@ -1920,8 +1979,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   streamTvOwns: false,
   clipModal: null,
   vodModal: null,
-  clipEditor: null,
-  isCreatingClip: false,
   setCurrentStream: (stream: TwitchStream | null) => set({ currentStream: stream }),
   chatPlacement: 'right',
   isLoading: false,
@@ -1951,6 +2008,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   emoteSpotlight: null,
   showWhispersOverlay: false,
   songsPanel: null,
+  myClipsOpen: false,
   showDashboardOverlay: false,
   whisperTargetUser: null,
   isHomeActive: true,
@@ -1989,6 +2047,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   streamOriginCategory: null,
   homeProviderCategory: null,
   homeLastExitedProviderCategory: null,
+  homeTagPage: [],
+  homeTagReturn: null,
+  homeLastExitedTag: null,
   searchReturnTab: 'following' as HomeTab,
   homeCategoryTab: 'live' as 'live' | 'clips' | 'videos',
   homeCategoryTags: { key: '', tags: [] },
@@ -2433,7 +2494,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const state = get();
     const kept: Record<string, unknown> = {};
     for (const key of RUST_ONLY_KEYS) kept[key] = (state.settings as unknown as Record<string, unknown>)[key];
-    const next = { ...newSettings, ...kept } as Settings;
+    // The badge order and badge services are Rust's too (SN-296): this
+    // window ignores its own settings event, so a caller's older copy kept
+    // here would show until some other write.
+    const next = keepRustOwnedChatDesign({ ...newSettings, ...kept } as Settings, state.settings);
     if (state.isTheaterMode) {
       // Compact View keeps chat hidden unless the viewer keeps it there; either
       // way the placement to come back to follows the change.
@@ -2450,6 +2514,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (newSettings.error_reporting_enabled !== oldSettings.error_reporting_enabled) {
       setDiagnosticsEnabled(newSettings.error_reporting_enabled !== false);
     }
+  },
+  setRustOwnedChatDesign: (fields) => {
+    const settings = get().settings;
+    const design = { ...(settings.chat_design ?? {}) } as Record<string, unknown>;
+    for (const field of RUST_OWNED_CHAT_DESIGN_FIELDS) {
+      if (field in fields) design[field] = fields[field];
+    }
+    set({ settings: { ...settings, chat_design: design as unknown as Settings['chat_design'] } });
   },
   loadFollowedStreams: async () => {
     if (followedInFlight) return followedInFlight;
@@ -2518,6 +2590,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         created: opts?.created,
         editUrl: opts?.editUrl,
         shareOnly: opts?.shareOnly,
+        room: opts?.room,
       },
     });
   },
@@ -2527,68 +2600,33 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ vodModal: { url, info } });
   },
   closeVodModal: () => set({ vodModal: null }),
-  openClipEditor: (opts) => set({ clipEditor: opts }),
-  closeClipEditor: () => set({ clipEditor: null }),
-  createClip: async () => {
-    const { currentStream, currentMediaType, addToast, isCreatingClip, originalMediaUrl } = get();
-    if (isCreatingClip) return; // debounce rapid presses (keybind/button/palette)
-    const isLive = currentMediaType === 'live';
-    // A VOD is clippable whether it's playing directly (currentMediaType
-    // 'video') OR auto-loaded into the offline-chat space — both expose it via
-    // originalMediaUrl (https://twitch.tv/videos/<id>).
-    const vodId = isLive ? undefined : originalMediaUrl?.match(/\/videos\/(\d+)/)?.[1];
-    // A truly-offline channel (no VOD loaded) or a clip already playing can't be.
-    if (!currentStream || (!isLive && !vodId)) {
-      addToast('Play a live stream or VOD to clip it', 'warning');
+  createClip: async (req) => {
+    // Only the main window draws the editor and knows what plays: a popout or a
+    // MultiChat window hands the request over (recreating main if it is gone).
+    if (!IS_MOBILE && !isMainWindow()) {
+      const { ensureMainAndEmit } = await import('../utils/ensureMainWindow');
+      await ensureMainAndEmit('clip-request-in-main', req ?? {});
       return;
     }
-    const channelName = currentStream.user_name || currentStream.user_login || 'this channel';
-
-    // Live AND VOD both go through the same GQL trim editor → clean share card.
-    // Live: resolve the broadcast id + uptime first (the editor then captures the
-    // recent ~90s of the live broadcast via the identical raw-media flow).
-    if (isLive) {
-      set({ isCreatingClip: true });
-      try {
-        const live = await invoke<{ broadcast_id: string; started_at: string }>(
-          'get_live_broadcast',
-          { broadcasterId: currentStream.user_id },
-        );
-        const offsetSeconds = live.started_at
-          ? Math.max(0, Math.floor((Date.now() - new Date(live.started_at).getTime()) / 1000))
-          : 0;
-        // A clip grabs the ~30s before the live edge; a stream <30s old has
-        // nothing to capture yet (endless "Preparing…"), so nudge instead.
-        if (offsetSeconds < 30) {
-          addToast('This stream just started — give it ~30s before clipping', 'warning');
-          return;
-        }
-        trackActivity(`Created a clip of ${channelName}`);
-        get().openClipEditor({ broadcastId: live.broadcast_id, offsetSeconds, channelName });
-      } catch (e) {
-        const code = String(e);
-        const msg = code.includes('OFFLINE')
-          ? 'You can only clip a live stream'
-          : code.includes('REAUTH')
-            ? 'Log out and back in to enable clip creation'
-            : 'Could not start a clip';
-        addToast(msg, 'error');
-        Logger.error('[createClip] live failed:', e);
-      } finally {
-        set({ isCreatingClip: false });
-      }
+    const s = get();
+    const target = clipTargetOf(
+      {
+        currentStream: s.currentStream,
+        currentMediaType: s.currentMediaType,
+        vodPlayback: s.vodPlayback,
+        liveRewind: s.liveRewind,
+        originalMediaUrl: s.originalMediaUrl,
+        playhead: playheadSecs(),
+      },
+      req,
+    );
+    const refused = await openClip(target);
+    if (refused) {
+      // An error, so the phones show it too (they keep only errors and actions).
+      s.addToast(refused, 'error');
       return;
     }
-
-    // VOD → the trim editor. A clip captures the ~30s BEFORE the playhead; in the
-    // VOD's first 30s there's nothing to grab, so block it up front (the editor
-    // refines the exact in/out from there).
-    const vodOffset = Math.floor(getPlayerControls()?.getCurrentTime() ?? 0);
-    if (vodOffset < 30) {
-      addToast('Move ~30s into the VOD first — a clip grabs the previous 30s', 'warning');
-      return;
-    }
-    get().openClipEditor({ vodId: vodId as string, offsetSeconds: vodOffset, channelName });
+    trackActivity(`Opened the clip editor for ${target.login}`);
   },
   playMedia: async (type: 'clip' | 'video', url: string, info: MediaInfo) => {
     // While booting, a start the person made drops the link that is still waiting.
@@ -3722,7 +3760,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         vodPlayback: result.vod ?? null,
         // The overlay names what is playing; the login (and so the chat and the
         // go-live watch) stays the room's.
-        currentStream: cs ? { ...cs, title: vod.title, game_name: vod.category || cs.game_name, started_at: vod.created_at } : cs,
+        currentStream: cs ? { ...cs, title: vod.title, game_name: vod.category || cs.game_name, started_at: vod.created_at, tags: undefined } : cs,
         streamOpenSeq: get().streamOpenSeq + 1,
       });
       // The VOD's own chat (synced replay) by default, with the toggle back to
@@ -3759,7 +3797,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       adSource: null,
       originalMediaUrl: null,
       vodPlayback: null,
-      currentStream: cs ? { ...cs, title: room?.last_title || '', game_name: room?.last_category || '', started_at: '' } : cs,
+      currentStream: cs ? { ...cs, title: room?.last_title || '', game_name: room?.last_category || '', started_at: '', tags: undefined } : cs,
     });
   },
   openSettings: (initialTab?: SettingsTab, initialSection?: string, initialRow?: string) => {
@@ -3901,6 +3939,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   closeSongs: () => set({ songsPanel: null }),
   setSongsFocus: (key) => set((s) => (s.songsPanel ? { songsPanel: { focus: key } } : s)),
+  openMyClips: () => {
+    trackActivity('Opened Your clips');
+    set({ myClipsOpen: true });
+  },
+  closeMyClips: () => set({ myClipsOpen: false }),
   setShowDashboardOverlay: (show: boolean) => {
     if (show) trackActivity('Opened Dashboard');
     set({ showDashboardOverlay: show });
@@ -4385,6 +4428,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       set(strandedOnFollowing ? { isHomeActive: true, homeActiveTab: 'recommended' as HomeTab } : { isHomeActive: true });
       return;
     }
+    // The Tag page steps back to where it was opened from and leaves a forward
+    // step to come back in from there.
+    if (s.homeActiveTab === 'tag') {
+      const target = tagReturnTarget(s.homeTagReturn, s.isAuthenticated);
+      set({
+        homeActiveTab: target.tab,
+        ...(target.tab === 'category' ? { homeSelectedCategory: target.category } : {}),
+        homeTagPage: [],
+        homeTagReturn: null,
+        homeLastExitedTag: s.homeTagPage.length > 0 ? { tags: s.homeTagPage, from: target } : null,
+      });
+      return;
+    }
     if (s.homeActiveTab === 'category' && s.homeSelectedCategory) {
       set({
         homeLastExitedCategory: s.homeSelectedCategory,
@@ -4402,8 +4458,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   navigateForward: () => {
     const s = get();
     if (!s.isHomeActive) return;
-    // Innermost step first, mirroring back: re-enter the category before
-    // returning to the stream, so the two directions retrace the same path.
+    // Innermost step first, mirroring back: re-enter the Tag page, then the
+    // category, before returning to the stream, so the two directions retrace
+    // the same path.
+    if (s.homeLastExitedTag && tagForwardFits(s.homeLastExitedTag, s.homeActiveTab, s.homeSelectedCategory)) {
+      set({
+        homeActiveTab: 'tag',
+        homeTagPage: s.homeLastExitedTag.tags,
+        homeTagReturn: s.homeLastExitedTag.from,
+        homeLastExitedTag: null,
+      });
+      return;
+    }
     if (s.homeActiveTab === 'browse' && s.homeLastExitedCategory) {
       set({
         homeActiveTab: 'category',
@@ -4423,6 +4489,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setHomeActiveTab: (tab: HomeTab) => {
+    // The Tag page exists only with tags: openTagPage is its door.
+    if (tab === 'tag' && get().homeTagPage.length === 0) return;
     set({ homeActiveTab: tab });
   },
 
@@ -4433,7 +4501,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setActivePlatform: (platform) => {
-    if (get().activePlatform === platform) return;
+    const s = get();
+    if (s.activePlatform === platform) return;
+    // Tags are Twitch's: a platform without them leaves the Tag page for where
+    // it was opened from (a Twitch category there is the old platform's, so
+    // its Categories tab instead), and a search launched from the Tag page
+    // returns there too.
+    const leavesTags = platform !== 'all' && platform !== 'twitch';
+    const back = tagReturnTarget(s.homeTagReturn, s.isAuthenticated);
+    const backTab: HomeTab = back.tab === 'category' ? 'browse' : back.tab;
     // Leaving a platform drops its drill-down state, so returning later opens
     // on that platform's top level rather than a stale category.
     // Every drill-down and forward step belongs to the platform being left.
@@ -4443,6 +4519,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       homeLastExitedCategory: null,
       homeProviderCategory: null,
       homeLastExitedProviderCategory: null,
+      homeLastExitedTag: null,
+      ...(leavesTags ? { homeTagPage: [], homeTagReturn: null } : {}),
+      ...(leavesTags && s.homeActiveTab === 'tag' ? { homeActiveTab: backTab } : {}),
+      ...(leavesTags && s.searchReturnTab === 'tag' ? { searchReturnTab: backTab } : {}),
     });
     // Frontend-only preference: rides the settings catch-all as a top-level key.
     const settings = get().settings;
@@ -4453,7 +4533,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Opening a category is a new destination, not a retrace, so the forward
     // target goes with it. Clearing it to null is the back path's own doing
     // and must not wipe what that path just recorded.
-    set(category ? { homeSelectedCategory: category, homeLastExitedCategory: null } : { homeSelectedCategory: category });
+    set(
+      category
+        ? { homeSelectedCategory: category, homeLastExitedCategory: null, homeLastExitedTag: null }
+        : { homeSelectedCategory: category },
+    );
   },
 
   setStreamOriginCategory: (category: TwitchCategory | null) => {
@@ -4478,7 +4562,62 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { platform, patch } = categoryNavigation(known ? { kind: 'provider', category: known } : target, get().activePlatform);
     // Switching platform drops the old drill-down and forward steps, so it goes first.
     if (platform) get().setActivePlatform(platform);
-    set({ ...patch, isHomeActive: true, showBadgesOverlay: false, showDropsOverlay: false });
+    // A new destination ends the Tag page's forward step; a category opened
+    // from the Tag page leaves it (Back from the category goes to browse).
+    const leavesTagPage = get().homeActiveTab === 'tag';
+    set({
+      ...patch,
+      isHomeActive: true,
+      showBadgesOverlay: false,
+      showDropsOverlay: false,
+      homeLastExitedTag: null,
+      ...(leavesTagPage ? { homeTagPage: [], homeTagReturn: null } : {}),
+    });
+  },
+
+  openTagPage: (tags) => {
+    const picked = normalizePageTags(tags).slice(0, MAX_PAGE_TAGS);
+    if (picked.length === 0) return;
+    trackActivity(`Opened tag page: ${picked.join(', ')}`);
+    // The category's choreography: Home sits under the player's full screen,
+    // and tags are Twitch's, so another platform's view switches first.
+    if (get().isPlayerFullscreen) exitPlayerFullscreen();
+    const platform = get().activePlatform;
+    if (platform !== 'all' && platform !== 'twitch') get().setActivePlatform('twitch');
+    const s = get();
+    // Opened again on the page (a card chip, a new search): keep where it came from.
+    const ret: TagPageReturn | null =
+      s.homeActiveTab === 'tag'
+        ? s.homeTagReturn
+        : { tab: s.homeActiveTab, category: s.homeActiveTab === 'category' ? s.homeSelectedCategory : null };
+    set({
+      homeActiveTab: 'tag',
+      homeTagPage: picked,
+      homeTagReturn: ret,
+      // A new destination ends every forward step.
+      homeLastExitedTag: null,
+      homeLastExitedCategory: null,
+      homeLastExitedProviderCategory: null,
+      isHomeActive: true,
+      showBadgesOverlay: false,
+      showDropsOverlay: false,
+    });
+  },
+
+  setTagPageTags: (tags) => {
+    if (get().homeActiveTab !== 'tag') return false;
+    const picked = normalizePageTags(tags);
+    if (picked.length > MAX_PAGE_TAGS) return false;
+    if (picked.length === 0) {
+      get().navigateBack();
+      return true;
+    }
+    set({ homeTagPage: picked });
+    return true;
+  },
+
+  forgetTagForward: () => {
+    set({ homeLastExitedTag: null });
   },
 
   openCategoryFromLink: (id) => {
@@ -4528,6 +4667,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (s.showDashboardOverlay) s.setShowDashboardOverlay(false);
     if (s.profileViewerUserId !== null) s.closeProfileViewer();
     if (s.songsPanel !== null) s.closeSongs();
+    if (s.myClipsOpen) s.closeMyClips();
     if (s.emoteSpotlight !== null) s.setEmoteSpotlight(null);
     if (s.isCommandPaletteOpen) s.closeCommandPalette();
     if (s.profileModalUser !== null) s.setProfileModalUser(null);

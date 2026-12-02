@@ -2968,11 +2968,14 @@ html[data-theme-tone='light'] .settings-card {
 }
 
 /* Zebra striping for chat rows, opt-in via the `alternating_backgrounds` setting
-   (which adds .chat-striped to the list wrapper). Done in CSS so it costs zero
-   React re-renders: a busy channel's list rotates at its cap every frame, and
-   computing the stripe in JS from the array index re-rendered every row on every
-   flush, which starved the hype-train/confetti animations of main-thread time. */
-.chat-striped > .chat-message-row:nth-child(even) {
+   (which adds .chat-striped to the list wrapper). The stripe is fixed per message
+   (data-stripe, utils/chatStripes.ts), never by position: :nth-child(even)
+   flipped every row each time a busy list trimmed its oldest line, re-styling
+   the whole list on almost every flush, and an index computed in JS re-rendered
+   every row. A fixed stripe costs neither. The settings previews are fixed
+   lists that never trim, so they keep the positional rule (sn-stripe-by-position). */
+.chat-striped > .chat-message-row[data-stripe],
+.chat-striped.sn-stripe-by-position > .chat-message-row:nth-child(even) {
   background-color: var(--color-surface);
 }
 
@@ -3471,14 +3474,21 @@ html[data-player-fullscreen] {
    repaints on every frame. Spinners, the Penrose rotate and marked loaders
    (.sn-loader) are exempt so loading still reads as "working" rather than
    frozen. Every name on the exempt list is a single class, so the selector stays
-   at 0,2,1, which the Penrose and offline-drift restatements below outrank. */
+   at 0,2,1, which the Penrose and offline-drift restatements below outrank.
+   Transitions go to 0s, not 0.001ms: transition-property defaults to `all`, so
+   any duration above zero made every style change on every element a real
+   transition firing transitionrun/start/end. A striped chat flips every row's
+   background each time it trims its oldest line, which was ~1,600 transitions
+   a second with six busy chats (measured 2026-12-02). Nothing waits on
+   transitionend (pictureVisibility also re-checks on clicks, keys and store
+   changes). */
 html[data-motion="off"] *:not(.animate-spin, .animate-penrose-rotate, .sn-loader, .sn-loader *),
 html[data-motion="off"] *:not(.animate-spin, .animate-penrose-rotate, .sn-loader, .sn-loader *)::before,
 html[data-motion="off"] *:not(.animate-spin, .animate-penrose-rotate, .sn-loader, .sn-loader *)::after {
   animation-duration: 0.001ms !important;
   animation-delay: 0ms !important;
   animation-iteration-count: 1 !important;
-  transition-duration: 0.001ms !important;
+  transition-duration: 0s !important;
   transition-delay: 0ms !important;
 }
 html[data-motion="off"] {
@@ -4653,19 +4663,21 @@ html[data-motion="reduced"] .sub-progress-fill {
 }
 
 /* The bar's top row, stepped down by fitHeaderDensity while it overflows:
-   the subs go first, then the bits; "Level n" and the timer always stay.
-   Whole words leave, so no number is ever cut. */
-.hype-train-level[data-density='1'] .hype-train-subs,
-.hype-train-level[data-density='2'] .hype-train-subs,
+   the bits go first (Brandon: bits are "the 2nd priority" of what is left),
+   then "to go", the treasure chip and the type words; the subs still needed,
+   "Level n" and the timer always stay. Whole words leave, so no number is
+   ever cut. */
+.hype-train-level[data-density='1'] .hype-train-bits,
+.hype-train-level[data-density='2'] .hype-train-bits,
 .hype-train-level[data-density='2'] .hype-train-togo,
-.hype-train-level[data-density='3'] .hype-train-subs,
+.hype-train-level[data-density='3'] .hype-train-bits,
 .hype-train-level[data-density='3'] .hype-train-togo,
 .hype-train-level[data-density='3'] .hype-train-treasure,
-.hype-train-level[data-density='4'] .hype-train-subs,
+.hype-train-level[data-density='4'] .hype-train-bits,
 .hype-train-level[data-density='4'] .hype-train-togo,
 .hype-train-level[data-density='4'] .hype-train-treasure,
 .hype-train-level[data-density='4'] .hype-train-name-long,
-.hype-train-level[data-density='5'] .hype-train-subs,
+.hype-train-level[data-density='5'] .hype-train-bits,
 .hype-train-level[data-density='5'] .hype-train-togo,
 .hype-train-level[data-density='5'] .hype-train-treasure,
 .hype-train-level[data-density='5'] .hype-train-name,
@@ -8967,6 +8979,38 @@ html[data-motion="reduced"] .sn-ffz-anim-leave {
   z-index: 3;
 }
 
+/* Vertical screens (Settings > Chat > Chat Placement; App.tsx sets
+   data-sn-vertical while the window is taller than it is wide). The stream
+   view is [player][chat] in DOM order: the player takes a 16:9 band of the
+   view's own width (cqw, so a sidebar beside it is not counted and the video
+   has no bars) and chat takes everything below. A MultiNook grid ('nook')
+   keeps its 44px toolbar (MultiNookToolbar, h-11) above the tiles, so its
+   band is that much taller. Size containment only: the player's fixed full
+   screen still covers the window. Framer writes an inline height onto the
+   chat panel for its open/close spring, so these have to win. With no chat
+   on screen the player is also the last child, and the last rule lets it
+   fill the view. */
+[data-sn-stream-container][data-sn-vertical] {
+  container-type: inline-size;
+}
+
+[data-sn-stream-container][data-sn-vertical] > :first-child {
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  height: 56.25cqw !important;
+}
+
+[data-sn-stream-container][data-sn-vertical='nook'] > :first-child {
+  height: calc(56.25cqw + 44px) !important;
+}
+
+[data-sn-stream-container][data-sn-vertical] > :last-child {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  width: 100% !important;
+}
+
 /* Full-screen chat column (App.tsx). Brought up over the player's CSS full
    screen with the chat button or C, the docked chat panel is lifted above
    the fixed .plyr as a translucent column: same node, no remount, no second
@@ -9116,7 +9160,7 @@ html[data-motion="reduced"] .sn-ffz-anim-leave {
 .sn-overlay-feed [class*="border-white/"] {
   border-color: rgba(255, 255, 255, calc(0.09 * var(--sn-overlay-alpha))) !important;
 }
-.sn-overlay-feed .chat-striped > .chat-message-row:nth-child(even) {
+.sn-overlay-feed .chat-striped > .chat-message-row[data-stripe] {
   background-color: color-mix(in srgb, var(--color-surface) calc(var(--sn-overlay-alpha) * 100%), transparent);
 }
 .sn-overlay-feed .overflow-y-auto::-webkit-scrollbar {
@@ -9636,4 +9680,56 @@ html[data-sn-low-power] .sn-tbt-pointer {
    smears a dark halo round the letters, so a light theme draws the name crisp (SN-284 polish). */
 html[data-theme-tone='light'] {
   --pin-name-shadow: none;
+}
+
+/* The clip editor's timeline (desktop and phone): the footage's whole length in the text ink, so
+   it reads on every theme (a white film vanished on dark sheets and a black veil turned the light
+   ones into a slab with a hole where the selection was). */
+.sn-clip-track {
+  background: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
+}
+html[data-theme-tone='light'] .sn-clip-track {
+  background: color-mix(in srgb, var(--color-text-primary) 14%, transparent);
+}
+
+/* The clip editor's refusal sentence: the theme's error, darkened on light themes to stay readable. */
+.sn-clip-error {
+  color: var(--color-error);
+}
+html[data-theme-tone='light'] .sn-clip-error {
+  color: color-mix(in srgb, var(--color-error) 75%, black);
+}
+
+/* SN-298: a refused press (a sixth tag on the Tag page) shakes its row once,
+   beside the "Up to 5 tags" line. Transform only; still under Reduced and Off
+   motion and the OS setting. Re-run it by re-adding the class (a key change). */
+@keyframes sn-refuse-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-4px);
+  }
+  40% {
+    transform: translateX(4px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+.sn-refuse-shake {
+  animation: sn-refuse-shake 320ms ease-out 1;
+}
+html[data-motion="reduced"] .sn-refuse-shake,
+html[data-motion="off"] .sn-refuse-shake {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sn-refuse-shake {
+    animation: none;
+  }
 }

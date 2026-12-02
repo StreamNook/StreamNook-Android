@@ -1,5 +1,5 @@
 // Per-channel chat state owned by Rust (src-tauri/src/services/channel_state.rs):
-// the live broadcast (viewer count, start, title, category), Shared Viewership (who the channel is streaming with and the
+// the live broadcast (viewer count, start, title, category, tags), Shared Viewership (who the channel is streaming with and the
 // combined count), channel points (balance, custom name/icon, an available
 // bonus claim, the last gain), the wallet's bits face, pinned messages and the
 // viewer's follow and subscription for every Twitch channel some window has chat
@@ -12,6 +12,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ChannelState, ChannelStateUpdate } from '../types';
 import { Logger } from '../utils/logger';
+import { sameTags } from '../utils/streamTags';
 
 interface ChannelStateStore {
   channels: Map<string, ChannelState>;
@@ -37,6 +38,9 @@ export const useChannelStateStore = create<ChannelStateStore>((set, get) => ({
         next.started_at = update.started_at;
         next.title = update.title;
         next.game_name = update.game_name;
+        // An equal list keeps its identity, so a viewer-count update never
+        // re-renders the chips (or collapses an expanded "+N").
+        next.tags = sameTags(current.tags, update.tags ?? null) ? current.tags : (update.tags ?? null);
         next.viewers_at = update.at;
         break;
       case 'points':
@@ -59,6 +63,10 @@ export const useChannelStateStore = create<ChannelStateStore>((set, get) => ({
       case 'relationship':
         next.relationship = update.relationship;
         next.relationship_at = update.at;
+        break;
+      case 'charity':
+        next.charity = update.charity;
+        next.charity_at = update.at;
         break;
     }
     const channels = new Map(get().channels);
@@ -88,6 +96,7 @@ function emptyState(login: string): ChannelState {
     started_at: null,
     title: null,
     game_name: null,
+    tags: null,
     viewers_at: null,
     points: null,
     points_at: null,
@@ -100,6 +109,8 @@ function emptyState(login: string): ChannelState {
     collab_at: null,
     relationship: null,
     relationship_at: null,
+    charity: null,
+    charity_at: null,
   };
 }
 
@@ -113,7 +124,10 @@ export function newestSections(prev: ChannelState, incoming: ChannelState): Chan
     out.started_at = prev.started_at;
     out.title = prev.title;
     out.game_name = prev.game_name;
+    out.tags = prev.tags;
     out.viewers_at = prev.viewers_at;
+  } else if (sameTags(prev.tags, incoming.tags)) {
+    out.tags = prev.tags;
   }
   if (isNewer(prev.points_at, incoming.points_at)) {
     out.points = prev.points;
@@ -135,6 +149,10 @@ export function newestSections(prev: ChannelState, incoming: ChannelState): Chan
   if (isNewer(prev.relationship_at, incoming.relationship_at)) {
     out.relationship = prev.relationship;
     out.relationship_at = prev.relationship_at;
+  }
+  if (isNewer(prev.charity_at, incoming.charity_at)) {
+    out.charity = prev.charity;
+    out.charity_at = prev.charity_at;
   }
   return out;
 }
@@ -190,7 +208,7 @@ export async function unwatchChannel(login: string, liveOnly = false): Promise<v
 /** Ask Rust to refresh one section now (after a pin, a claim, a spend). */
 export function refreshChannelState(
   login: string,
-  section: 'viewers' | 'points' | 'bits' | 'pinned' | 'relationship',
+  section: 'viewers' | 'points' | 'bits' | 'pinned' | 'relationship' | 'charity',
 ): Promise<void> {
   return invoke<void>('refresh_channel_state', { login: login.toLowerCase(), section }).catch((e: unknown) => {
     Logger.debug('[ChannelState] refresh failed:', e);

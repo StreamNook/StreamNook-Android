@@ -190,6 +190,14 @@ pub struct VideoPlayerSettings {
     /// (Windows): it is a browser switch, so a change applies on the next start.
     #[serde(default = "default_true")]
     pub media_keys: bool,
+    /// What playing a paused LIVE stream does (SN-247, SN-302): "resume"
+    /// (default) picks up where it was paused and jumps to live once the pause
+    /// has outlived the stream's window (about 30 s); "live" always jumps to
+    /// the live edge. A VOD always resumes. Every player reads it where it
+    /// decides a resync (desktop `utils/pausePark.ts`, Android
+    /// `mobile/player/pausePolicy.ts`, iPhone `PausePark`).
+    #[serde(default = "default_unpause_behavior")]
+    pub unpause_behavior: String,
     /// How much one wheel notch moves the volume (0.01-0.25). Default 5%.
     #[serde(default = "default_wheel_volume_step")]
     pub wheel_volume_step: f32,
@@ -272,6 +280,10 @@ fn first_run_background_mode() -> String {
     "audio".to_string()
 }
 
+fn default_unpause_behavior() -> String {
+    "resume".to_string()
+}
+
 fn default_wheel_volume_step() -> f32 {
     0.05
 }
@@ -302,6 +314,7 @@ impl Default for VideoPlayerSettings {
             middle_click_mute: true,
             middle_click_multinook: true,
             media_keys: true,
+            unpause_behavior: default_unpause_behavior(),
             wheel_volume_step: 0.05,
             resume_vod_playback: true,
             sync_vod_progress: true,
@@ -549,6 +562,13 @@ pub struct ChatDesignSettings {
     pub show_third_party_badges: bool,
     #[serde(default)]
     pub hidden_badge_providers: Vec<String>,
+    /// The viewer's badge order (SN-296): tier ids left to right
+    /// (`services::badge_order`), empty for the default. Rust-owned with
+    /// `hidden_badge_providers`: both change only through
+    /// `commands::settings::commit_badge_lists`, and every other save keeps
+    /// them (`Settings::adopt_backend_owned`). A bad entry never fails the load.
+    #[serde(default, deserialize_with = "lenient_string_list")]
+    pub badge_order: Vec<String>,
     /// Your own StreamNook badge beside your name on this screen (chat rows,
     /// your profile header). Off leaves it out here only, for clean screenshots;
     /// nothing is written anywhere else (`chat_row_view::own_badge_hidden`).
@@ -725,6 +745,20 @@ where
     Ok(clamp_gif_scale(raw.as_f64().unwrap_or_else(default_gif_scale)))
 }
 
+/// A list of strings that never fails the whole settings load: `null` or any
+/// value that is not an array reads as empty, and entries that are not
+/// strings are dropped (a hand-edited file, another build's shape).
+fn lenient_string_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(raw
+        .as_array()
+        .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default())
+}
+
 /// Smallest emote word: 0.6 of its look's own size.
 pub const EMOTE_WORDS_SCALE_MIN: f64 = 0.6;
 /// Largest emote word: 1.4 of its look's own size.
@@ -854,6 +888,7 @@ impl Default for ChatDesignSettings {
             ffz_custom_role_badges: true,
             show_third_party_badges: true,
             hidden_badge_providers: Vec::new(),
+            badge_order: Vec::new(),
             show_own_streamnook_badge: true,
             badge_fold_limit: default_badge_fold_limit(),
             badge_fold_show_all_adopted: true,
@@ -1176,6 +1211,8 @@ pub enum MultiNookLayoutMode {
     MainRow,
     /// The first tile large, the rest in a strip beside it.
     MainColumn,
+    /// Every tile a slice with its own chat under it.
+    Sliced,
 }
 
 /// The MultiNook layout. Read leniently (see its `Deserialize`): settings load
@@ -1198,10 +1235,11 @@ impl MultiNookLayout {
     /// The heights the small-tile cap may take.
     pub const CAPS: [u32; 3] = [720, 480, 360];
 
-    /// Whether a tile in this spot plays under the cap. Grid has no small tiles.
+    /// Whether a tile in this spot plays under the cap. Grid and Sliced have
+    /// no small tiles.
     pub fn caps_small_tiles(&self) -> Option<u32> {
         match self.mode {
-            MultiNookLayoutMode::Grid => None,
+            MultiNookLayoutMode::Grid | MultiNookLayoutMode::Sliced => None,
             _ => self.small_quality_cap,
         }
     }
@@ -1452,6 +1490,10 @@ pub struct Settings {
     /// Typed because the chat rules and the mentions inbox read it.
     #[serde(default)]
     pub mentions: MentionSettings,
+    /// The large-window layouts and the widget dock (the open iPhone Duo, iPad). Typed so a
+    /// new field persists; services/watch_dock.rs reads the widget list.
+    #[serde(default)]
+    pub watch_dock: WatchDockSettings,
     /// The phones' Chats screen keeps the screen on while it is in front, until
     /// `chat_tabs::KEEP_AWAKE_IDLE_SECS` pass with no touch.
     #[serde(default = "default_true")]
@@ -1553,6 +1595,13 @@ pub struct ChannelLinkGroup {
     /// default, and a header click must never change them.
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// The one member whose chat this streamer's chat panel shows (and sends
+    /// to) while the viewer watches ANY of their platforms, stored as
+    /// `provider:channel`. Absent means Combined: the watched platform's chat
+    /// with the linked ones merged in. Per streamer, so the choice is
+    /// remembered whichever platform the viewer arrives from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_from: Option<String>,
 }
 
 /// One snippet the user wrote. Ids start `custom.` so they never collide with
@@ -1605,6 +1654,9 @@ pub struct DiscordPresenceSettings {
     /// While browsing: "phrases" | "custom" | "hidden"
     pub idle_mode: String,
     pub idle_text: String,
+    /// Off clears the status while no StreamNook window is open and the app
+    /// runs on in the tray.
+    pub show_in_tray: bool,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -1632,6 +1684,7 @@ impl Default for DiscordPresenceSettings {
             app_name: "streamnook".into(),
             idle_mode: "phrases".into(),
             idle_text: "Browsing streams".into(),
+            show_in_tray: true,
             extra: HashMap::new(),
         }
     }
@@ -1818,6 +1871,121 @@ impl Default for ChatBurstSettings {
             vary_repeats: true,
             extra: HashMap::new(),
         }
+    }
+}
+
+/// The layouts of large windows (the open iPhone Duo, iPad) and the widget dock beside the
+/// picture (services/watch_dock.rs). The phones read and write it field by field. Mirrors the
+/// frontend `WatchDockSettings`. Read leniently (`from_value`): a value a newer build wrote,
+/// or a wrong type anywhere in the group, reads as that field's default and never fails the
+/// settings load.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct WatchDockSettings {
+    /// `auto`, `a` (picture and widgets beside chat), `b` (cinema), `c` (chat over the
+    /// picture) or `d` (stacked, held wide too). An unknown value reads as `auto`.
+    pub arrangement: String,
+    /// Chat's share of each layout's split, as the viewer dragged it (0 to 1). Absent is the
+    /// layout's default: the fold on an iPhone Duo, 38% chat on an iPad.
+    pub splits: WatchDockSplits,
+    /// The drag handle on each layout's split.
+    pub handle: bool,
+    /// The docked widgets in order (`services::watch_dock::DockWidget`). Absent is the fresh
+    /// install's dock; an empty list is a dock the viewer emptied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub widgets: Option<Vec<crate::services::watch_dock::DockWidget>>,
+    /// Where a prediction or poll goes: `dock` (it takes the dock over) or `chat` (the top of
+    /// chat, as on a phone).
+    pub live_cards: String,
+    /// The Commands card's pinned commands in order (`builtin:<name>`, `custom:<trigger>`,
+    /// `services::dock_pad`). Absent is the fresh install's pad; an empty list is a pad the
+    /// viewer emptied. Written only by Rust (`dock_command_pad_edit`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<String>>,
+    /// Keys the phones add to this group before this struct names them.
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl Default for WatchDockSettings {
+    fn default() -> Self {
+        Self {
+            arrangement: "auto".to_string(),
+            splits: WatchDockSplits::default(),
+            handle: true,
+            widgets: None,
+            live_cards: "dock".to_string(),
+            commands: None,
+            extra: HashMap::new(),
+        }
+    }
+}
+
+impl WatchDockSettings {
+    const NAMED: [&'static str; 6] = ["arrangement", "splits", "handle", "widgets", "live_cards", "commands"];
+
+    pub fn from_value(v: &serde_json::Value) -> Self {
+        use crate::services::watch_dock::{other_keys, read_widgets, read_word};
+        let d = Self::default();
+        if !v.is_object() {
+            return d;
+        }
+        Self {
+            arrangement: read_word(v.get("arrangement"), &["auto", "a", "b", "c", "d"], &d.arrangement),
+            splits: v.get("splits").map(WatchDockSplits::from_value).unwrap_or_default(),
+            handle: v.get("handle").and_then(|h| h.as_bool()).unwrap_or(d.handle),
+            widgets: read_widgets(v.get("widgets")),
+            live_cards: read_word(v.get("live_cards"), &["dock", "chat"], &d.live_cards),
+            commands: crate::services::dock_pad::read_commands(v.get("commands")),
+            extra: other_keys(v, &Self::NAMED),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WatchDockSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from_value(&serde_json::Value::deserialize(deserializer)?))
+    }
+}
+
+/// Chat's share of the split per layout; `None` is the layout's default. Layouts A and B:
+/// chat's share of the usable width. D and upright: chat's share of the height under the
+/// picture's top. Layout C uses the phone overlay's own width (`fullscreen_chat.width`).
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct WatchDockSplits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub a: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b: Option<f64>,
+    /// Layout D: the height chat takes under the picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub d: Option<f64>,
+    /// A large window turned tall: the height chat takes under the picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upright: Option<f64>,
+    /// Two chats at once: the top room's share of the chat column (0.25 to 0.75).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chats: Option<f64>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl WatchDockSplits {
+    pub fn from_value(v: &serde_json::Value) -> Self {
+        use crate::services::watch_dock::{other_keys, read_chats_share, read_share};
+        Self {
+            a: read_share(v.get("a")),
+            b: read_share(v.get("b")),
+            d: read_share(v.get("d")),
+            upright: read_share(v.get("upright")),
+            chats: read_chats_share(v.get("chats")),
+            extra: other_keys(v, &["a", "b", "d", "upright", "chats"]),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WatchDockSplits {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from_value(&serde_json::Value::deserialize(deserializer)?))
     }
 }
 
@@ -2024,6 +2192,7 @@ impl Default for Settings {
             chat_input: ChatInputSettings::default(),
             chat_burst: ChatBurstSettings::default(),
             mentions: MentionSettings::default(),
+            watch_dock: WatchDockSettings::default(),
             chats_keep_screen_on: true,
             chat_design: ChatDesignSettings::first_run(),
             live_notifications: LiveNotificationSettings::default(),
@@ -2358,6 +2527,11 @@ impl Settings {
         // The Pin mentions stamp changes only in the settings writers
         // (`stamp_pin_mentions`): a window's copy is stale at best.
         self.pin_mentions_enabled_at_ms = authoritative.pin_mentions_enabled_at_ms;
+        // The badge order and the badge services (SN-296) change only through
+        // `commands::settings::commit_badge_lists`: a window's stale
+        // `chat_design` copy never moves or turns them back.
+        self.chat_design.badge_order = authoritative.chat_design.badge_order.clone();
+        self.chat_design.hidden_badge_providers = authoritative.chat_design.hidden_badge_providers.clone();
     }
 
     /// The Pin mentions stamp (SN-284): set to `now_ms` when the saved switch
@@ -2757,6 +2931,35 @@ mod backup_persistence_tests {
     }
 
     #[test]
+    fn badge_order_defaults_to_empty_and_drops_non_strings() {
+        assert!(Settings::default().chat_design.badge_order.is_empty());
+        let parse_with = |value: Option<serde_json::Value>| -> Vec<String> {
+            let mut file = serde_json::to_value(Settings::default()).expect("serialize");
+            let cd = file["chat_design"].as_object_mut().expect("chat_design object");
+            match value {
+                Some(v) => cd.insert("badge_order".into(), v),
+                None => cd.remove("badge_order"),
+            };
+            let parsed: Settings = serde_json::from_value(file).expect("settings parse");
+            parsed.chat_design.badge_order
+        };
+        assert!(parse_with(None).is_empty(), "a file written before the field");
+        assert_eq!(
+            parse_with(Some(serde_json::json!(["7tv", 3, null, "platform", { "a": 1 }]))),
+            vec!["7tv", "platform"],
+            "non-strings are dropped, the rest kept in order"
+        );
+        assert!(parse_with(Some(serde_json::Value::Null)).is_empty(), "null never fails the load");
+        assert!(parse_with(Some(serde_json::json!("7tv"))).is_empty(), "a string never fails the load");
+        assert!(parse_with(Some(serde_json::json!({ "order": ["7tv"] }))).is_empty(), "an object never fails the load");
+        // The stored list round-trips as written; readers resolve it.
+        let mut s = Settings::default();
+        s.chat_design.badge_order = vec!["streamnook".into(), "7tv".into()];
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.chat_design.badge_order, vec!["streamnook", "7tv"]);
+    }
+
+    #[test]
     fn legacy_default_gap_becomes_automatic_but_a_chosen_gap_survives() {
         let mut s = Settings::default();
         s.video_player.ll_target_latency = Some(6.0);
@@ -2852,6 +3055,7 @@ mod backup_persistence_tests {
                 .collect(),
             dismissed: vec![],
             hidden: vec![],
+            chat_from: None,
         }
     }
 
@@ -3352,6 +3556,88 @@ mod backup_persistence_tests {
     }
 
     #[test]
+    fn watch_dock_settings_persist_and_an_old_file_gets_the_defaults() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.watch_dock.arrangement, "auto");
+        assert!(defaults.watch_dock.handle);
+        assert_eq!(defaults.watch_dock.live_cards, "dock");
+        assert!(defaults.watch_dock.widgets.is_none());
+
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("watch_dock");
+        let parsed: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.watch_dock, WatchDockSettings::default());
+
+        // What the phones write comes back, a widget kind from a newer version included, and
+        // never lands in the catch-all.
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["watch_dock"] = serde_json::json!({
+            "arrangement": "b",
+            "splits": { "a": 0.5, "upright": 0.4 },
+            "handle": false,
+            "widgets": [{ "kind": "drops", "size": "large" }, { "kind": "future_kind", "size": "huge" }],
+            "live_cards": "chat",
+        });
+        let parsed: Settings = serde_json::from_value(value).unwrap();
+        assert!(!parsed.extra.contains_key("watch_dock"));
+        let dock = &parsed.watch_dock;
+        assert_eq!((dock.arrangement.as_str(), dock.handle, dock.live_cards.as_str()), ("b", false, "chat"));
+        assert_eq!((dock.splits.a, dock.splits.b, dock.splits.upright), (Some(0.5), None, Some(0.4)));
+        let widgets = dock.widgets.as_ref().unwrap();
+        assert_eq!(widgets[1].kind, "future_kind");
+        let back = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(back["watch_dock"]["widgets"][1]["size"], "huge");
+        assert!(back["watch_dock"]["splits"].get("b").is_none(), "a default split writes nothing");
+        assert!(back["watch_dock"].get("commands").is_none(), "a never-saved pad writes nothing");
+
+        // The Commands card's pins: strings only, kept in order, written once (never also in the
+        // group's catch-all, where flatten would write the stale copy after the field).
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["watch_dock"] = serde_json::json!({ "commands": ["builtin:uptime", 7, "custom:hype"] });
+        let parsed: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.watch_dock.commands, Some(vec!["builtin:uptime".to_string(), "custom:hype".to_string()]));
+        assert!(!parsed.watch_dock.extra.contains_key("commands"));
+        let back = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(back["watch_dock"]["commands"], serde_json::json!(["builtin:uptime", "custom:hype"]));
+        let again: Settings = serde_json::from_value(back).unwrap();
+        assert_eq!(again.watch_dock.commands, parsed.watch_dock.commands);
+
+        // An empty group reads every default (the handle on), and junk anywhere in the group
+        // never fails the settings load.
+        for junk in [
+            serde_json::json!({}),
+            serde_json::json!(null),
+            serde_json::json!("dock"),
+            serde_json::json!({ "arrangement": "e", "handle": "yes", "live_cards": 3, "splits": { "a": "half", "d": 2.0 }, "widgets": "drops", "newer": { "x": 1 } }),
+        ] {
+            let mut value = serde_json::to_value(Settings::default()).unwrap();
+            value["watch_dock"] = junk.clone();
+            let parsed: Settings = serde_json::from_value(value).unwrap_or_else(|e| panic!("{junk}: {e}"));
+            let dock = &parsed.watch_dock;
+            assert_eq!((dock.arrangement.as_str(), dock.handle, dock.live_cards.as_str()), ("auto", true, "dock"), "{junk}");
+            assert!(dock.widgets.is_none(), "{junk}");
+            assert_eq!(dock.splits.a, None);
+        }
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["watch_dock"] = serde_json::json!({ "splits": { "d": 2.0, "c": 0.3 }, "newer": { "x": 1 } });
+        let parsed: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.watch_dock.splits.d, Some(0.9), "a share is held to 0.1..0.9");
+        // The two-chat seam keeps its own range, and its key is written once (never in `extra`).
+        let mut chats = serde_json::to_value(Settings::default()).unwrap();
+        chats["watch_dock"] = serde_json::json!({ "splits": { "chats": 0.9 } });
+        let chats: Settings = serde_json::from_value(chats).unwrap();
+        assert_eq!(chats.watch_dock.splits.chats, Some(0.75), "the top room's share is held to 0.25..0.75");
+        assert!(chats.watch_dock.splits.extra.is_empty());
+        let mut junk_chats = serde_json::to_value(Settings::default()).unwrap();
+        junk_chats["watch_dock"] = serde_json::json!({ "splits": { "chats": "half" } });
+        let junk_chats: Settings = serde_json::from_value(junk_chats).unwrap();
+        assert_eq!(junk_chats.watch_dock.splits.chats, None);
+        let back = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(back["watch_dock"]["newer"]["x"], 1, "a newer build's key is written back");
+        assert_eq!(back["watch_dock"]["splits"]["c"], 0.3);
+    }
+
+    #[test]
     fn snippets_are_modelled_and_survive_a_round_trip() {
         let mut value = serde_json::to_value(Settings::default()).unwrap();
         value["snippets"] = serde_json::json!({
@@ -3549,6 +3835,18 @@ mod backup_persistence_tests {
         assert_eq!(back.multi_nook_layout.caps_small_tiles(), Some(480));
         let grid = MultiNookLayout { mode: MultiNookLayoutMode::Grid, ..s.multi_nook_layout.clone() };
         assert_eq!(grid.caps_small_tiles(), None, "a grid has no small tiles");
+    }
+
+    #[test]
+    fn a_sliced_layout_round_trips_and_caps_nothing() {
+        let mut s = Settings::default();
+        s.multi_nook_layout =
+            MultiNookLayout { mode: MultiNookLayoutMode::Sliced, strip_share: 0.25, small_quality_cap: Some(360) };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"mode\":\"sliced\""));
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.multi_nook_layout.mode, MultiNookLayoutMode::Sliced);
+        assert_eq!(back.multi_nook_layout.caps_small_tiles(), None, "slices are all the same size");
     }
 
     #[test]

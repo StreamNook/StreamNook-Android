@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState, useRef, lazy, Suspense } fro
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useShallow } from 'zustand/react/shallow';
-import { IS_MOBILE, isPortrait, onOrientationChange } from './utils/platform';
+import { IS_MOBILE, isMainWindow, isPortrait, onOrientationChange } from './utils/platform';
+import { initClipSession, useClipSessionStore } from './stores/clipSessionStore';
 import MobileNav from './components/mobile/MobileNav';
 import { useAppStore, type SettingsTab } from './stores/AppStore';
 import { listenForSettingsUpdates } from './utils/settingsBroadcast';
@@ -17,6 +18,7 @@ import MainProviderChat from './components/MainProviderChat';
 import { activeChatSlot } from './stores/multiNookStore';
 import { streamProvider } from './utils/streamProvider';
 import { useFollowsStore, type ProviderStreamRow } from './stores/followsStore';
+import type { ProviderFollow } from './types';
 import { useFavoritesStore, type FavoriteStreamRow } from './stores/favoritesStore';
 import type { ProviderId } from './types/providers';
 import { ModLogsWidget } from './components/chat/ModLogsWidget';
@@ -28,7 +30,10 @@ import { useRewardGrantedToast } from './hooks/useRewardGrantedToast';
 import { useChatDockHold, useDockView } from './hooks/useChatDock';
 import { chatKey } from './stores/chatDockStore';
 import ChatDockPane from './components/chat/ChatDockPane';
+import ChatFromPane from './components/chat/ChatFromPane';
+import { useChatFrom } from './stores/chatFromStore';
 import { useTitleBarAutoHide } from './hooks/useTitleBarAutoHide';
+import { useVerticalLayout } from './hooks/useVerticalLayout';
 import { aspectTitleBarReserve } from './utils/titleBarTuck';
 import { useKeybindings } from './keybindings';
 import { useCurrentStreamStats } from './utils/useCurrentStreamStats';
@@ -50,6 +55,7 @@ import EmoteSpotlight from './components/EmoteSpotlight';
 import BadgeSpotlightHost from './components/BadgeSpotlightHost';
 import WhispersWidget from './components/WhispersWidget';
 import { SongsPanelHost } from './components/songs/SongsPanelHost';
+import { MyClipsPanelHost } from './components/clips/MyClipsPanelHost';
 import PluginRuntimeBridge from './components/plugins/PluginRuntimeBridge';
 import Sidebar from './components/Sidebar';
 import TwitchOverlay from './components/TwitchOverlay';
@@ -298,6 +304,14 @@ function App() {
       if (cancelled) u();
       else unlistenLive = u;
     });
+    // Rust re-read the Kick follow list (a follow made on kick.com).
+    let unlistenFollows: (() => void) | undefined;
+    void listen<{ follows: ProviderFollow[] }>('provider-follows-changed', (event) => {
+      useFollowsStore.setState({ follows: event.payload.follows ?? [] });
+    }).then((u) => {
+      if (cancelled) u();
+      else unlistenFollows = u;
+    });
 
     // The same arrangement for FAVORITES, which are a separate watchlist: a
     // favorite need not be followed anywhere, so neither the Twitch follow
@@ -317,6 +331,7 @@ function App() {
     return () => {
       cancelled = true;
       unlistenLive?.();
+      unlistenFollows?.();
       unlistenFavorites?.();
     };
   }, []);
@@ -380,7 +395,12 @@ function App() {
     if (!IS_MOBILE) return;
     return onOrientationChange(() => setIsPortraitNow(isPortrait()));
   }, []);
-  const chatPlacement = IS_MOBILE && isPortraitNow ? 'bottom' : storedChatPlacement;
+  // Vertical screens (Settings > Chat > Chat Placement), the desktop take on
+  // the same idea: while the window is taller than it is wide, the player runs
+  // the full width at 16:9 and chat fills everything under it (globals.css
+  // [data-sn-vertical]). See useVerticalLayout for when it is on.
+  const isVerticalLayout = useVerticalLayout();
+  const chatPlacement = (IS_MOBILE && isPortraitNow) || isVerticalLayout ? 'bottom' : storedChatPlacement;
 
   const [chatSize, setChatSize] = useState(chatPlacement === 'bottom' ? DEFAULT_CHAT_HEIGHT : DEFAULT_CHAT_WIDTH);
   const [modLogsSize, setModLogsSize] = useState(300); // Default Mod Logs size
@@ -392,7 +412,24 @@ function App() {
   const isSideChat = chatPlacement === 'right' || chatPlacement === 'left';
   const autoHideActive = chatAutoHide && isSideChat;
   const isMultiNookActive = usemultiNookStore((s) => s.isMultiNookActive);
-  const isChatHidden = usemultiNookStore((s) => s.isChatHidden);
+  // Sliced gives every tile its own chat under it, so the shared panel steps
+  // aside; it is back while one tile fills the space, which has no slice chat.
+  const nookSlicesHaveChat = usemultiNookStore(
+    (s) => !s.slots.some((x) => x.id === s.maximizedSlotId && !x.isMinimized),
+  ) && settings.multi_nook_layout?.mode === 'sliced';
+  const userChatHidden = usemultiNookStore((s) => s.isChatHidden);
+  const isChatHidden = userChatHidden || nookSlicesHaveChat;
+  // Entering or leaving Sliced moves the panel in one step, in the frame the
+  // tiles start to move: a spring here resized the stage on every frame of
+  // their glide, so they chased a moving target. The Hide chat button keeps
+  // its spring. Held until the next change, so a re-render mid-way does not
+  // bring the spring back.
+  const [panelSnap, setPanelSnap] = useState(false);
+  const [panelSeen, setPanelSeen] = useState({ sliced: nookSlicesHaveChat, user: userChatHidden });
+  if (panelSeen.sliced !== nookSlicesHaveChat || panelSeen.user !== userChatHidden) {
+    setPanelSnap(panelSeen.sliced !== nookSlicesHaveChat);
+    setPanelSeen({ sliced: nookSlicesHaveChat, user: userChatHidden });
+  }
   // Whether the chat panel is on screen at all: a placement other than Hidden,
   // something with chat (live, offline chat, a replay with a channel, or a
   // MultiNook grid), and not owned by a MultiChat popout. A channel open in a
@@ -609,7 +646,11 @@ function App() {
   const showEmoteSetsOverlay = useAppStore((s) => s.showEmoteSetsOverlay);
   const isCommandPaletteOpen = useAppStore((s) => s.isCommandPaletteOpen);
   const isClipModalOpen = useAppStore((s) => s.clipModal !== null);
-  const isClipEditorOpen = useAppStore((s) => s.clipEditor !== null);
+  const isClipEditorOpen = useClipSessionStore((s) => s.state.view !== null);
+  // The clip editor's session lives in Rust; this window mirrors it (only main draws it).
+  useEffect(() => {
+    if (isMainWindow()) void initClipSession();
+  }, []);
 
   // "Ever opened" latches: each always-mounted overlay owns its open/close
   // animation, so once its gate first opens it stays mounted. Setting state
@@ -636,6 +677,10 @@ function App() {
   // Track previous placement and chat size to detect changes
   const prevChatPlacementRef = useRef(chatPlacement);
   const prevChatSizeRef = useRef(chatPlacement === 'bottom' ? DEFAULT_CHAT_HEIGHT : DEFAULT_CHAT_WIDTH);
+  // Whether the last placement the handler saw came from Vertical screens.
+  const prevVerticalRef = useRef(isVerticalLayout);
+  // Read by the aspect-ratio lock's resize listener, which is set up once.
+  const isVerticalLayoutRef = useRef(isVerticalLayout);
 
   // Refs for aspect ratio lock to avoid stale closures
   const aspectRatioLockEnabledRef = useRef(false);
@@ -678,6 +723,11 @@ function App() {
   // Handle placement changes - preserve video dimensions when moving chat around
   useEffect(() => {
     const handlePlacementChange = async () => {
+      // Read before the early return, so a flip that leaves the placement as
+      // it was (chat already at the bottom) is not counted against the next
+      // real change.
+      const verticalFlip = prevVerticalRef.current !== isVerticalLayout;
+      prevVerticalRef.current = isVerticalLayout;
       if (prevChatPlacementRef.current === chatPlacement) return;
 
       const oldPlacement = prevChatPlacementRef.current;
@@ -690,9 +740,12 @@ function App() {
       Logger.debug('[ChatSize] Setting chat size to', newSize);
       setChatSize(newSize);
 
+      // Vertical screens moved chat because the window changed shape. Resizing
+      // the window to keep the video's size would change that shape again (and
+      // could flip the layout straight back), so the window stays as it is.
       // Auto-hide reveals into the existing video area, so a placement change must
       // NOT resize the window (the chat takes no docked space until you hover it).
-      if (autoHideActive) {
+      if (autoHideActive || verticalFlip) {
         prevChatPlacementRef.current = chatPlacement;
         prevChatSizeRef.current = newSize;
         return;
@@ -819,7 +872,7 @@ function App() {
     handlePlacementChange();
     // autoHideActive: re-read the skip-resize branch when auto-hide toggles (the
     // early return on unchanged placement keeps a bare toggle a no-op here).
-  }, [chatPlacement, isTheaterMode, autoHideActive]);
+  }, [chatPlacement, isTheaterMode, autoHideActive, isVerticalLayout]);
 
   // Listen for badge detail events from chat
   useEffect(() => {
@@ -1665,6 +1718,10 @@ function App() {
   }, [chatPlacement]);
 
   useEffect(() => {
+    isVerticalLayoutRef.current = isVerticalLayout;
+  }, [isVerticalLayout]);
+
+  useEffect(() => {
     isTheaterModeRef.current = isTheaterMode;
   }, [isTheaterMode]);
 
@@ -1697,9 +1754,12 @@ function App() {
     const chatHiddenByPopout = Boolean(activeChatChannelInPopout);
     const placement = chatHiddenByPopout ? 'hidden' : chatPlacement;
     const size = chatHiddenByPopout ? 0 : chatSize;
+    // Vertical screens gives chat whatever the 16:9 player leaves, so there is
+    // no shape to hold the window to: the lock stands down while it is on.
     const enabled =
       (settings.video_player?.lock_aspect_ratio ?? true) &&
       !isTheaterMode &&
+      !isVerticalLayout &&
       Boolean(streamUrl || isMultiNookActive);
 
     const { targetAspectRatio, uiWidthOffset, uiHeightOffset } = measureAspectChrome(
@@ -1737,6 +1797,7 @@ function App() {
     visibleSlotsLength,
     activeChatChannelInPopout,
     aspectBarReserve,
+    isVerticalLayout,
   ]);
 
   // Handle aspect ratio locking when setting changes or chat is resized
@@ -1756,8 +1817,9 @@ function App() {
       const currentIsMultiNookActive = isMultiNookActiveRef.current;
       const multiNookCount = multiNookSlotsLengthRef.current;
 
-      // Don't adjust if in theater mode - theater mode handles its own sizing
-      if (theaterMode || !lockEnabled || (!currentStreamUrl && !currentIsMultiNookActive)) return;
+      // Don't adjust if in theater mode - theater mode handles its own sizing.
+      // Vertical screens has no shape to hold (see the native constraint).
+      if (theaterMode || !lockEnabled || isVerticalLayoutRef.current || (!currentStreamUrl && !currentIsMultiNookActive)) return;
 
       // Prevent re-entrant calls, and stand down while a placement change is
       // mid-resize (that handler preserves the video dimensions; running the
@@ -1857,7 +1919,7 @@ function App() {
       const currentIsMultiNookActive = isMultiNookActiveRef.current;
       const multiNookCount = multiNookSlotsLengthRef.current;
 
-      if (theaterMode || !lockEnabled || (!currentStreamUrl && !currentIsMultiNookActive)) return;
+      if (theaterMode || !lockEnabled || isVerticalLayoutRef.current || (!currentStreamUrl && !currentIsMultiNookActive)) return;
       if (isAdjustingRef.current || placementResizeInProgressRef.current || isTitlebarDragActive()) return;
       isAdjustingRef.current = true;
 
@@ -2095,6 +2157,20 @@ function App() {
   // A docked chat on screen takes the pane; MultiNook never sees it (the dock
   // sleeps there, see dockView).
   const { shown: dockedChat } = useDockView();
+  // "Chat from": the streamer's chat panel comes from another of their
+  // platforms than the one playing (their Twitch chat beside their YouTube
+  // video). Live streams only: a VOD's chat is its own replay.
+  const watchedProvider = currentStream ? streamProvider(currentStream) : 'twitch';
+  const watchedLogin = currentStream?.user_login ?? '';
+  const chatFromChoice = useChatFrom(
+    watchedProvider,
+    currentMediaType === 'live' && !isMultiNookActive ? watchedLogin : null,
+  );
+  const chatFromElsewhere =
+    chatFromChoice &&
+    !(chatFromChoice.provider === watchedProvider && chatFromChoice.channel.toLowerCase() === watchedLogin.toLowerCase())
+      ? chatFromChoice
+      : null;
   const chatPane =
     activeTile && activeTileProvider !== 'twitch' ? (
       <MainProviderChat
@@ -2110,6 +2186,11 @@ function App() {
       />
     ) : dockedChat ? (
       <ChatDockPane key={chatKey(dockedChat)} chat={dockedChat} />
+    ) : chatFromElsewhere ? (
+      <ChatFromPane
+        key={`${chatFromElsewhere.provider}:${chatFromElsewhere.channel}`}
+        choice={chatFromElsewhere}
+      />
     ) : currentStream && streamProvider(currentStream) !== 'twitch' ? (
       <MainProviderChat
         provider={streamProvider(currentStream)}
@@ -2263,6 +2344,18 @@ function App() {
                   // the first child (the player) is pinned to a 16:9 band and the
                   // chat panel takes the rest. See src/styles/mobile.css.
                   data-sn-stream-container=""
+                  // Vertical screens: the player takes a 16:9 band of this
+                  // box's width and chat the rest (globals.css). A MultiNook
+                  // grid adds its toolbar on top, so its tile still gets 16:9.
+                  // A MultiNook with its shared chat hidden (Hide chat, or
+                  // Sliced's own chats) has nothing to stack: the grid fills
+                  // the window, since the rule would hold it in the band above
+                  // a still-mounted, zero-height panel and leave the rest blank.
+                  data-sn-vertical={
+                    isVerticalLayout && !(isMultiNookActive && isChatHidden)
+                      ? (isMultiNookActive ? 'nook' : '')
+                      : undefined
+                  }
                   className={`flex flex-1 h-full overflow-hidden relative ${chatPlacement === 'bottom' ? 'flex-col' : 'flex-row'}`}
                 >
                   <ChannelAboutReveal
@@ -2391,7 +2484,7 @@ function App() {
                         width: isSideChat ? ((isMultiNookActive && isChatHidden) ? 0 : 'auto') : '100%',
                         height: chatPlacement === 'bottom' ? ((isMultiNookActive && isChatHidden) ? 0 : 'auto') : '100%'
                       }}
-                      transition={{ type: "spring", stiffness: 350, damping: 25 }}
+                      transition={panelSnap ? { duration: 0 } : { type: "spring", stiffness: 350, damping: 25 }}
                       // Left dock reverses the children so the resize separator sits
                       // on the video-facing (right) side of the chat, and order-first
                       // moves the whole panel ahead of the video.
@@ -2406,7 +2499,7 @@ function App() {
                           className={`
                             group flex items-center justify-center flex-shrink-0 z-10
                             ${isSideChat ? 'w-1 cursor-ew-resize' : 'h-1 cursor-ns-resize'}
-                            ${fsOverlayActive ? 'hidden' : ''}
+                            ${fsOverlayActive || isVerticalLayout ? 'hidden' : ''}
                           `}
                         >
                           <div
@@ -2422,7 +2515,8 @@ function App() {
                         data-chat-panel="true"
                         {...fsPanelLift}
                         className={`flex-shrink-0 flex flex-col h-full overflow-hidden bg-background ${fsPanelClass}`}
-                        style={fsPanelVars ?? { [isSideChat ? 'width' : 'height']: `${chatSize}px` }}
+                        // Vertical screens: no drag size, chat fills the column.
+                        style={fsPanelVars ?? (isVerticalLayout ? { height: 'auto', flex: '1 1 0%', minHeight: 0 } : { [isSideChat ? 'width' : 'height']: `${chatSize}px` })}
                       >
                         {isMultiNookActive && <Suspense fallback={null}><MultiNookChatSwitcher /></Suspense>}
                         <div className="flex-1 overflow-hidden relative">
@@ -2558,6 +2652,7 @@ function App() {
         onClose={() => setShowWhispersOverlay(false)}
       />
       <SongsPanelHost />
+      <MyClipsPanelHost />
       <PluginRuntimeBridge />
       <PluginUiHost />
       <PluginUpdatesChecker />

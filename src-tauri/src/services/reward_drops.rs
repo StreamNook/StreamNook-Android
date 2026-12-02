@@ -186,6 +186,9 @@ pub struct Viewer<'a> {
     /// Reward ids the account has claimed (`earnedDropRewards`), so a pool
     /// whose every reward is already held reads as done: Twitch never repeats one.
     pub claimed_items: HashSet<String>,
+    /// Every item id in the account's earned rewards, whatever its status:
+    /// an unopened container (a Night Out ball) is listed there too.
+    pub earned_items: HashSet<String>,
 }
 
 /// One reward tier as a drop, with Twitch's own progress.
@@ -218,8 +221,19 @@ fn group_drop(
     // A daily chest whose pool has one reward per day (GTAVI's six chains)
     // is a ladder: each watched day gives the next one, in Twitch's order.
     let mut ladder: Vec<&Value> = Vec::new();
+    // A container this tier opens that the account holds unopened.
+    let mut holds_container = false;
+    let mut container_ids: Vec<&str> = Vec::new();
     for reward in group["rewards"].as_array().into_iter().flatten() {
         let pool: Vec<&Value> = reward["pool"]["rewards"].as_array().into_iter().flatten().collect();
+        // Read 2026-11-22: an opened ball leaves the list (only its badge
+        // stays), so any listing, whatever its status, is one still held.
+        if !pool.is_empty() {
+            if let Some(id) = reward["id"].as_str() {
+                container_ids.push(id);
+                holds_container |= viewer.earned_items.contains(id);
+            }
+        }
         if !is_sub && repeats > 1 && pool.len() == repeats as usize {
             ladder = pool.clone();
         }
@@ -265,6 +279,12 @@ fn group_drop(
     let own = inventory_self
         .filter(|s| s.is_object())
         .or_else(|| Some(&group["self"]).filter(|s| s.is_object()));
+    // The tier itself can name the ball as earned (the Night Out unlock does,
+    // read 2026-11-22): held while the tier is not yet claimed, opened after.
+    holds_container |= own.is_some_and(|s| {
+        !matches!(s["status"].as_str(), Some("CLAIMED" | "FULFILLED"))
+            && s["earnedReward"]["id"].as_str().is_some_and(|id| container_ids.contains(&id))
+    });
     // Twitch holds this tier until the campaign's other rewards are earned
     // (the GTAVI Golden Iguana, a Great Ball's watch tier before a ball is
     // held). It can still say CLAIMABLE once the minutes are in, and a claim
@@ -433,6 +453,7 @@ fn group_drop(
         // Decided once every campaign is read (`mark_containers`).
         obtains_container: false,
         precondition_drops: Vec::new(),
+        holds_container,
     }
 }
 
@@ -492,15 +513,14 @@ pub fn build(
     now: DateTime<Utc>,
 ) -> Vec<DropCampaign> {
     let user = &details["currentUser"];
+    let earned = || user["inventory"]["earnedDropRewards"]["edges"].as_array().into_iter().flatten();
     let viewer = Viewer {
         user_id: text(user, "id"),
-        claimed_items: user["inventory"]["earnedDropRewards"]["edges"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        claimed_items: earned()
             .filter(|e| matches!(e["node"]["status"].as_str(), Some("CLAIMED" | "FULFILLED")))
             .filter_map(|e| e["node"]["item"]["id"].as_str().map(str::to_string))
             .collect(),
+        earned_items: earned().filter_map(|e| e["node"]["item"]["id"].as_str().map(str::to_string)).collect(),
     };
     let mut inventory: HashMap<&str, &Value> = HashMap::new();
     for campaign in details["currentUser"]["inventory"]["viewerRewardDropCampaignsInProgress"]
@@ -1374,6 +1394,28 @@ mod tests {
             json!([ { "id": "670867987" }, { "id": "509658" } ]);
         let c = build(&list(), &d, &mut HashMap::new(), now());
         assert_eq!(c[0].category_ids, vec!["670867987", "509658"]);
+    }
+
+    #[test]
+    fn a_ball_listed_in_the_earned_rewards_is_one_still_held() {
+        // An opened ball leaves the earned list (read 2026-11-22: only the
+        // badges it gave stay), so a listing of the ball itself is one held.
+        let mut d = details(json!({ "status": "IN_PROGRESS", "grantCount": 0 }), json!([]));
+        let holds = |d: &Value| build(&list(), d, &mut HashMap::new(), now())[0].time_based_drops[0].holds_container;
+        assert!(!holds(&d));
+        d["currentUser"]["inventory"]["earnedDropRewards"] =
+            json!({ "edges": [ { "node": { "status": "CLAIMABLE", "item": { "id": "ball" } } } ] });
+        assert!(holds(&d));
+        // The badge a ball gave is not the ball.
+        d["currentUser"]["inventory"]["earnedDropRewards"] =
+            json!({ "edges": [ { "node": { "status": "CLAIMED", "item": { "id": "id-Pichu" } } } ] });
+        assert!(!holds(&d));
+        // The unlock tier naming the ball as earned: held until it is opened.
+        let tier = |status: &str| {
+            details(json!({ "status": status, "grantCount": 0, "earnedReward": { "id": "ball", "name": "Poké Ball" } }), json!([]))
+        };
+        assert!(holds(&tier("IN_PROGRESS")));
+        assert!(!holds(&tier("CLAIMED")));
     }
 
     #[test]

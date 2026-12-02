@@ -18,6 +18,7 @@ background-state-changed
 badge-available
 badge-metadata-amended
 badge-notification
+badge-order-changed
 badge-standing-changed
 badge-wall-sync
 bits-balance-changed
@@ -41,6 +42,7 @@ chat-mention-ping
 chat-overlay-click-through
 chat-rebuilt
 chat-tabs
+clip-session://changed
 discord-presence://changed
 discord-presence://page
 drop-claimed
@@ -88,6 +90,7 @@ multichat-popout-closed
 my-clips://changed
 new-favorite-drops
 notice-action-pending
+nuke://changed
 own-accolades-changed
 performance-state
 platform-account-changed
@@ -111,6 +114,7 @@ prediction-self-updated
 prediction-state
 prediction-updated
 profile-capture-stats
+provider-follows-changed
 provider-live-update
 provider-send-unconfirmed
 provider-stream-layout
@@ -124,6 +128,7 @@ sleep-timer://state
 sn-registry-changed
 song-history-changed
 stream-manager-state
+stream-pulse://changed
 streamer-mode-changed
 streamer-went-live
 streamnook-settings-updated

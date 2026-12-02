@@ -52,6 +52,7 @@ const BTTV = '[class*="sn-bttv-anim-"]';
 const CSS_ROWS: Record<string, Row> = {
   'components/MajorCologneChrome.css|.cologne-wash': { d: 'rest', cover: '.cologne-wash' },
   'components/chat/listeningStrip.css|.sn-listen-dots > i': { d: 'keeps', cover: '.sn-listen-dots > i' },
+  'components/chat/hoverPauseChip.css|.sn-hover-chip': { d: 'instant-ok' },
   'mobile/mobile.css|.sn-atm-breathe-1': { d: 'rest', cover: '.sn-atm-breathe-1' },
   'mobile/mobile.css|.sn-atm-breathe-2': { d: 'rest', cover: '.sn-atm-breathe-2' },
   'mobile/mobile.css|.sn-mobile .sn-chat-reveal': { d: 'instant-ok' },
@@ -154,6 +155,11 @@ const CSS_ROWS: Record<string, Row> = {
   'styles/globals.css|.sn-mod-dwell': { d: 'cue', cover: '.sn-mod-dwell' },
   'styles/globals.css|.sn-mod-chip-label': { d: 'instant-ok' },
   'styles/globals.css|.sn-mod-track': { d: 'instant-ok' },
+  // SN-298: the Tag page's refusal shake; first and last frames match, so it needs its why.
+  'styles/globals.css|.sn-refuse-shake': {
+    d: 'instant-ok',
+    why: 'the "Up to 5 tags" line beside the row carries the refusal',
+  },
   'styles/globals.css|.sn-mod-rail': { d: 'instant-ok' },
   'styles/globals.css|.sn-mod-cap-dwell': { d: 'cue', cover: '.sn-mod-cap-dwell' },
   "styles/globals.css|[data-line-show='hover']:not([data-line-aim]) .chat-message-row:hover .sn-mod-line, [data-line-show='hover'][data-line-aim] .chat-message-row[data-line-open] .sn-mod-line": {
@@ -528,6 +534,9 @@ describe('Motion Off and the cheap-draw caps', () => {
     expect(sorted(list)).toEqual(sorted(OFF_EXEMPT));
     expect(declOf(rule, 'animation-iteration-count')).toEqual({ value: '1', important: true });
     expect(declOf(rule, 'animation-duration')).toEqual({ value: '0.001ms', important: true });
+    // Never above zero: transition-property defaults to `all`, so any duration
+    // turns every style change on every element into a firing transition.
+    expect(declOf(rule, 'transition-duration')).toEqual({ value: '0s', important: true });
   });
 
   it('the Penrose march and the offline drift restate their endless loops', () => {

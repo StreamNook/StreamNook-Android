@@ -1,0 +1,289 @@
+[
+  {
+    "kind": "drops",
+    "name": "Drops",
+    "line": "Your drop progress on this channel, reward by reward.",
+    "sizes": [
+      "medium",
+      "large"
+    ],
+    "default": "medium",
+    "min": [
+      0.0,
+      132.0,
+      240.0
+    ],
+    "max": [
+      0.0,
+      200.0,
+      340.0
+    ],
+    "chat_copy": "drop",
+    "needs": "anyone",
+    "working": false,
+    "empty": null
+  },
+  {
+    "kind": "points",
+    "name": "Channel points",
+    "line": "Your balance here, and the bonus when it is ready.",
+    "sizes": [
+      "small",
+      "medium"
+    ],
+    "default": "small",
+    "min": [
+      104.0,
+      96.0,
+      0.0
+    ],
+    "max": [
+      150.0,
+      130.0,
+      0.0
+    ],
+    "chat_copy": "points_inline",
+    "needs": "anyone",
+    "working": false,
+    "empty": null
+  },
+  {
+    "kind": "hype_train",
+    "name": "Hype train",
+    "line": "The level, how close the next one is and the time left.",
+    "sizes": [
+      "medium"
+    ],
+    "default": "medium",
+    "min": [
+      0.0,
+      64.0,
+      0.0
+    ],
+    "max": [
+      0.0,
+      76.0,
+      0.0
+    ],
+    "chat_copy": "hype",
+    "needs": "anyone",
+    "working": false,
+    "empty": null
+  },
+  {
+    "kind": "streamer",
+    "name": "This stream",
+    "line": "Who is live, how many are watching, your time here and who they stream with.",
+    "sizes": [
+      "medium",
+      "large"
+    ],
+    "default": "medium",
+    "min": [
+      0.0,
+      118.0,
+      280.0
+    ],
+    "max": [
+      0.0,
+      172.0,
+      380.0
+    ],
+    "chat_copy": null,
+    "needs": "anyone",
+    "working": false,
+    "empty": null
+  },
+  {
+    "kind": "emote_board",
+    "name": "Emote board",
+    "line": "The emotes chat is using most right now, and how fast it is moving.",
+    "sizes": [
+      "medium"
+    ],
+    "default": "medium",
+    "min": [
+      0.0,
+      132.0,
+      0.0
+    ],
+    "max": [
+      0.0,
+      170.0,
+      0.0
+    ],
+    "chat_copy": null,
+    "needs": "anyone",
+    "working": false,
+    "empty": null
+  },
+  {
+    "kind": "second_chat",
+    "name": "Second chat",
+    "line": "Another chat beside this one, right in the dock.",
+    "sizes": [
+      "medium",
+      "large"
+    ],
+    "default": "large",
+    "min": [
+      0.0,
+      150.0,
+      240.0
+    ],
+    "max": [
+      0.0,
+      220.0,
+      420.0
+    ],
+    "chat_copy": null,
+    "needs": "anyone",
+    "working": false,
+    "empty": null
+  },
+  {
+    "kind": "mentions",
+    "name": "Your mentions",
+    "line": "The latest times someone said your name.",
+    "sizes": [
+      "small",
+      "medium"
+    ],
+    "default": "medium",
+    "min": [
+      150.0,
+      120.0,
+      0.0
+    ],
+    "max": [
+      170.0,
+      150.0,
+      0.0
+    ],
+    "chat_copy": "mention_arrival",
+    "needs": "anyone",
+    "working": false,
+    "empty": null
+  },
+  {
+    "kind": "clips",
+    "name": "Clips this stream",
+    "line": "The newest clips from this broadcast.",
+    "sizes": [
+      "medium",
+      "large"
+    ],
+    "default": "medium",
+    "min": [
+      0.0,
+      132.0,
+      240.0
+    ],
+    "max": [
+      0.0,
+      150.0,
+      340.0
+    ],
+    "chat_copy": null,
+    "needs": "anyone",
+    "working": false,
+    "empty": null
+  },
+  {
+    "kind": "sound",
+    "name": "Sound and sleep",
+    "line": "The volume, mute and a sleep timer, right beside the stream.",
+    "sizes": [
+      "small",
+      "medium"
+    ],
+    "default": "small",
+    "min": [
+      136.0,
+      104.0,
+      0.0
+    ],
+    "max": [
+      160.0,
+      124.0,
+      0.0
+    ],
+    "chat_copy": null,
+    "needs": "anyone",
+    "working": false,
+    "empty": null
+  },
+  {
+    "kind": "channel",
+    "name": "Your channel",
+    "line": "Your title and category, ads, polls, predictions and raids.",
+    "sizes": [
+      "medium",
+      "large"
+    ],
+    "default": "medium",
+    "min": [
+      0.0,
+      124.0,
+      270.0
+    ],
+    "max": [
+      0.0,
+      150.0,
+      380.0
+    ],
+    "chat_copy": null,
+    "needs": "editor",
+    "working": true,
+    "empty": "Nothing to manage here right now."
+  },
+  {
+    "kind": "moderation",
+    "name": "Moderation",
+    "line": "Chat modes, what AutoMod is holding and the latest mod actions.",
+    "sizes": [
+      "medium",
+      "large"
+    ],
+    "default": "medium",
+    "min": [
+      0.0,
+      230.0,
+      304.0
+    ],
+    "max": [
+      0.0,
+      250.0,
+      340.0
+    ],
+    "chat_copy": null,
+    "needs": "moderator",
+    "working": true,
+    "empty": "Chat's calm. Nothing held."
+  },
+  {
+    "kind": "commands",
+    "name": "Commands",
+    "line": "Your go-to chat commands, one tap away.",
+    "sizes": [
+      "small",
+      "medium",
+      "large"
+    ],
+    "default": "medium",
+    "min": [
+      148.0,
+      148.0,
+      230.0
+    ],
+    "max": [
+      176.0,
+      184.0,
+      380.0
+    ],
+    "chat_copy": null,
+    "needs": "anyone",
+    "working": true,
+    "empty": "Pin the commands you use most."
+  }
+]

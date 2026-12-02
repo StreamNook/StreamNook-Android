@@ -13,6 +13,9 @@
 //   4. **Twitch live search** — debounced Helix `search_channels`.
 //   5. **Twitch categories** — debounced Helix `search_categories`. Each
 //      match expands into "Browse {Game}" + "View drops for {Game}" rows.
+//   6. **Twitch tags**: debounced `search_stream_tags` (Rust cleans Twitch's
+//      tag names). Each tag is one "Streams tagged {tag}" row that opens the
+//      Tag page; with no tag named, Rust's typed offer is the one row.
 //
 // All sources flatten to `PaletteItem` so the renderer doesn't need to know
 // where a result came from. `section` drives grouping; `score` is filled in by
@@ -41,6 +44,7 @@ import type { TwitchStream, TwitchVideo, TwitchClip } from '../types';
 import type { ChannelAboutData, SocialMediaLink } from '../types/panels';
 import { getShortcutDisplayMap } from '../keybindings/registry';
 import { clearAllRecentSearches } from './searchHistory';
+import type { TagSuggestions } from './tagFilter';
 import { getPlayerControls } from '../keybindings/playerControls';
 import { getBindableCommand } from '../keybindings/commands';
 
@@ -63,6 +67,7 @@ export type PaletteSection =
   | 'Share'
   | 'Snippets'
   | 'Categories'
+  | 'Tags'
   | 'Settings'
   | 'Followed Channels'
   | 'Recent Chatters'
@@ -1010,7 +1015,7 @@ const SETTINGS_CATALOG: SettingsEntry[] = [
   // Integrations
   { tab: 'Integrations', keywords: 'integrations discord rpc rich presence ttv lol ad block ad-free connected apps services' },
   { tab: 'Integrations', section: 'Discord Rich Presence', keywords: 'discord rpc rich presence activity status what watching' },
-  { tab: 'Integrations', section: 'Discord Rich Presence', label: 'Discord Status', sectionId: 'discord-status-editor', keywords: 'discord status customize rich presence profile picture pfp avatar streamer picture big picture badge watch button timer uptime member list text' },
+  { tab: 'Integrations', section: 'Discord Rich Presence', label: 'Discord Status', sectionId: 'discord-status-editor', keywords: 'discord status customize rich presence profile picture pfp avatar streamer picture big picture badge watch button timer uptime member list text hide in tray autopilot background' },
   { tab: 'Integrations', section: 'Ad Blocking', keywords: 'ad block ad-free ads ttv lol proxy splice block twitch ads plugin' },
 
   // Notifications
@@ -1056,7 +1061,7 @@ const SETTINGS_CATALOG: SettingsEntry[] = [
   { tab: 'Support', keywords: 'support help community discord join invite feature request updates' },
   { tab: 'Support', section: 'Community Discord', keywords: 'community discord join invite server help feature request' },
   { tab: 'Support', section: 'Diagnostics', keywords: 'diagnostics detailed log keep a detailed log for bug reports log folder find the log file log export diagnostic log logs logging verbose debug error reporting bug report troubleshoot' },
-  { tab: 'Support', section: 'Account Data', keywords: 'account data what your account records privacy data tracking telemetry analytics collect collected what do you collect records recorded stats watch time channels emotes version platform linked accounts profile accolades vod positions continue watching device sync' },
+  { tab: 'Support', section: 'Account Data', keywords: 'account data privacy policy delete my data gdpr what your account records privacy data tracking telemetry analytics collect collected what do you collect records recorded stats watch time channels emotes version platform linked accounts profile accolades vod positions continue watching device sync' },
 
   // Analytics (admin)
   { tab: 'Analytics', keywords: 'analytics dashboard users online stats supabase' },
@@ -1420,6 +1425,41 @@ function parseCategoryHits(raw: unknown): CategoryHit[] {
       box_art_url: typeof obj.box_art_url === 'string' ? obj.box_art_url : undefined,
     };
   });
+}
+
+// ---------- Twitch tag search (SN-298) -------------------------------------
+
+/** One Tags row: opens the Tag page for `label`. `asked` is the text it
+ *  answered, kept in its keywords so a tag Twitch matched with another
+ *  spelling (an accent, a joined word) still scores for that text. */
+function tagItem(label: string, asked: string): PaletteItem {
+  return {
+    id: `tag.open.${label}`,
+    section: 'Tags',
+    title: `Streams tagged ${label}`,
+    subtitle: 'Open the Tag page',
+    initial: (Array.from(label)[0] ?? '?').toUpperCase(),
+    keywords: `tag tags ${label.toLowerCase()} ${asked.toLowerCase()}`,
+    run: () => useAppStore.getState().openTagPage([label]),
+  };
+}
+
+/** Debounced tag lookup through Rust (`search_stream_tags`, limit 3): one row
+ *  per tag Twitch names, or Rust's typed offer when it names none. Rust never
+ *  answers an error (a failed read is no labels with the offer kept); a broken
+ *  call is no rows. */
+export async function searchStreamTags(query: string): Promise<PaletteItem[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  try {
+    const answer = await invoke<TagSuggestions>('search_stream_tags', { query: q, limit: 3 });
+    const labels = answer.labels.slice(0, 3);
+    const shown = labels.length > 0 ? labels : answer.offer_typed ? [answer.offer_typed] : [];
+    return shown.map((label) => tagItem(label, q));
+  } catch (err) {
+    Logger.warn('[CommandPalette] Twitch tag search failed:', err);
+    return [];
+  }
 }
 
 // ---------- Streamer enrichment (lazy about-data fetch) --------------------

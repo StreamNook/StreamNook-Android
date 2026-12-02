@@ -107,6 +107,10 @@ pub(crate) struct BadgeIndex {
     pub by_title: HashMap<String, (String, String, bool)>,
     /// `badge_key(title)` of an evolved badge to the title it evolves from.
     pub base_of: HashMap<String, String>,
+    /// `badge_key(title)` to the end of the badge's own window, from the
+    /// campaign dates on its copy: the last moment it could be started
+    /// (Gastly: Oct 24, the end of the sub that gave the Night Out ball).
+    pub start_by: HashMap<String, i64>,
 }
 
 impl BadgeIndex {
@@ -263,21 +267,194 @@ pub async fn locked_stages(app: &crate::rt::AppHandle) -> HashMap<String, String
         return HashMap::new();
     }
     let campaigns = crate::services::reward_drops::cached();
+    let badges = locks_index(app, &campaigns, &groups).await;
+    locked_from(&campaigns, &groups, &badges)
+}
+
+/// The badge copy the locks read, reused for `LOCKED_BADGES_SECS`.
+async fn locks_index(app: &crate::rt::AppHandle, campaigns: &[DropCampaign], groups: &[TrackGroup]) -> BadgeIndex {
     let fresh = LOCKED_BADGES
         .lock()
         .ok()
         .and_then(|c| c.as_ref().filter(|(at, _)| at.elapsed().as_secs() < LOCKED_BADGES_SECS).map(|(_, b)| b.clone()));
-    let badges = match fresh {
-        Some(b) => b,
-        None => {
-            let b = badge_index(app, &campaigns, &groups).await;
-            if let Ok(mut c) = LOCKED_BADGES.lock() {
-                *c = Some((Instant::now(), b.clone()));
+    if let Some(b) = fresh {
+        return b;
+    }
+    let b = badge_index(app, campaigns, groups).await;
+    if let Ok(mut c) = LOCKED_BADGES.lock() {
+        *c = Some((Instant::now(), b.clone()));
+    }
+    b
+}
+
+/// Each badge title's start-by date, from every catalogue badge's window end
+/// by title. Two badges can share a name (an earlier year's event), so a date
+/// stands only when every badge of that name has one, the latest of them. Pure.
+pub(crate) fn start_by_of(windows: impl Iterator<Item = (String, Option<i64>)>) -> HashMap<String, i64> {
+    let mut out: HashMap<String, i64> = HashMap::new();
+    let mut unknown: HashSet<String> = HashSet::new();
+    for (key, end) in windows {
+        match end {
+            Some(end) => {
+                let at = out.entry(key).or_insert(end);
+                *at = (*at).max(end);
             }
-            b
+            None => {
+                unknown.insert(key);
+            }
         }
-    };
-    locked_from(&campaigns, &groups, &badges)
+    }
+    out.retain(|key, _| !unknown.contains(key));
+    out
+}
+
+/// The end of a badge's own window, from the campaign dates on its copy
+/// (`ends_utc`, strict RFC 3339). None when the copy names no end.
+fn window_end(enrichment: Option<&Value>) -> Option<i64> {
+    let runs = crate::services::badge_window::campaign_runs(enrichment)?;
+    runs.iter().map(|r| r.end_ms).collect::<Option<Vec<i64>>>()?.into_iter().max()
+}
+
+/// The second-list tiers this account can no longer start, by drop id, with
+/// the moment starting closed. Twitch keeps a tier open past the time its
+/// badge could be begun, for viewers who began in time: the Night Out unlock
+/// runs to Nov 23, but only with a ball from the sub that ended Oct 24 and a
+/// day of unlocking by then, and Twitch reports it in progress with its
+/// preconditions met to everyone. So a tier is closed when this account has
+/// none of it yet (no minutes, no day, nothing claimed), holds no unopened
+/// ball for it, and every badge it gives is one the account lacks whose own
+/// window ended more than a day before the Twitch campaign does. A badge whose
+/// window is unknown is left to Twitch. Pure.
+pub(crate) fn closed_to_new_starts(campaigns: &[DropCampaign], badges: &BadgeIndex, now_ms: i64) -> HashMap<String, i64> {
+    let mut out = HashMap::new();
+    for c in campaigns {
+        out.extend(closed_in(c, badges, now_ms));
+    }
+    out
+}
+
+/// A badge's window that ends within this long of its Twitch campaign's own
+/// end is the same window read a little differently (badgebase's dates have
+/// been 12 hours early), or an extension the copy has not caught up with.
+const SAME_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn closed_in(c: &DropCampaign, badges: &BadgeIndex, now_ms: i64) -> HashMap<String, i64> {
+    let mut out = HashMap::new();
+    let campaign_end = c.end_at.timestamp_millis();
+    for d in &c.time_based_drops {
+        // A held ball can still be opened, whatever Twitch's dates say.
+        if d.required_subs > 0 || d.holds_container {
+            continue;
+        }
+        let started = d.progress.as_ref().is_some_and(|p| {
+            p.is_claimed
+                || p.current_minutes_watched > 0
+                || p.twitch_progress.as_ref().is_some_and(|t| t.days_done > 0 || t.ready_to_claim)
+        });
+        if started {
+            continue;
+        }
+        // What the tier gives: the pool behind a container, else the reward.
+        let rewards: Vec<String> = d
+            .benefit_edges
+            .iter()
+            .filter(|b| b.distribution_type.as_deref() != Some("POOL"))
+            .map(|b| badge_key(&b.name))
+            .collect();
+        if rewards.is_empty() {
+            continue;
+        }
+        let mut closed_at: Option<i64> = None;
+        for key in &rewards {
+            let owned = badges.by_title.get(key).is_some_and(|(_, _, owned)| *owned);
+            match badges.start_by.get(key) {
+                Some(&end) if !owned && end < now_ms && end + SAME_WINDOW_MS < campaign_end => {
+                    closed_at = Some(closed_at.map_or(end, |c| c.max(end)))
+                }
+                _ => {
+                    closed_at = None;
+                    break;
+                }
+            }
+        }
+        if let Some(at) = closed_at {
+            out.insert(d.id.clone(), at);
+        }
+    }
+    out
+}
+
+/// What a tier closed to new starts shows: "Could only be started until Oct 24".
+pub fn closed_words(start_by_ms: i64) -> String {
+    match chrono::DateTime::<chrono::Utc>::from_timestamp_millis(start_by_ms) {
+        Some(at) => format!("Could only be started until {}", at.format("%b %-d")),
+        None => "Can't be started anymore".to_string(),
+    }
+}
+
+/// `closed_to_new_starts` for the signed-in Drops account, from the second
+/// drops list as last read, in words, by drop id.
+pub async fn closed_tiers(app: &crate::rt::AppHandle) -> HashMap<String, String> {
+    let campaigns = crate::services::reward_drops::cached();
+    if campaigns.is_empty() {
+        return HashMap::new();
+    }
+    let groups = crate::services::reward_drops::track_groups();
+    let badges = locks_index(app, &campaigns, &groups).await;
+    closed_to_new_starts(&campaigns, &badges, chrono::Utc::now().timestamp_millis())
+        .into_iter()
+        .map(|(id, at)| (id, closed_words(at)))
+        .collect()
+}
+
+/// What Autopilot is told it cannot earn (`evolution_locked`): the evolution
+/// stages, with the badge each needs first, and the tiers closed to new
+/// starts, with their words. An Autopilot that knows only stages skips the
+/// stages and ignores the rest.
+pub async fn autopilot_locked(app: &crate::rt::AppHandle) -> HashMap<String, String> {
+    let groups = crate::services::reward_drops::track_groups();
+    let mut locked = HashMap::new();
+    if groups.iter().any(|g| g.lane.is_some()) {
+        let campaigns = crate::services::reward_drops::cached();
+        let badges = locks_index(app, &campaigns, &groups).await;
+        locked = locked_from(&campaigns, &groups, &badges);
+        for (id, why) in unconfirmed_from(&campaigns, &groups, &badges) {
+            locked.entry(id).or_insert(why);
+        }
+    }
+    with_closed(locked, closed_tiers(app).await)
+}
+
+/// What Autopilot is told a line with an unconfirmed first form needs.
+pub const UNCONFIRMED_WORDS: &str = "its first form";
+
+/// The evolution stages of every line whose first form this install cannot
+/// confirm is held (the badge copy names no base for its first stage), by
+/// reward group id. Autopilot evolves a line, in Auto too, only when the
+/// first form is known held and the line is equipped: a line it cannot
+/// confirm is never equipped or worked, where the board and the Drops page
+/// leave it to Twitch. A line past its first stage evolves from the stage
+/// before, which is held. Pure.
+pub(crate) fn unconfirmed_from(campaigns: &[DropCampaign], groups: &[TrackGroup], badges: &BadgeIndex) -> HashMap<String, String> {
+    let board = build_board(campaigns, groups, &HashMap::new(), badges, 0);
+    let mut out = HashMap::new();
+    for lane in board.tracks.iter().flat_map(|t| &t.lanes) {
+        if lane.current != Some(0) || lane.base.is_some() {
+            continue;
+        }
+        for stage in &lane.stages {
+            out.insert(stage.group_id.clone(), UNCONFIRMED_WORDS.to_string());
+        }
+    }
+    out
+}
+
+/// `locked` with the tiers closed to new starts added in words. Pure.
+pub(crate) fn with_closed(mut locked: HashMap<String, String>, closed: HashMap<String, String>) -> HashMap<String, String> {
+    for (id, words) in closed {
+        locked.entry(id).or_insert(words);
+    }
+    locked
 }
 
 /// What a reward Twitch holds until its campaign's other rewards are earned
@@ -348,13 +525,16 @@ pub(crate) fn with_chains(
 }
 
 /// Every reward watching cannot earn yet, by drop id, with the words it
-/// shows: the evolution stages (`locked_stages`) and the tiers Twitch holds
-/// behind their campaign's other rewards. Chained standard drops are added
-/// by the caller from its campaign list (`with_chains`). Autopilot hears only
-/// the stages (it skips held-back tiers itself, from the same Twitch flag).
+/// shows: the evolution stages (`locked_stages`), the tiers Twitch holds
+/// behind their campaign's other rewards and the tiers closed to new starts
+/// (`closed_tiers`). Chained standard drops are added by the caller from its
+/// campaign list (`with_chains`). Autopilot hears the stages and the closed
+/// tiers (`autopilot_locked`); it skips held-back tiers itself, from the same
+/// Twitch flag.
 pub async fn locked_rewards(app: &crate::rt::AppHandle) -> HashMap<String, String> {
     let stages = stage_words(locked_stages(app).await);
-    with_held_back(stages, &crate::services::reward_drops::cached())
+    let locked = with_held_back(stages, &crate::services::reward_drops::cached());
+    with_closed(locked, closed_tiers(app).await)
 }
 
 /// The words a locked evolution stage shows: "Needs the Gastly badge first".
@@ -516,6 +696,10 @@ async fn index_of(owned: HashSet<String>, catalogue: std::sync::Arc<Vec<Catalogu
     tokio::task::spawn_blocking(move || {
         let metadata = crate::services::badge_standing::load_metadata(&catalogue);
         let mut index = BadgeIndex::default();
+        index.start_by = start_by_of(catalogue.iter().map(|b| {
+            let end = metadata.get(&b.key()).and_then(|meta| window_end(meta.enrichment.as_ref()));
+            (badge_key(&b.title), end)
+        }));
         for b in catalogue.iter() {
             let key = badge_key(&b.title);
             let held = owned.contains(&b.key());
@@ -943,6 +1127,100 @@ mod tests {
         assert!(!next.contains_key("g-gengar"));
         // A finished line has nothing locked.
         assert!(!locked_for(&["Gastly", "Haunter", "Gengar", "Pichu", "Pikachu"]).contains_key("g-gengar"));
+    }
+
+    #[test]
+    fn a_tier_whose_badge_could_only_be_started_earlier_is_closed_to_new_starts() {
+        // Reported on Discord: Autopilot sat on the Night Out Gastly unlock at 0%.
+        // Twitch keeps it open to Nov 23, but only for viewers who got the
+        // ball from the sub that ended Oct 24 and began unlocking by then.
+        let oct24 = at("2026-10-24T23:59:59.999Z").timestamp_millis();
+        let now = at("2026-11-22T12:00:00Z").timestamp_millis();
+        let with_windows = |owned: &[&str]| {
+            let mut b = index(owned);
+            b.start_by.insert(badge_key("Gastly"), oct24);
+            b.start_by.insert(badge_key("Haunter"), at("2027-01-30T22:59:59.999Z").timestamp_millis());
+            b
+        };
+        let tiers = |gastly: Value| {
+            vec![campaign(vec![
+                stage_drop("g-gastly", "Gastly", gastly),
+                stage_drop("g-haunter", "Haunter", Value::Null),
+            ])]
+        };
+        let closed = closed_to_new_starts(&tiers(Value::Null), &with_windows(&[]), now);
+        assert_eq!(closed, HashMap::from([("g-gastly".to_string(), oct24)]));
+        assert_eq!(closed_words(oct24), "Could only be started until Oct 24");
+        // A day of unlocking already in: Twitch lets it finish.
+        let begun = tiers(progress("g-gastly", 1, 0, false, false));
+        assert!(closed_to_new_starts(&begun, &with_windows(&[]), now).is_empty());
+        // Before starting closed, anyone could begin.
+        assert!(closed_to_new_starts(&tiers(Value::Null), &with_windows(&[]), oct24 - 1).is_empty());
+        // Held already, or no window known: left to Twitch.
+        assert!(closed_to_new_starts(&tiers(Value::Null), &with_windows(&["Gastly"]), now).is_empty());
+        assert!(closed_to_new_starts(&tiers(Value::Null), &index(&[]), now).is_empty());
+        // A ball held unopened can still be opened.
+        let mut ball = tiers(Value::Null);
+        ball[0].time_based_drops[0].holds_container = true;
+        assert!(closed_to_new_starts(&ball, &with_windows(&[]), now).is_empty());
+        // A window ending within a day of the campaign's own end is the same
+        // window (or an extension the copy missed): Twitch decides.
+        let mut same = with_windows(&[]);
+        same.start_by.insert(badge_key("Gastly"), at("2027-01-30T00:00:00Z").timestamp_millis());
+        assert!(closed_to_new_starts(&tiers(Value::Null), &same, at("2027-01-30T12:00:00Z").timestamp_millis()).is_empty());
+    }
+
+    #[test]
+    fn autopilot_works_a_line_only_when_its_first_form_is_known_held() {
+        // Pikachu's line has no known base on this install: Twitch would be
+        // left to decide on the board, but Autopilot never tries it.
+        let campaigns = vec![campaign(vec![
+            stage_drop("g-haunter", "Haunter", Value::Null),
+            stage_drop("g-gengar", "Gengar", Value::Null),
+            stage_drop("g-pikachu", "Pikachu", Value::Null),
+        ])];
+        let groups = vec![
+            group("g-haunter", Some("lane-gastly")),
+            group("g-gengar", Some("lane-gastly")),
+            group("g-pikachu", Some("lane-pichu")),
+        ];
+        let mut badges = index(&["Gastly"]);
+        badges.base_of.remove(&badge_key("Pikachu"));
+        let unconfirmed = unconfirmed_from(&campaigns, &groups, &badges);
+        assert_eq!(unconfirmed.keys().map(String::as_str).collect::<Vec<_>>(), vec!["g-pikachu"]);
+        // Gastly held and known: the Gastly line is confirmed.
+        assert!(!unconfirmed.contains_key("g-haunter") && !unconfirmed.contains_key("g-gengar"));
+        // Past the first stage, the stage before is held: confirmed.
+        let further = unconfirmed_from(
+            &campaigns,
+            &groups,
+            &{
+                let mut b = index(&["Pikachu"]);
+                b.base_of.remove(&badge_key("Pikachu"));
+                b
+            },
+        );
+        assert!(!further.contains_key("g-pikachu"), "a finished line has nothing to confirm");
+    }
+
+    #[test]
+    fn a_start_by_date_stands_only_when_every_badge_of_that_name_has_one() {
+        let (old, new) = (1_000, 2_000);
+        let windows = |entries: &[(&str, Option<i64>)]| {
+            start_by_of(entries.iter().map(|(k, e)| (k.to_string(), *e)))
+        };
+        assert_eq!(windows(&[("gastly", Some(old)), ("gastly", Some(new))]), HashMap::from([("gastly".to_string(), new)]));
+        // An earlier year's badge of the same name with a window, this
+        // year's with none known yet: no date.
+        assert!(windows(&[("gastly", Some(old)), ("gastly", None)]).is_empty());
+    }
+
+    #[test]
+    fn a_badge_window_ends_at_its_campaign_end() {
+        let copy = json!({ "starts_utc": "2026-10-16T17:00:00Z", "ends_utc": "2026-10-24T23:59:59.999Z" });
+        assert_eq!(window_end(Some(&copy)), Some(at("2026-10-24T23:59:59.999Z").timestamp_millis()));
+        assert_eq!(window_end(Some(&json!({ "starts_utc": "2026-10-16T17:00:00Z" }))), None);
+        assert_eq!(window_end(None), None);
     }
 
     #[test]

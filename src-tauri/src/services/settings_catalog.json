@@ -128,6 +128,27 @@
   {
    "page": "player",
    "section": "Playback",
+   "title": "When you unpause",
+   "paths": [
+    "video_player.unpause_behavior"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Where a paused live stream starts again. Where you paused picks up there; Jump to live goes straight to the live edge.",
+   "aliases": [
+    "unpause",
+    "resume",
+    "jump to live",
+    "go live",
+    "live edge",
+    "catch up",
+    "play after pause",
+    "delay after pause"
+   ]
+  },
+  {
+   "page": "player",
+   "section": "Playback",
    "title": "Picture-in-picture",
    "paths": [
     "video_player.pip_on_leave"
@@ -1114,7 +1135,8 @@
    "section": "Names & Badges",
    "title": "Add-on badges",
    "paths": [
-    "chat_design.show_third_party_badges"
+    "chat_design.show_third_party_badges",
+    "chat_design.hidden_badge_providers"
    ],
    "nested": false,
    "logo": null,
@@ -1123,20 +1145,11 @@
     "third party badges",
     "7tv badges",
     "ffz badges",
-    "chatterino badges"
+    "chatterino badges",
+    "badge services",
+    "services",
+    "hide a badge service"
    ]
-  },
-  {
-   "page": "chat",
-   "section": "Names & Badges",
-   "title": "Services",
-   "paths": [
-    "chat_design.hidden_badge_providers"
-   ],
-   "nested": true,
-   "logo": null,
-   "detail": "",
-   "aliases": []
   },
   {
    "page": "chat",
@@ -1154,6 +1167,25 @@
     "plus n",
     "more badges",
     "overflow"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Names & Badges",
+   "title": "Badge order",
+   "paths": [
+    "chat_design.badge_order"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "The order badges sit in next to names, left to right.",
+   "aliases": [
+    "badge order",
+    "rearrange badges",
+    "move badges",
+    "reorder badges",
+    "swap badges",
+    "badge position"
    ]
   },
   {
@@ -1964,6 +1996,43 @@
   {
    "page": "chat",
    "section": "Chat Behavior",
+   "title": "Hover pause",
+   "paths": [
+    "chat_render.pause_on"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Chat also pauses while your mouse is over it, then picks up again on its own once you move away or keep still. Scrolling up always pauses chat.",
+   "aliases": [
+    "pause on hover",
+    "pause chat",
+    "pause chat while I hover",
+    "chat pausing",
+    "freeze chat",
+    "stop scrolling",
+    "mouseover pause"
+   ],
+   "needs": "hover_pause"
+  },
+  {
+   "page": "chat",
+   "section": "Chat Behavior",
+   "title": "Resume after",
+   "paths": [
+    "chat_render.pause_resume_ms"
+   ],
+   "nested": true,
+   "logo": null,
+   "detail": "How long chat waits after your mouse stops or leaves before it moves again.",
+   "aliases": [
+    "resume delay",
+    "hover delay"
+   ],
+   "needs": "hover_pause"
+  },
+  {
+   "page": "chat",
+   "section": "Chat Behavior",
    "title": "Smooth resume",
    "paths": [
     "chat_render.smooth_scroll_on_resume"
@@ -2418,8 +2487,21 @@
    "paths": [],
    "nested": false,
    "logo": null,
-   "detail": "Counts which channels you watch and which emotes you use, which is what fills in your profile stats and unlocks accolades.",
+   "detail": "Counts how long you watch each channel and which emotes you use, which is what fills in your profile stats and unlocks accolades.",
    "aliases": []
+  },
+  {
+   "page": "support",
+   "section": "Account Data",
+   "title": "Activity counts",
+   "paths": [],
+   "nested": false,
+   "logo": null,
+   "detail": "Counts the messages you send, streams you watch and channel points you collect, for your profile stats.",
+   "aliases": [
+    "messages sent",
+    "stats"
+   ]
   },
   {
    "page": "support",
@@ -2428,7 +2510,7 @@
    "paths": [],
    "nested": false,
    "logo": null,
-   "detail": "Records which build you are on, your operating system, and whether update checks are getting through.",
+   "detail": "Records which build you are on, your operating system, when the app was last open, and whether update checks are getting through.",
    "aliases": []
   },
   {
@@ -2453,6 +2535,33 @@
     "vod",
     "privacy",
     "continue watching"
+   ]
+  },
+  {
+   "page": "support",
+   "section": "Account Data",
+   "title": "Missed mentions",
+   "paths": [],
+   "nested": false,
+   "logo": null,
+   "detail": "With Mentions while you're away on, StreamNook's server watches your followed channels' chat for messages that mention or reply to you, and holds each one until your app picks it up.",
+   "aliases": [
+    "mentions",
+    "privacy"
+   ]
+  },
+  {
+   "page": "support",
+   "section": "Account Data",
+   "title": "Privacy policy",
+   "paths": [],
+   "nested": false,
+   "logo": null,
+   "detail": "Everything StreamNook keeps, who can see it, and how to have it deleted.",
+   "aliases": [
+    "privacy",
+    "delete my data",
+    "gdpr"
    ]
   },
   {

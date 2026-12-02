@@ -1,7 +1,7 @@
 // The menu behind the composer's trailing button when there is nothing to send.
 // Send and this share one slot, so the composer never carries a dead button.
 import React, { useMemo, useState } from 'react';
-import { ArrowsClockwise, Bell, BellSlash, BookmarkSimple, Tray, CaretRight, ChatsCircle, Heart, HeartBreak, PencilSimpleLine, PushPin, ShieldCheck, Terminal, X } from 'phosphor-react';
+import { ArrowsClockwise, ArrowsLeftRight, Bell, BellSlash, BookmarkSimple, Tray, CaretRight, ChatsCircle, GearSix, Heart, HeartBreak, PencilSimpleLine, PushPin, ShieldCheck, Terminal, X } from 'phosphor-react';
 import {
   Fingerprint as ModeUnique,
   Heart as ModeFollowers,
@@ -18,10 +18,14 @@ import { platformTerms } from '../../utils/platformTerms';
 import { type ProviderId } from '../../types/providers';
 import type { RoomModeKind, RoomModeView } from '../../stores/chatConnectionStore';
 import { useChatTabsStore } from './chatTabsStore';
+import { ChatFromSheet } from './ChatFromSheet';
+import { ChatSettingsSheet } from './ChatSettingsSheet';
+import { ProviderMark } from '../../components/ProviderLogo';
 import { useAppStore } from '../../stores/AppStore';
 import { mutedIncludes, setLiveAlert } from '../notifyChannels';
 import { setFavoriteChannel, useIsFavorite, type FavoriteRef } from '../../utils/favoriteDoor';
 import { GlassHeart, SubscribeBadge, favoriteLabel } from '../ui/menuIcons';
+import { CharityMark } from '../../components/charity/DonateButton';
 import { useUnbanRequests } from '../../components/chat/unbanRequests';
 
 // The same glyph per mode as the composer's room-mode icon, so the icon you
@@ -100,6 +104,8 @@ export const ComposerMenuSheet: React.FC<Props> = ({
     return t?.pinnedToStream ? t : null;
   });
   const keep = useChatTabsStore((s) => s.keep);
+  const [chatFromOpen, setChatFromOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   // The desktop client's follow logic, ported rather than reimplemented: this
   // hook lives in hooks/ precisely so several surfaces can share it, and it
@@ -122,6 +128,8 @@ export const ComposerMenuSheet: React.FC<Props> = ({
     hasSubHistory,
     subscriberBadgeUrl,
     handleSubscribeClick,
+    charity,
+    handleDonateClick,
   } = useChannelSocial({
     provider,
     userId: channelId,
@@ -198,6 +206,7 @@ export const ComposerMenuSheet: React.FC<Props> = ({
     ) : null;
 
   return (
+    <>
     <MobileSheet open={open} onClose={onClose} title={activeLabel ?? 'Chat'} maxHeightFraction={0.5}>
       {/* The same grouped pieces as the settings pages, as the iPhone menu
           draws them: the room's modes above, the actions on one card. */}
@@ -255,6 +264,23 @@ export const ComposerMenuSheet: React.FC<Props> = ({
           </GroupRow>
         )}
 
+        {/* Donate, while the channel runs a Twitch Charity fundraiser: the
+            charity and how far it is, then Twitch's own Donate page in the
+            login overlay, like Subscribe. The open chat's channel state already
+            holds it, so the row is there when the sheet opens. */}
+        {charity && (
+          <GroupRow
+            onClick={() => {
+              onClose();
+              void handleDonateClick();
+            }}
+            icon={<CharityMark campaign={charity} size={ICON} />}
+            detail={charity.progress_text}
+          >
+            Donate to {charity.charity_name}
+          </GroupRow>
+        )}
+
         {/* This channel's live alerts, an On/Off setting like Keep this chat.
             The sheet stays open, so the value flipping is the confirmation. */}
         {alertsRow && activeChannel && (
@@ -299,6 +325,21 @@ export const ComposerMenuSheet: React.FC<Props> = ({
         >
           Add a chat
         </GroupRow>
+
+        {/* The stream's chat from another of the streamer's platforms; only the
+            stream's own tab, since the choice is per streamer. */}
+        {streamTab && (
+          <GroupRow
+            onClick={() => {
+              onClose();
+              setChatFromOpen(true);
+            }}
+            icon={<ArrowsLeftRight size={ICON} className="text-textSecondary" />}
+            trailing={<ProviderMark provider={streamTab.provider} size={16} />}
+          >
+            Chat from
+          </GroupRow>
+        )}
 
         {inbox && (
           <GroupRow
@@ -370,6 +411,19 @@ export const ComposerMenuSheet: React.FC<Props> = ({
           </GroupRow>
         )}
 
+        {/* The Chat settings page over the stream, Landscape Chat first, so the
+            overlay and the chat can be tuned without leaving the watch screen. */}
+        <GroupRow
+          onClick={() => {
+            onClose();
+            setSettingsOpen(true);
+          }}
+          icon={<GearSix size={ICON} className="text-textSecondary" />}
+          trailing={<CaretRight size={16} className="text-textMuted" />}
+        >
+          Chat settings
+        </GroupRow>
+
         {onModeration && (
           <GroupRow
             onClick={() => {
@@ -430,5 +484,15 @@ export const ComposerMenuSheet: React.FC<Props> = ({
         <GroupFooter className="px-4 pt-2">Long-press any message for delete, timeout and ban.</GroupFooter>
       )}
     </MobileSheet>
+    <ChatSettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+    {streamTab && (
+      <ChatFromSheet
+        open={chatFromOpen}
+        onClose={() => setChatFromOpen(false)}
+        provider={streamTab.provider}
+        channel={streamTab.login}
+      />
+    )}
+    </>
   );
 };

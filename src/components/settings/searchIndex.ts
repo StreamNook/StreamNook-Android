@@ -204,6 +204,13 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Player',
     section: 'Playback',
     sectionId: 'settings-section-video-player',
+    title: 'When you unpause',
+    description: 'Where a paused live stream starts again: where you paused, or jump to live. Unpause, resume, play again after a pause, go live, jump to the live edge, catch up to live, stay behind, delay after pausing, live latency after pause.'
+  },
+  {
+    tab: 'Player',
+    section: 'Playback',
+    sectionId: 'settings-section-video-player',
     title: 'Resume VODs',
     description: 'Reopening a past broadcast picks up at your last position, and Home keeps a Continue Watching row. Previously "Resume VODs where you left off".'
   },
@@ -1034,7 +1041,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Chat',
     section: 'Chat Behavior',
     title: 'Chat Behavior',
-    description: 'Deleted messages, shared chat messages, the smooth scroll on Resume, and how many messages chat keeps.'
+    description: 'Deleted messages, shared chat messages, pausing chat on hover, the smooth scroll on Resume, and how many messages chat keeps.'
   },
   {
     tab: 'Chat',
@@ -1059,6 +1066,19 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     section: 'Chat Behavior',
     title: 'Hide shared chat',
     description: "Hides messages that came from the other channel in a Twitch Shared Chat, so you only see this channel's own chatters. Previously \"Hide shared chat messages\"."
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Behavior',
+    title: 'Hover pause',
+    description: 'Chat also pauses while your mouse is over it, then picks up again on its own once you move away or keep still; scrolling up always pauses chat. Pause on hover, pause chat while I hover, mouseover pause, freeze chat, stop chat scrolling.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Behavior',
+    title: 'Resume after',
+    parent: 'Hover pause',
+    description: 'How long chat waits after your mouse stops or leaves before it moves again. Hover delay, resume delay.'
   },
   {
     tab: 'Chat',
@@ -1188,7 +1208,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Chat',
     section: 'Chat Behavior',
     title: 'Smooth resume',
-    description: 'Animates the scroll back to the bottom when you click Resume; auto-scroll for new messages stays instant. Previously "Smooth scroll on Resume".'
+    description: 'Animates the scroll back to the bottom when you click Resume or a hover pause ends; auto-scroll for new messages stays instant. Previously "Smooth scroll on Resume".'
   },
   {
     tab: 'Chat',
@@ -1398,6 +1418,26 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Hover reveal',
     parent: 'Position',
     description: 'Keep chat tucked against its left or right edge and slide it out when you move toward that side, in the window and in Theater mode. Reveal on hover, auto hide chat, peek, slide out.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Placement',
+    title: 'Vertical screens',
+    description: 'When the window is taller than it is wide, only the video and chat stay on screen: the video fills the width and chat fills the space underneath. Vertical mode, portrait monitor, rotated screen, chat under video, stacked layout.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Placement',
+    title: 'Hide title bar',
+    parent: 'Vertical screens',
+    description: 'In the vertical layout, tuck the title bar away until you move to the top edge. Clean, distraction free.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Placement',
+    title: 'Hide sidebar',
+    parent: 'Vertical screens',
+    description: 'In the vertical layout, tuck the sidebar away until you move to the left edge. Clean, distraction free.'
   },
   {
     tab: 'Chat',
@@ -1772,9 +1812,8 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   {
     tab: 'Chat',
     section: 'Names & Badges',
-    title: 'Services',
-    parent: 'Add-on badges',
-    description: 'Turn individual badge services off: 7TV, FFZ, Chatterino, Homies, Homies custom badges and the rest. Badge services, badge providers.'
+    title: 'Badge order',
+    description: 'The order badges sit in next to names, left to right, and which badge services show. Drag, swap, rearrange, move or reorder badges; badge services, badge providers.'
   },
   {
     tab: 'Chat',
@@ -2792,6 +2831,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   { tab: 'Integrations', section: 'Status', sectionId: 'discord-status-editor', title: 'Activity', description: 'Watching, Playing or Listening on your Discord status.' },
   { tab: 'Integrations', section: 'Status', sectionId: 'discord-status-editor', title: 'Member list', description: "What a server's member list shows under your name." },
   { tab: 'Integrations', section: 'Status', sectionId: 'discord-status-editor', title: 'Timer', description: 'Your Discord status timer: time watching, stream uptime, or off.' },
+  { tab: 'Integrations', section: 'Status', sectionId: 'discord-status-editor', title: 'Show in the tray', description: 'Keep or hide your Discord status while StreamNook runs only in the tray, like Autopilot in the background with every window closed.' },
   { tab: 'Integrations', section: 'Buttons', sectionId: 'discord-status-editor', title: 'Watch button', description: 'A button friends click to open the stream, VOD or clip.' },
   { tab: 'Integrations', section: 'Buttons', sectionId: 'discord-status-editor', parent: 'Watch button', title: 'Label', description: 'The Watch button text.' },
   { tab: 'Integrations', section: 'Buttons', sectionId: 'discord-status-editor', title: 'StreamNook button', description: 'The streamnook.app button on your Discord status. Subscribers can turn it off.' },
@@ -3292,13 +3332,19 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Support',
     section: 'Account Data',
     title: 'Channels and emotes',
-    description: 'Counts which channels you watch and which emotes you use to fill in your profile stats and unlock accolades. Privacy: running totals only, nothing is counted while signed out.'
+    description: 'Counts how long you watch each channel and which emotes you use to fill in your profile stats and unlock accolades. Privacy: running totals, plus a one-day minute log for event rewards; nothing is counted while signed out.'
+  },
+  {
+    tab: 'Support',
+    section: 'Account Data',
+    title: 'Activity counts',
+    description: 'Counts the messages you send, streams you watch and channel points you collect for your profile stats. Only the numbers; profile stats are public.'
   },
   {
     tab: 'Support',
     section: 'Account Data',
     title: 'Version and platform',
-    description: 'Records which build you are on, your operating system, and whether your updater is working, so a client that quietly stopped updating is visible.'
+    description: 'Records which build you are on, your operating system, when the app was last open, and whether your updater is working, so a client that quietly stopped updating is visible.'
   },
   {
     tab: 'Support',
@@ -3311,6 +3357,18 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     section: 'Account Data',
     title: 'VOD positions',
     description: 'With Device sync on, keeps where you left off in each VOD you open so Continue Watching follows you to your other devices. Privacy: only VODs you open yourself, kept 90 days.'
+  },
+  {
+    tab: 'Support',
+    section: 'Account Data',
+    title: 'Missed mentions',
+    description: "With Mentions while you're away on, StreamNook's server watches your followed channels' chat for messages that mention or reply to you and holds each one 7 days until your app picks it up."
+  },
+  {
+    tab: 'Support',
+    section: 'Account Data',
+    title: 'Privacy policy',
+    description: 'Opens streamnook.app/privacy: everything StreamNook keeps, who can see it, and how to have it deleted.'
   },
   // === Backup ===
   {

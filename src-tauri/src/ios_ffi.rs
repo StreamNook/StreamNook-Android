@@ -173,6 +173,21 @@ pub fn badge_fold_plan(badges: Vec<BadgeFoldInput>, limit: Option<f64>) -> Badge
     }
 }
 
+/// The widget dock's layout (`services::watch_dock`), asked synchronously in the iPhone's
+/// layout pass so a split drag or a window resize never waits on the bridge: a
+/// `DockRequest` as JSON in, the `DockLayout` as JSON out.
+#[uniffi::export]
+pub fn watch_dock_plan(request_json: String) -> String {
+    crate::services::watch_dock::layout_json(&request_json)
+}
+
+/// The dock's Moderation card slots (`services::mod_snapshot`), asked synchronously so a slot
+/// never waits on the bridge to settle or advance: a `ModInput` as JSON in, the `ModCard` out.
+#[uniffi::export]
+pub fn mod_card_plan(input_json: String) -> String {
+    crate::services::mod_snapshot::next_json(&input_json)
+}
+
 /// The app's lifecycle as the shell sees it: `active`, `inactive`, `foreground`,
 /// `background`, `terminating` or `memory_warning`.
 #[uniffi::export]

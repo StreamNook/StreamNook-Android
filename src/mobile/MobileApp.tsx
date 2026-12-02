@@ -37,15 +37,18 @@ import { KeptSurface } from './KeptSurface';
 import { useChatsLifecycle } from './chat/useChatsLifecycle';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { CategoryStreamsScreen } from './screens/CategoryStreamsScreen';
+import { TagScreen } from './screens/TagScreen';
 import { RewardsScreen } from './screens/RewardsScreen';
 import { CosmeticsScreen } from './screens/CosmeticsScreen';
 import { MentionsScreen } from './screens/MentionsScreen';
+import { MyClipsScreen } from './screens/MyClipsScreen';
 import { InboxArrival } from './mentions/InboxArrival';
 import { InboxSheet } from './mentions/InboxSheet';
 import { installMentionInbox } from './mentions/mentionInbox';
 import { SongsScreen } from './screens/SongsScreen';
 import { installWhisperInbox } from './whispers/whisperInbox';
 import { MobileClipSheet } from './watch/MobileClipSheet';
+import { MobileClipEditor } from './watch/MobileClipEditor';
 import { MobileChannelSheet } from './watch/MobileChannelSheet';
 import { ChannelHoldSheet } from './ui/ChannelHold';
 import { BadgeSheet } from './chat/BadgeSheet';
@@ -111,7 +114,9 @@ const MobileApp: React.FC = () => {
   const shellHidden = shellCovered || page.pip;
   // A layer over the tabs (the inbox screen, settings, cosmetics, songs): the
   // browsing card waits for the tabs to show again.
-  const layerOverTabs = useMobileNavStore((s) => s.mentionsOpen || !!s.settingsView || s.cosmeticsOpen || s.songsOpen);
+  const layerOverTabs = useMobileNavStore(
+    (s) => s.mentionsOpen || !!s.settingsView || s.cosmeticsOpen || s.songsOpen || s.myClipsOpen,
+  );
   // The watch layer is up at full size over the shell: a stream, one still loading, or an offline
   // room (WatchScreen shows on `streamUrl || isLoading`), from the layer's first frame. Input
   // follows this one: the keyboard and the menus left open under the layer. The rests
@@ -280,8 +285,12 @@ const MobileApp: React.FC = () => {
           {/* The inbox from the title row's button: the same sheet as a chat's tray. */}
           <InboxSheet surface="home" />
           <CategoryStreamsScreen />
+          {/* Over the category drill (same z, later in the page), under Chats and the watch layer. */}
+          <TagScreen />
           <WatchScreen />
           <CosmeticsScreen />
+          {/* You > Your clips; a clip plays in the clip sheet over it. */}
+          <MyClipsScreen />
           <SettingsScreen />
           {/* Over settings and the watch layer: the chat menu opens it too. */}
           <MentionsScreen />
@@ -293,6 +302,8 @@ const MobileApp: React.FC = () => {
               MobileSheet, so it clears the watch layer regardless of position
               here. */}
           <MobileClipSheet />
+          {/* Create clip: the player's Clip button and `/clip`, on Rust's clip session. */}
+          <MobileClipEditor />
           {/* A channel's videos and clips, from the player's avatar and the offline room. */}
           <MobileChannelSheet />
           {/* A held card's sheet: one for every card, so a card that moves or

@@ -8,7 +8,9 @@ import { useAppStore } from '../stores/AppStore';
 import { useBadgeSpotlightStore } from '../stores/badgeSpotlightStore';
 import { categoryAnswerOutcome, forgetFailedLinkedCategory, getLinkedCategory } from '../utils/linkedCategory';
 import { startTab } from './phonePrefs';
+import { runBackClaim } from '../utils/backClaim';
 import { nextChat, type VerticalChatState } from './watch/verticalView';
+import { MAX_PAGE_TAGS, normalizePageTags } from '../utils/streamTags';
 import type { TwitchCategory } from '../types';
 
 export type MobileTab = 'following' | 'browse' | 'chats' | 'rewards' | 'you';
@@ -34,6 +36,10 @@ interface MobileNavState {
   settingsReturn: string | null;
   /** Browse category drill: the open category's streams screen, or null. */
   browseCategory: TwitchCategory | null;
+  /** Browse tag screen: the picked tags (1 to 5), or null while closed. It
+   *  sits over the category drill (same z, mounted after it) and under the watch layer;
+   *  every link closes it. */
+  browseTags: string[] | null;
   /** The cosmetics (equip) screen. */
   cosmeticsOpen: boolean;
   /** The mentions inbox, over everything else (it opens from the chat too). */
@@ -46,6 +52,8 @@ interface MobileNavState {
   songsOpen: boolean;
   /** The song open in its detail, by its history key; null shows the list. */
   songsFocus: string | null;
+  /** You > Your clips: the clips made in StreamNook on this account. */
+  myClipsOpen: boolean;
   /** Watch presentation: full screen, or the draggable in-app mini player
    *  (the tab shell stays live behind it). System PiP is separate: that hands
    *  the whole activity to the OS window. */
@@ -104,6 +112,13 @@ interface MobileNavState {
   closeSettings: () => void;
   clearSettingsTarget: () => void;
   openBrowseCategory: (category: TwitchCategory | null) => void;
+  /** Opens the Tag screen on these tags (spaces removed, case duplicates
+   *  dropped, at most 5): the player shrinks so the stream keeps playing, and
+   *  Browse is the tab under it. No tags left: nothing happens. */
+  openTagScreen: (tags: string[]) => void;
+  /** The Tag screen's picks changed: [] closes it; more than 5 writes nothing
+   *  and answers false (the screen says "Up to 5 tags"). */
+  setBrowseTags: (tags: string[]) => boolean;
   setCosmeticsOpen: (open: boolean) => void;
   setMentionsOpen: (open: boolean) => void;
   /** The open inbox turns into this conversation (whisperInbox's
@@ -115,29 +130,34 @@ interface MobileNavState {
   openSongs: (focus?: string | null) => void;
   closeSongs: () => void;
   setSongsFocus: (key: string | null) => void;
+  setMyClipsOpen: (open: boolean) => void;
   setPlayerMode: (mode: 'full' | 'mini') => void;
-  /** Back chain: top sheet (the inbox sheet steps from a conversation to its list first) -> a song's detail -> songs -> inbox (a conversation, then the list) -> settings -> cosmetics -> the tall layout's grown chat folds -> minimize the watch layer
+  /** Back chain: top sheet (the inbox sheet steps from a conversation to its list first) -> a song's detail -> songs -> inbox (a conversation, then the list) -> your clips -> settings -> cosmetics -> the tall layout's grown chat folds -> minimize the watch layer
    *  -> category drill -> a tab other than the start tab -> not consumed
    *  (native backgrounds the task). */
   handleBack: () => boolean;
 }
 
 /** What takes Back before the full player shrinks, in handleBack's order: an
- *  open sheet, Songs, the inbox, Settings, Cosmetics. The watch
+ *  open sheet, Songs, the inbox, Your clips, Settings, Cosmetics. The watch
  *  layer's claim on chat's screen edge reads it too (SN-30), so a new Back
  *  consumer ahead of the player belongs here as well as in handleBack. */
 export function backTakenBeforePlayer(s: {
   sheetStack: string[];
   songsOpen: boolean;
   mentionsOpen: boolean;
+  myClipsOpen: boolean;
   settingsView: string | null;
   cosmeticsOpen: boolean;
 }): boolean {
-  return s.sheetStack.length > 0 || s.songsOpen || s.mentionsOpen || !!s.settingsView || s.cosmeticsOpen;
+  return (
+    s.sheetStack.length > 0 || s.songsOpen || s.mentionsOpen || s.myClipsOpen || !!s.settingsView || s.cosmeticsOpen
+  );
 }
 
 /** Every layer a link closes: the values `openBadgeLink` has always written. */
 const LAYERS_CLOSED = {
+  browseTags: null,
   settingsView: null,
   settingsTarget: null,
   settingsReturn: null,
@@ -146,6 +166,7 @@ const LAYERS_CLOSED = {
   whisperKey: null,
   songsOpen: false,
   songsFocus: null,
+  myClipsOpen: false,
 } as const;
 
 // Pushed sheets close the way they close themselves: each id in a snapshot gets
@@ -177,11 +198,13 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
   settingsTarget: null,
   settingsReturn: null,
   browseCategory: null,
+  browseTags: null,
   cosmeticsOpen: false,
   mentionsOpen: false,
   whisperKey: null,
   songsOpen: false,
   songsFocus: null,
+  myClipsOpen: false,
   playerMode: 'full',
   verticalTall: false,
   verticalChat: 'lower',
@@ -209,8 +232,9 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
       playerMode: 'mini',
       activeTab: 'rewards',
       focusDropCampaignId: campaignId,
-      // The category screen is a layer over every tab; left open it would hide Rewards.
+      // The category and Tag screens are layers over every tab; left open they would hide Rewards.
       browseCategory: null,
+      browseTags: null,
     }),
   clearDropFocus: () => set({ focusDropCampaignId: null }),
 
@@ -276,7 +300,20 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
   closeSettings: () =>
     set((s) => ({ settingsView: s.settingsReturn, settingsReturn: null, settingsTarget: null })),
   clearSettingsTarget: () => set({ settingsTarget: null }),
-  openBrowseCategory: (category) => set({ browseCategory: category }),
+  // The Tag screen draws over the category drill, so a category opened from a
+  // Tag screen card would open under it, out of sight: the Tag screen goes.
+  openBrowseCategory: (category) => set({ browseCategory: category, browseTags: null }),
+  openTagScreen: (tags) => {
+    const picked = normalizePageTags(tags).slice(0, MAX_PAGE_TAGS);
+    if (picked.length === 0) return;
+    set({ playerMode: 'mini', activeTab: 'browse', browseTags: picked });
+  },
+  setBrowseTags: (tags) => {
+    const picked = normalizePageTags(tags);
+    if (picked.length > MAX_PAGE_TAGS) return false;
+    set({ browseTags: picked.length > 0 ? picked : null });
+    return true;
+  },
   setCosmeticsOpen: (open) => set({ cosmeticsOpen: open }),
   // A conversation shown in You > Inbox goes with it.
   setMentionsOpen: (open) => set(open ? { mentionsOpen: true } : { mentionsOpen: false, whisperKey: null }),
@@ -285,6 +322,7 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
   openSongs: (focus = null) => set({ songsOpen: true, songsFocus: focus }),
   closeSongs: () => set({ songsOpen: false, songsFocus: null }),
   setSongsFocus: (key) => set({ songsFocus: key }),
+  setMyClipsOpen: (open) => set({ myClipsOpen: open }),
   setPlayerMode: (mode) => set({ playerMode: mode }),
 
   handleBack: () => {
@@ -309,7 +347,13 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
         set(get().whisperKey ? { whisperKey: null } : { mentionsOpen: false });
         return true;
       }
+      if (get().myClipsOpen) {
+        set({ myClipsOpen: false });
+        return true;
+      }
       if (settingsView) {
+        // Something inside Settings claimed Back first (a badge row picked up).
+        if (runBackClaim()) return true;
         get().closeSettings();
         return true;
       }
@@ -336,6 +380,11 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
     // Browse): back leaves it for the tab it came from, category and all.
     if (activeTab === 'chats') {
       get().exitChats();
+      return true;
+    }
+    // The Tag screen sits over the category drill: Back closes it first.
+    if (get().browseTags) {
+      set({ browseTags: null });
       return true;
     }
     if (browseCategory) {
