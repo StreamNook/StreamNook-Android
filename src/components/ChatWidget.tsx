@@ -67,6 +67,7 @@ import PredictionOverlay from './PredictionOverlay';
 import PollOverlay from './PollOverlay';
 import { ChatOverlayStack } from './chat/ChatOverlayStack';
 import { HypeStackCard } from './chat/HypeStackCard';
+import { CharityStackCard } from './chat/CharityStackCard';
 import { jumpTarget, recenterAfterSearch, stackSpacer } from './chat/stackSpacer';
 import { useChatTopStack, type StackKind } from './chat/chatTopStack';
 import PollPredictionComposer from './chat/PollPredictionComposer';
@@ -173,7 +174,33 @@ import { Logger } from '../utils/logger';
 import { stopArgs, stopToast } from '../utils/dropsStop';
 
 // Unsent composer text per channel key, for the per-channel draft restore.
+// Only non-empty drafts are kept, newest last, and at most MAX_CHAT_DRAFTS,
+// so a long session of channel hopping cannot grow it without end.
 const chatDrafts = new Map<string, string>();
+const MAX_CHAT_DRAFTS = 50;
+/** The most a paste can bring the chat box to, in characters (code points). */
+const MAX_COMPOSER_CODE_POINTS = 2000;
+function parkDraft(key: string, text: string): void {
+  chatDrafts.delete(key);
+  if (!text.trim()) return;
+  chatDrafts.set(key, text);
+  while (chatDrafts.size > MAX_CHAT_DRAFTS) {
+    const oldest = chatDrafts.keys().next().value;
+    if (oldest === undefined) break;
+    chatDrafts.delete(oldest);
+  }
+}
+// Every chat pane on a YouTube room hears the same "may not have posted" event
+// (the main chat and a docked or MultiChat copy of it), so only the first pane
+// to hear it shows the toast.
+let lastUnconfirmedSend = { key: '', at: 0 };
+function firstToHearUnconfirmed(channel: string, text: string): boolean {
+  const key = `${channel}\u0000${text}`;
+  const now = Date.now();
+  if (lastUnconfirmedSend.key === key && now - lastUnconfirmedSend.at < 3000) return false;
+  lastUnconfirmedSend = { key, at: now };
+  return true;
+}
 import { useVisibleInterval } from '../utils/useVisibleInterval';
 import { formatUptimeClock, pickLiveStartedAt } from '../utils/streamStats';
 import { fitCount, fitSeconds } from '../utils/fitNumber';
@@ -1067,6 +1094,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     void listen<{ channel: string; text: string }>('provider-send-unconfirmed', (event) => {
       if (event.payload.channel.toLowerCase() !== key) return;
       const text = event.payload.text;
+      if (!firstToHearUnconfirmed(key, text)) return;
       useAppStore.getState().addToast("Your YouTube message may not have posted", 'warning', {
         label: 'Restore',
         onClick: () => setMessageInput((prev) => (prev.trim() ? `${prev} ${text}` : text)),
@@ -1430,7 +1458,11 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
 
   const mountTimeRef = useRef<number>(Date.now());
   const [viewerCount, setViewerCount] = useState<number | null>(null);
-  const streamUptimeRef = useRef<string>('');
+  // This header's own "Live for" span. Held by ref, never found by a DOM id:
+  // MultiChat and the chat dock mount several ChatWidgets in one window, and a
+  // shared id sent every header's tick into the first one (it flipped between
+  // two channels' times) while the others froze.
+  const uptimeSpanRef = useRef<HTMLSpanElement | null>(null);
   // Hype train rendering (countdown, level-up) lives in HypeTrainBanner. Its
   // level-up confetti is thrown here, over the whole chat column, so what lands
   // on the composer's controls stays there (until hovered) after the bar's
@@ -1933,6 +1965,19 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   // reason. The mode still shows in the message box.
   const isInputDisabled =
     !canSendHere || !isConnected || (isTwitch && isSubOnly && !canBypassSubOnly) || twitchSignInOwed;
+  // A reconnect blip disables the box and the browser drops its focus. When it
+  // comes back, typing carries on there, unless the viewer has since put focus
+  // somewhere else.
+  const composerFocusedRef = useRef(false);
+  useEffect(() => {
+    if (isInputDisabled || !composerFocusedRef.current) return;
+    const active = document.activeElement;
+    if (!active || active === document.body) inputRef.current?.focus({ preventScroll: true });
+  }, [isInputDisabled]);
+  // The length label counts characters as a person does: an emoji is one, not
+  // the two UTF-16 units `.length` counts, so an emoji line no longer reads
+  // over the limit early.
+  const composerLength = useMemo(() => Array.from(messageInput).length, [messageInput]);
   // A chat nothing can be sent to (a VOD's recorded chat, a platform with no
   // send path) shows no composer at all, as on both phones: nothing explains
   // what it cannot do. A platform whose account is only not connected yet
@@ -2164,15 +2209,15 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     const parts: string[] = [];
     for (const c of blendAttached) {
       const err = st.channels.get(sliceLookupKey(c.provider, c.channel))?.error;
-      if (err) parts.push(`${c.provider} ${err}`);
+      if (err) parts.push(`${c.provider}\u0000${err}`);
     }
-    return parts.join('');
+    return parts.join('\u0001');
   });
   const blendErrorMap = useMemo(() => {
     if (!blendErrors) return undefined;
     const out: Partial<Record<ProviderId, string>> = {};
-    for (const part of blendErrors.split('')) {
-      const [p, msg] = part.split(' ');
+    for (const part of blendErrors.split('\u0001')) {
+      const [p, msg] = part.split('\u0000');
       out[p as ProviderId] = msg;
     }
     return out;
@@ -2195,13 +2240,42 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     const key = panelChannelKey;
     const prev = draftKeyRef.current;
     if (prev === key) return;
-    if (prev) chatDrafts.set(prev, messageInput);
+    if (prev) parkDraft(prev, messageInput);
     draftKeyRef.current = key;
     const restored = key ? chatDrafts.get(key) ?? '' : '';
+    // Taken, not copied: the box holds it now, and it is parked again on the
+    // next switch or close (a sent draft must not come back later).
+    if (key) chatDrafts.delete(key);
     // Only touch the input when the channel actually changed.
     setMessageInput(restored);
+    // A reply, a resub or watch-streak share and the open popups belong to the
+    // channel they were started in: kept, Enter sent the old channel's reply
+    // parent (or shared its resub) into the new one.
+    if (prev !== null) {
+      setReplyingTo(null);
+      setIsResubMode(false);
+      setIsWatchStreakMode(false);
+      setHistoryIndex(-1);
+      setShowMentionAutocomplete(false);
+      setMentionStartPosition(null);
+      setShowCommandAutocomplete(false);
+      setEmoteTabState(null);
+      setEmoteList(null);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelChannelKey]);
+  // Closing the pane (a MultiChat tab, leaving the page) parks the unsent text
+  // too, so it is back when that channel is opened again.
+  const messageInputRef = useRef(messageInput);
+  useEffect(() => {
+    messageInputRef.current = messageInput;
+  }, [messageInput]);
+  useEffect(() => () => {
+    const key = draftKeyRef.current;
+    // Empty text parks nothing: a dev double-mount runs this before the
+    // restored draft reaches the box, and must not throw it away.
+    if (key && messageInputRef.current.trim()) parkDraft(key, messageInputRef.current);
+  }, []);
   // Rust's words carry the wait that applies to you (none for a VIP); a frame
   // without words (a YouTube send cooldown) carries only the raw wait.
   const slowSeconds = roomState?.modes ? roomState.modes.slow_seconds : (roomState?.slow ?? 0);
@@ -2427,20 +2501,17 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     }
   }, 60000);
 
-  useEffect(() => {
-    let headerElement: HTMLElement | null = null;
+  // Tick this header's uptime once a second, written straight into its span so
+  // the whole chat never re-renders for it. A layout effect fills the span
+  // before the first paint; each tick reads the ref afresh, so a remounted span
+  // is picked up. Same clock the Compact View chips use, so the two agree.
+  useLayoutEffect(() => {
     const updateUptime = () => {
-      // Same clock the Compact View chips use, so the two never drift apart.
-      // Empty string when there is no start time, which is what the old inline
-      // version wrote too.
-      const uptimeString = formatUptimeClock(liveStartedAt);
-      streamUptimeRef.current = uptimeString;
-      if (!headerElement) headerElement = document.getElementById('stream-uptime-display');
-      if (headerElement) headerElement.textContent = uptimeString;
+      if (uptimeSpanRef.current) uptimeSpanRef.current.textContent = formatUptimeClock(liveStartedAt);
     };
     updateUptime();
-    const intervalId = setInterval(updateUptime, 1000);
-    return () => clearInterval(intervalId);
+    const intervalId = window.setInterval(updateUptime, 1000);
+    return () => window.clearInterval(intervalId);
   }, [liveStartedAt]);
 
   // Only the main surface empties the chatter store on a channel switch. The
@@ -3742,6 +3813,14 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
       const replyParentMsgId = replyingTo?.messageId;
       const replyTarget = replyParentMsgId ? replyingTo?.source : undefined;
       const replyTargetUser = replyingTo?.username ?? '';
+      // What a send that did not go out puts back: the typed text (not the
+      // duplicate-bypass variant) and the reply it was answering.
+      const typedText = messageInput;
+      const replySnapshot = replyingTo;
+      const keepUnsent = () => {
+        setMessageInput(typedText);
+        if (replySnapshot) setReplyingTo(replySnapshot);
+      };
       if (!keepInput) {
         setMessageInput('');
         setReplyingTo(null);
@@ -3831,7 +3910,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                       badges: '',
                     })
                 : (msg: string) => void sendMessage(msg);
-            if (await handleSlashCommand(messageToSend, isTwitch ? currentStream?.user_id || '' : '', room, send, 0, paneSource)) {
+            if (await handleSlashCommand(messageToSend, isTwitch ? currentStream?.user_id || '' : '', room, send, 0, paneSource, keepUnsent)) {
               return;
             }
           }
@@ -3866,6 +3945,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                 : sendMessage(msg),
             0,
             paneSource,
+            keepUnsent,
           );
 
           if (handled) {
@@ -3876,13 +3956,18 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
           // builds as an action. IRC never echoes your own line, so without
           // that row it never showed.
           if (messageToSend.startsWith('/me ') && currentUser) {
-            await sendMessage(messageToSend, {
+            const sent = await sendMessage(messageToSend, {
               username: currentUser.login || currentUser.username,
               displayName: currentUser.display_name || currentUser.username,
               userId: currentUser.user_id,
               color: undefined,
               badges: ''
             });
+            if (sent === false) {
+              keepUnsent();
+              useAppStore.getState().addToast('Not sent: chat is not connected. Try again in a moment.', 'error');
+              return;
+            }
             noteChatLineSent();
             return;
           }
@@ -3922,18 +4007,26 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
             parentUser: replyTargetUser,
           });
         } else {
-          await sendMessage(messageToSend, currentUser ? {
+          const sent = await sendMessage(messageToSend, currentUser ? {
             username: currentUser.login || currentUser.username,
             displayName: currentUser.display_name || currentUser.username,
             userId: currentUser.user_id,
             color: undefined,
             badges: ''
           } : undefined, replyParentMsgId, senderAccount);
+          // Nothing went out (the room dropped between the key press and the
+          // send): the text and its reply come back and the slow-mode wait
+          // does not start.
+          if (sent === false) {
+            keepUnsent();
+            useAppStore.getState().addToast('Not sent: chat is not connected. Try again in a moment.', 'error');
+            return;
+          }
           noteChatLineSent();
         }
       } catch (err) {
         Logger.error('Failed to send message:', err);
-        setMessageInput(messageToSend);
+        keepUnsent();
         // A provider refusal carries the platform's own reason (timeout, slow
         // mode, banned word); showing it beats a generic retry prompt.
         const reason =
@@ -4112,7 +4205,11 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
           });
         };
 
-        if (e.key === 'ArrowUp' && noSelection && onFirstLine) {
+        // Over typed text, ArrowUp first does what it does in any text box (the
+        // caret goes to the start); recall begins from an empty box, from the
+        // very start of the text, or once already walking the history.
+        const mayRecall = historyIndex !== -1 || !messageInput.trim() || ta.selectionStart === 0;
+        if (e.key === 'ArrowUp' && noSelection && onFirstLine && mayRecall) {
           e.preventDefault();
           if (historyIndex === -1) historyDraftRef.current = messageInput;
           const nextIndex = Math.min(historyIndex + 1, history.length - 1);
@@ -4217,6 +4314,28 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   // Paste an image -> Rust uploads it to the chosen host -> the link goes in
   // at the caret. Only while paste upload is on; otherwise paste is untouched.
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    // A huge paste (a log, a whole page) is cut to what the box keeps: every
+    // keystroke after it re-measured, re-checked spelling and re-drew the
+    // overlays over the whole text, and no chat takes a line that long.
+    const pasted = e.clipboardData?.getData('text/plain') ?? '';
+    if (pasted) {
+      const ta = e.currentTarget;
+      const before = ta.value.slice(0, ta.selectionStart);
+      const after = ta.value.slice(ta.selectionEnd);
+      const room = Math.max(0, MAX_COMPOSER_CODE_POINTS - Array.from(before + after).length);
+      const chars = Array.from(pasted);
+      if (chars.length > room) {
+        e.preventDefault();
+        const kept = chars.slice(0, room).join('');
+        setMessageInput(before + kept + after);
+        const caret = before.length + kept.length;
+        requestAnimationFrame(() => inputRef.current?.setSelectionRange(caret, caret));
+        useAppStore
+          .getState()
+          .addToast(`Pasted text was cut to ${MAX_COMPOSER_CODE_POINTS.toLocaleString()} characters.`, 'info');
+        return;
+      }
+    }
     if (!useAppStore.getState().settings.chat_input?.image_uploader?.enabled) return;
     const file = Array.from(e.clipboardData?.files ?? []).find((f) => f.type.startsWith('image/'));
     if (!file) return;
@@ -4286,7 +4405,8 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
 
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
-    const cursorPos = e.target.selectionStart || value.length;
+    // `??`, not `||`: a caret at 0 is a real position, not "no caret".
+    const cursorPos = e.target.selectionStart ?? value.length;
 
     // User typed/edited the input (controlled setMessageInput from Tab doesn't
     // fire this event), so any Tab-cycle in progress no longer matches.
@@ -4424,6 +4544,37 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     setMentionQuery('');
     setMentionStartPosition(null);
   }, [mentionMatches, isModerator, isBroadcaster, manages, settings.chat_commands?.user_commands, settings.reminders?.reminders, settings.chat_input?.emote_colon_search_enabled, emoteTabState, emoteList, openEmoteList, closeEmoteList]);
+
+  // The blur's delayed popup hides, cancelled when the box is focused again.
+  const blurHideTimersRef = useRef<number[]>([]);
+  const clearBlurHides = () => {
+    for (const t of blurHideTimersRef.current) window.clearTimeout(t);
+    blurHideTimersRef.current = [];
+  };
+  useEffect(() => () => {
+    for (const t of blurHideTimersRef.current) window.clearTimeout(t);
+  }, []);
+
+  // The caret moved without an edit (arrow keys, a click): a popup opened for
+  // the word it was on closes once the caret leaves that word, so Enter or Tab
+  // never completes a name into the wrong spot.
+  const handleInputSelect = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
+    const ta = e.currentTarget;
+    const caret = ta.selectionStart ?? ta.value.length;
+    if (showMentionAutocomplete && mentionStartPosition !== null) {
+      const word = ta.value.slice(mentionStartPosition + 1, caret);
+      if (caret <= mentionStartPosition || ta.selectionStart !== ta.selectionEnd || /\s/.test(word)) {
+        setShowMentionAutocomplete(false);
+        setMentionStartPosition(null);
+      }
+    }
+    if (showCommandAutocomplete && flowReplaceFromRef.current === null) {
+      const nameEnd = ta.value.indexOf(' ');
+      if (!ta.value.startsWith('/') || caret === 0 || (nameEnd !== -1 && caret > nameEnd)) {
+        setShowCommandAutocomplete(false);
+      }
+    }
+  };
 
   // Insert a command string directly from other UI elements (like UserProfileCard)
   const preFillCommand = useCallback((cmdText: string) => {
@@ -5150,6 +5301,18 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
             onBadgeClick={handleBadgeClick}
             renderText={renderPinTextWithEmotes}
           />
+          {/* The channel's Twitch Charity fundraiser: one strip with Donate, open on
+              a tap. Rust steps it out while a hype train, poll, prediction or mention
+              card is up. Twitch chats only, never a VOD's recorded chat. */}
+          {isTwitch && (
+            <CharityStackCard
+              campaign={channelState?.charity ?? null}
+              login={channelStateLogin}
+              replay={isVodReplay && chatMode === 'replay'}
+              stack={topStack.control.charity}
+              measure={topStack.measure}
+            />
+          )}
           {/* A mention older than this chat's history, pinned above the
               messages until the viewer puts it away. */}
           {shownMentionCard && (
@@ -5523,7 +5686,8 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                         <Tooltip content="Live for" side="bottom">
                           <span className="chat-header-stat chat-header-uptime cursor-default pointer-events-auto">
                             <Timer size={13} weight="bold" />
-                            <span id="stream-uptime-display">{streamUptimeRef.current}</span>
+                            {/* No children: the tick above owns its text. */}
+                            <span ref={uptimeSpanRef} />
                           </span>
                         </Tooltip>
                       )}
@@ -6192,7 +6356,14 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                       emoteList && emoteList.rows.length > 0 ? emoteOptionId(emoteListId, emoteList.selected) : undefined
                     }
                     onPaste={(e) => void handlePaste(e)}
-                    onFocus={warmSpellcheck}
+                    onFocus={() => {
+                      composerFocusedRef.current = true;
+                      // Back in the box before the blur's delayed hide ran: the
+                      // hide must not close a popup opened after refocusing.
+                      clearBlurHides();
+                      warmSpellcheck();
+                    }}
+                    onSelect={handleInputSelect}
                     // Ours replaces the webview's built-in checker entirely.
                     // Leaving the native one on would draw a second set of
                     // squiggles that disagrees with these (it flags every emote
@@ -6225,10 +6396,16 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                     })}
                     rows={1}
                     disabled={isInputDisabled}
-                    onBlur={() => {
+                    onBlur={(e) => {
+                      // Focus lost to the box being disabled (a reconnect) is
+                      // not the viewer leaving it.
+                      if (!e.currentTarget.disabled) composerFocusedRef.current = false;
                       // Delay hiding to allow click on autocomplete
-                      setTimeout(() => setShowMentionAutocomplete(false), 150);
-                      setTimeout(() => setShowCommandAutocomplete(false), 150);
+                      clearBlurHides();
+                      blurHideTimersRef.current.push(
+                        window.setTimeout(() => setShowMentionAutocomplete(false), 150),
+                        window.setTimeout(() => setShowCommandAutocomplete(false), 150),
+                      );
                       setEmoteTabState(null);
                       // Picking a row never blurs (rows act on mousedown), so a
                       // blur means the viewer left the field.
@@ -6238,12 +6415,12 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                   {/* The room's chat modes as one chip at the field's right edge. */}
                   {look.roomModesChip && <RoomModeIndicator view={look.roomModesChip} />}
                   {/* Length label, bottom-right of the field, clear of the chip. */}
-                  {messageInput.length > 0 && (
+                  {composerLength > 0 && (
                     <span
                       className="pointer-events-none absolute bottom-1 z-10 flex items-center text-[10px] tabular-nums text-textSecondary/70"
                       style={{ right: 'calc(var(--sn-room-pad, 12px) - 4px)' }}
                     >
-                      <span className={messageInput.length > 500 ? 'text-error' : ''}>{messageInput.length}/500</span>
+                      <span className={composerLength > 500 ? 'text-error' : ''}>{composerLength}/500</span>
                     </span>
                   )}
                   {/* Squiggles go over the textarea, not under it — the input's

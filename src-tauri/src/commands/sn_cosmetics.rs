@@ -30,6 +30,13 @@ pub async fn sn_atmospheres() -> Vec<Atmosphere> {
     registry::atmospheres()
 }
 
+/// The signed-in account's progress toward the badges earned by watching
+/// (SN-756): unearned only, reachable first. `fresh` skips the minute's copy.
+#[command]
+pub async fn sn_badge_progress(fresh: Option<bool>) -> Vec<crate::services::badge_progress::BadgeProgress> {
+    crate::services::badge_progress::for_signed_in(fresh.unwrap_or(false)).await
+}
+
 #[command]
 pub async fn get_profile_prefs(user_id: String) -> ProfilePrefs {
     themes::profile_prefs(&user_id).await
@@ -61,11 +68,12 @@ pub async fn register_own_member_themes(member_ids: Vec<String>) {
     themes::register_own(&member_ids);
 }
 
-/// Wears a StreamNook badge, or with None the plain mark. The error is the
+/// Wears a StreamNook badge, or with None the plain mark; `hidden` takes the
+/// StreamNook badge off entirely (the picker's None tile). The error is the
 /// server's words when it gave any, else "Could not equip that badge.".
 #[command]
-pub async fn equip_streamnook_badge(user_id: String, slug: Option<String>) -> Result<(), String> {
-    let equipped = registry::equip_badge(&user_id, slug.as_deref())
+pub async fn equip_streamnook_badge(user_id: String, slug: Option<String>, hidden: Option<bool>) -> Result<(), String> {
+    let equipped = registry::equip_badge(&user_id, slug.as_deref(), hidden.unwrap_or(false))
         .await
         .map_err(|e| e.unwrap_or_else(|| "Could not equip that badge.".to_string()));
     // Their sheets show what they wear, whether or not this write landed.

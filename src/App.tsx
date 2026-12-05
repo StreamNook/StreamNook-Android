@@ -27,6 +27,7 @@ import { useCommandPaletteHotkey } from './hooks/useCommandPaletteHotkey';
 import { usePlatformSessionCheck } from './hooks/usePlatformSessionCheck';
 import { usePlatformAccountSync } from './hooks/usePlatformAccountSync';
 import { useRewardGrantedToast } from './hooks/useRewardGrantedToast';
+import { useNookmasAutoApply } from './themes/themeUnlocks';
 import { useChatDockHold, useDockView } from './hooks/useChatDock';
 import { chatKey } from './stores/chatDockStore';
 import ChatDockPane from './components/chat/ChatDockPane';
@@ -47,11 +48,15 @@ import { isSoloAdapt, type PlaybackAdapt } from './utils/linkAdapt';
 import LoadingWidget from './components/LoadingWidget';
 import ToastManager from './components/ToastManager';
 import DeviceLoginOverlay from './components/DeviceLoginOverlay';
+import RecapStoryHost from './components/recap/RecapStoryHost';
 import EntitlementUnlockNote from './components/EntitlementUnlockNote';
 import AnnouncementsBanner from './components/AnnouncementsBanner';
 import { Tooltip } from './components/ui/Tooltip';
 import DropProgressController from './components/plugins/DropProgressController';
 import EmoteSpotlight from './components/EmoteSpotlight';
+import { NookCanvas } from './themes/nookmas/NookCanvas';
+import { exitNookPeek } from './themes/nookmas/peek';
+import { nookStage, NookStageShownContext, useNookStageShown } from './themes/nookmas/stage';
 import BadgeSpotlightHost from './components/BadgeSpotlightHost';
 import WhispersWidget from './components/WhispersWidget';
 import { SongsPanelHost } from './components/songs/SongsPanelHost';
@@ -219,6 +224,8 @@ function App() {
   usePlatformAccountSync();
   // Main window only: one listener, or each new reward is announced twice.
   useRewardGrantedToast();
+  // Main window only: one-time December 2026 switch to ASCII Eve with "Switch back".
+  useNookmasAutoApply();
   // The chat dock: loads the docked chats from Rust and keeps them joined.
   useChatDockHold();
   // Plays the mention sound when Rust says a live message mentioned you.
@@ -412,6 +419,21 @@ function App() {
   const isSideChat = chatPlacement === 'right' || chatPlacement === 'left';
   const autoHideActive = chatAutoHide && isSideChat;
   const isMultiNookActive = usemultiNookStore((s) => s.isMultiNookActive);
+  const homeVisible = isHomeActive || (!streamUrl && !isLoading && !isMultiNookActive);
+  const nookStageActive = nookStage({
+    themeId: settings.theme ?? '',
+    customThemes: settings.custom_themes,
+    isMobile: IS_MOBILE,
+    isBooting,
+    homeVisible,
+    streamUrl,
+    isLoading,
+    isMultiNookActive,
+  });
+  const { shown: nookStageShown, onExitComplete: onHomeExitComplete, peekMode: nookPeekMode } = useNookStageShown(
+    nookStageActive,
+    homeVisible,
+  );
   // Sliced gives every tile its own chat under it, so the shared panel steps
   // aside; it is back while one tile fills the space, which has no slice chat.
   const nookSlicesHaveChat = usemultiNookStore(
@@ -2250,6 +2272,7 @@ function App() {
           </div>
         )}
       >
+      <NookStageShownContext.Provider value={nookStageShown}>
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar - only visible when stream is playing. Flips to the right edge
             when chat is docked left with reveal-on-hover, so the left edge belongs
@@ -2270,18 +2293,45 @@ function App() {
             instead. See `html[data-sn-sidebar]` in globals.css. */}
         <div className="sn-content-layer flex-1 relative overflow-hidden">
           {/* Home View - shown when isHomeActive or no stream */}
-          <AnimatePresence>
+          <AnimatePresence onExitComplete={onHomeExitComplete}>
             {(isHomeActive || (!streamUrl && !isLoading && !isMultiNookActive)) && (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.2, ease: "easeInOut" }}
-                className={`absolute inset-0 z-40 ${streamUrl || isMultiNookActive ? 'sn-glass-veil' : 'bg-background'}`}
+                className={`absolute inset-0 z-40 ${streamUrl || isMultiNookActive ? 'sn-glass-veil' : 'bg-background'} ${nookStageShown ? 'sn-nookmas-stage' : ''}`}
+                data-nookmas-peek={nookStageShown && nookPeekMode !== 'off' ? nookPeekMode : undefined}
               >
+                {nookStageShown && (
+                  <>
+                    <NookCanvas mode="theme" stageShown={nookStageShown} className="absolute inset-0 z-0 pointer-events-none" />
+                    <div
+                      aria-hidden
+                      className="absolute inset-0 z-0 pointer-events-none transition-opacity duration-500 ease-out"
+                      style={{ backgroundColor: '#09090d', opacity: nookPeekMode !== 'off' ? 0 : 0.3 }}
+                    />
+                  </>
+                )}
                 <ErrorBoundary componentName="Home" reportToLogService resetKeys={[isHomeActive]}>
                   <Home />
                 </ErrorBoundary>
+                {nookStageShown && nookPeekMode !== 'off' && (
+                  <div
+                    role="button"
+                    tabIndex={-1}
+                    aria-label="Return to streams"
+                    onClick={exitNookPeek}
+                    className="absolute inset-0 z-30 flex items-end justify-center pb-6 cursor-pointer"
+                  >
+                    {nookPeekMode === 'manual' && (
+                      <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-[13px] font-medium text-textPrimary bg-[#16161e]/92 border border-white/25 shadow-[0_8px_28px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.16)] select-none pointer-events-none">
+                        <span aria-hidden className="w-2 h-2 rounded-full bg-accent shadow-[0_0_8px_var(--color-accent)]" />
+                        Scroll or click anywhere for streams
+                      </span>
+                    )}
+                  </div>
+                )}
               </motion.div>
             )}
           </AnimatePresence>
@@ -2579,6 +2629,7 @@ function App() {
           </AnimatePresence>
         </div>
       </div>
+      </NookStageShownContext.Provider>
       </ErrorBoundary>
       {/* Bottom tab bar replaces the desktop Sidebar on phones. Rendered as a
           sibling of the main content inside the h-screen column so it always
@@ -2671,6 +2722,13 @@ function App() {
       <EntitlementUnlockNote />
       {commandPaletteEverOpened && <Suspense fallback={null}><CommandPalette /></Suspense>}
       <InputContextMenuHost />
+      {/* The Recap story: z-[100] under ClipModal's z-[200]. Home's own
+          visibility expression, so a stream, MultiNook, a raid or a link
+          taking over closes it. */}
+      <RecapStoryHost
+        homeVisible={isHomeActive || (!streamUrl && !isLoading && !isMultiNookActive)}
+        changelogOpen={showChangelog}
+      />
       {clipModalEverOpened && <Suspense fallback={null}><ClipModal /></Suspense>}
       {clipEditorEverOpened && <Suspense fallback={null}><ClipEditor /></Suspense>}
       <TwitchOverlay />

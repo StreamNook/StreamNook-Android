@@ -531,6 +531,43 @@ pub fn resolve(
     resolve_with_year(more_info, enrichment, current_local_year())
 }
 
+/// `resolve` for a catalogue badge whose metadata says when Twitch added it
+/// ("2 December 2024"). Year-less prose is read in the year the badge was
+/// added, not the current one, so last year's "December 3–15" does not read as
+/// open again every December. Copy written in late December for a January
+/// event would end long before the badge was added when read that way, so it
+/// is read in the following year. Without a readable date this is `resolve`.
+pub fn resolve_added(
+    more_info: Option<&str>,
+    enrichment: Option<&serde_json::Value>,
+    date_added: Option<&str>,
+) -> Option<ResolvedWindow> {
+    let Some(added) = date_added.and_then(parse_date_added) else {
+        return resolve(more_info, enrichment);
+    };
+    let year = added.year();
+    let window = resolve_with_year(more_info, enrichment, year)?;
+    if window.source != WindowSource::Prose {
+        return Some(window);
+    }
+    let added_ms = local_ms(year, added.month0(), added.day() as i64, 0, 0, 0)?;
+    let month_ms = 30 * 24 * 3_600_000;
+    let ended_before_added = window
+        .runs
+        .iter()
+        .all(|r| r.end_ms.is_some_and(|e| e < added_ms - month_ms));
+    if ended_before_added {
+        resolve_with_year(more_info, enrichment, year + 1)
+    } else {
+        Some(window)
+    }
+}
+
+/// The catalogue's `date_added` ("2 December 2024").
+fn parse_date_added(text: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(text.trim(), "%d %B %Y").ok()
+}
+
 pub(crate) fn resolve_with_year(
     more_info: Option<&str>,
     enrichment: Option<&serde_json::Value>,
@@ -704,6 +741,48 @@ mod tests {
 
     fn end(r: &WindowRun) -> chrono::DateTime<Local> {
         local(r.end_ms.unwrap())
+    }
+
+    // Together For Good '24 copy as the catalogue holds it.
+    const PIXEL_HEARTS: &str = "During the “Together For Good” campaign (December 3–15), viewers could earn up to three unique badges by donating through the Twitch Charity tool.";
+
+    #[test]
+    fn year_less_prose_is_read_in_the_year_the_badge_was_added() {
+        let w = resolve_added(Some(PIXEL_HEARTS), None, Some("2 December 2024")).unwrap();
+        assert_eq!(start(&w.runs[0]).year(), 2024);
+        assert_eq!((end(&w.runs[0]).month(), end(&w.runs[0]).day()), (12, 15));
+        // So in December 2026 the 2024 hearts are over, not open again.
+        let dec_2026 = local_ms(2026, 11, 5, 12, 0, 0).unwrap();
+        assert_eq!(status_at(&w.runs, dec_2026), WindowStatus::Expired);
+    }
+
+    #[test]
+    fn a_january_event_added_in_late_december_is_read_in_the_next_year() {
+        let w = resolve_added(Some("Event duration: Jan 5 - Jan 10"), None, Some("28 December 2025")).unwrap();
+        assert_eq!(start(&w.runs[0]).year(), 2026);
+        assert_eq!(start(&w.runs[0]).day(), 5);
+    }
+
+    #[test]
+    fn a_dated_window_ignores_the_added_date() {
+        let w = resolve_added(
+            Some("Event duration: December 6, 2025 – December 7, 2025"),
+            None,
+            Some("2 December 2024"),
+        )
+        .unwrap();
+        assert_eq!(start(&w.runs[0]).year(), 2025);
+        let campaign = json!({ "starts_utc": "2026-12-03T08:00:00Z", "ends_utc": "2026-12-15T07:59:00Z" });
+        let w = resolve_added(Some(PIXEL_HEARTS), Some(&campaign), Some("2 December 2024")).unwrap();
+        assert_eq!(w.source, WindowSource::Campaign);
+    }
+
+    #[test]
+    fn without_a_readable_added_date_year_less_prose_keeps_the_current_year() {
+        for added in [None, Some(""), Some("sometime")] {
+            let w = resolve_added(Some(PIXEL_HEARTS), None, added).unwrap();
+            assert_eq!(start(&w.runs[0]).year(), current_local_year());
+        }
     }
 
     #[test]
@@ -983,6 +1062,123 @@ mod tests {
         assert_eq!(month_num("Sept"), Some(8));
         assert_eq!(month_num("period"), None);
         assert_eq!(month_num("Ma"), None);
+    }
+
+    /// Sweep a real universal-cache manifest: every badge's metadata through
+    /// `resolve_added`, the call the gallery, the phone wall and the detail page
+    /// all read. Run by hand, never in the suite (it needs a cache file):
+    /// `SN_BADGE_SWEEP=<manifest.json> SN_BADGE_SWEEP_OUT=<report.tsv>
+    /// cargo test --no-default-features --lib sweep_badge_windows -- --ignored`.
+    /// Writes one row per badge worth a look, flagged:
+    /// OPEN / SOON (earnable or upcoming now), CURYEAR (year-less copy with no
+    /// added date, so read in the current year), FAR (window years from the
+    /// added year), YEARS (the copy names years the window does not use),
+    /// MISSED (the copy has a month and day but no window was read).
+    #[test]
+    #[ignore]
+    fn sweep_badge_windows() {
+        let Ok(path) = std::env::var("SN_BADGE_SWEEP") else { return };
+        let out = std::env::var("SN_BADGE_SWEEP_OUT").unwrap_or_else(|_| "badge_sweep.tsv".into());
+        let raw = std::fs::read_to_string(&path).expect("read manifest");
+        let manifest: serde_json::Value = serde_json::from_str(&raw).expect("parse manifest");
+        let entries = manifest["entries"].as_object().expect("entries");
+        let now = Utc::now().timestamp_millis();
+        let month_day = re(format!(r"(?i)\b(?:{})[a-z]*\.?\s+[0-9]{{1,2}}\b", ABBR_MONTHS.join("|")));
+        let ymd = |ms: Option<i64>| {
+            ms.and_then(|m| Local.timestamp_millis_opt(m).single())
+                .map(|d| d.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| "-".into())
+        };
+        let mut rows = vec!["flags\tkey\tsource\twindow\tdate_added\tcopy".to_string()];
+        let (mut total, mut windowed) = (0, 0);
+        let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
+        let mut keys: Vec<&String> = entries.keys().filter(|k| k.starts_with("metadata:")).collect();
+        keys.sort();
+        for key in keys {
+            let data = &entries[key]["data"];
+            total += 1;
+            let more = data.get("more_info").and_then(|v| v.as_str());
+            let enrichment = data.get("enrichment").filter(|v| !v.is_null());
+            let added = data.get("date_added").and_then(|v| v.as_str());
+            let added_year = added.and_then(parse_date_added).map(|d| d.year());
+            let window = resolve_added(more, enrichment, added);
+            let copy = more.map(decode_html_entities).unwrap_or_default();
+            let mut flags: Vec<&str> = Vec::new();
+            // Apps up to 8.9.5 read year-less copy in the current year (`resolve`):
+            // flag what they show open or upcoming that is over by the added year.
+            let shipped = resolve(more, enrichment).map(|w| status_at(&w.runs, now));
+            let now_status = window.as_ref().map(|w| status_at(&w.runs, now));
+            if now_status != Some(WindowStatus::Available) && now_status != Some(WindowStatus::ComingSoon) {
+                match shipped {
+                    Some(WindowStatus::Available) => flags.push("SHIPPED_OPEN"),
+                    Some(WindowStatus::ComingSoon) => flags.push("SHIPPED_SOON"),
+                    _ => {}
+                }
+            }
+            if let Some(w) = &window {
+                windowed += 1;
+                match status_at(&w.runs, now) {
+                    WindowStatus::Available => flags.push("OPEN"),
+                    WindowStatus::ComingSoon => flags.push("SOON"),
+                    WindowStatus::Expired => {}
+                }
+                let run_years: Vec<i32> = w
+                    .runs
+                    .iter()
+                    .flat_map(|r| [r.start_ms, r.end_ms])
+                    .flatten()
+                    .filter_map(|m| Local.timestamp_millis_opt(m).single())
+                    .map(|d| d.year())
+                    .collect();
+                let copy_years: Vec<i32> = YEAR.captures_iter(&copy).filter_map(|c| c[1].parse().ok()).collect();
+                if w.source == WindowSource::Prose && added_year.is_none() && copy_years.is_empty() {
+                    flags.push("CURYEAR");
+                }
+                if let Some(ay) = added_year {
+                    if run_years.iter().any(|y| *y > ay + 1 || *y < ay - 1) {
+                        flags.push("FAR");
+                    }
+                }
+                if w.source != WindowSource::Campaign
+                    && !copy_years.is_empty()
+                    && !run_years.iter().all(|y| copy_years.contains(y) || copy_years.contains(&(y - 1)))
+                {
+                    flags.push("YEARS");
+                }
+            } else if month_day.is_match(&copy) {
+                flags.push("MISSED");
+            }
+            for f in &flags {
+                *counts.entry(f).or_default() += 1;
+            }
+            if flags.is_empty() {
+                continue;
+            }
+            let span = window
+                .as_ref()
+                .map(|w| {
+                    w.runs
+                        .iter()
+                        .map(|r| format!("{}..{}", ymd(r.start_ms), ymd(r.end_ms)))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_else(|| "-".into());
+            let source = window.as_ref().map(|w| format!("{:?}", w.source)).unwrap_or_else(|| "-".into());
+            let snippet: String = copy.replace(['\n', '\r', '\t'], " ").chars().take(400).collect();
+            rows.push(format!(
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                flags.join(","),
+                key.trim_start_matches("metadata:"),
+                source,
+                span,
+                added.unwrap_or("-"),
+                snippet
+            ));
+        }
+        rows.push(format!("# {total} badges, {windowed} with a window, flags {counts:?}"));
+        std::fs::write(&out, rows.join("\n")).expect("write report");
+        println!("{}", rows.last().unwrap());
     }
 
     #[test]

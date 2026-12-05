@@ -58,7 +58,7 @@ use commands::{
     seventv_cosmetics_fetch::*, smiley_style::*, sn_cosmetics::*, song_id::*, spellcheck::*, streamnook_api::*, streaming::*, subscriptions::*,
     text_segments::*, twitch::*,
     universal_cache::*,
-    user_profile::*, vod_progress::*, watch_session::*, watch_streak::*, whispers::*, mention_inbox::*, mention_pins::*, window_state::*,
+    user_profile::*, vod_progress::*, watch_session::*, watch_streak::*, whispers::*, mention_inbox::*, island_history::*, mention_pins::*, window_state::*,
 };
 // Desktop-only feature modules, excluded from the phone app (watch/earn/chat
 // only): MultiNook tiling, Discord RPC, and profile-card screen capture.
@@ -340,7 +340,11 @@ pub(crate) fn show_main_window(app: &crate::rt::AppHandle) {
             // recreated window is a new X window with no hints on it, so
             // skipping this here would silently leave the lock off for the rest
             // of the session on that platform.
-            services::window_aspect::install(&win);
+            // On the window's own thread: `SetWindowSubclass` cannot subclass a
+            // window from another thread, and the async commands (Donate,
+            // Subscribe, `ensure_main_window`) reach here from a tokio worker.
+            let aspect_win = win.clone();
+            let _ = app.run_on_main_thread(move || services::window_aspect::install(&aspect_win));
             services::background_mode::refresh_tray(app);
         }
         Err(e) => error!("[Main] Failed to recreate main window: {e}"),
@@ -394,9 +398,12 @@ fn sanitize_restore_rect(window: &crate::rt::WebviewWindow) {
 /// needs the main app (badge/paint overlay, public profile viewer, whisper,
 /// watch-in-main, clip/VOD playback, or the "open main app" button) after Go Live
 /// destroyed it. Shows the existing window if it's only hidden.
+///
+/// Async: it may build the main window, and a sync command runs on the main
+/// thread, where building a window deadlocks on Windows.
 #[cfg(desktop)]
 #[tauri::command]
-fn ensure_main_window(app: crate::rt::AppHandle) {
+async fn ensure_main_window(app: crate::rt::AppHandle) {
     show_main_window(&app);
 }
 
@@ -1045,12 +1052,6 @@ pub fn run() {
     // Initialize whisper service
     let whisper_service = Arc::new(TokioMutex::new(WhisperService::new()));
 
-    // Initialize layout service, following the saved chat GIF size
-    let layout_service = Arc::new(services::layout_service::LayoutService::new());
-    if let Ok(saved) = settings_arc.lock() {
-        layout_service.set_gif_scale(saved.chat_design.gif_scale);
-    }
-
     // Initialize emote service
     let emote_service = Arc::new(tokio::sync::RwLock::new(
         services::emote_service::EmoteService::new(),
@@ -1181,7 +1182,6 @@ pub fn run() {
     builder
         .manage(live_notification_service.clone())
         .manage(whisper_service.clone())
-        .manage(layout_service.clone())
         .manage(emote_service_state)
         .manage(emote_prefetch_state)
         .manage(eventsub_service_state)
@@ -1204,6 +1204,10 @@ pub fn run() {
                 services::performance_mode::note_window_destroyed(webview.label());
                 // A new page shows no whisper conversation until it says so.
                 services::whisper_claims::clear_label(webview.label());
+            }
+            #[cfg(desktop)]
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                services::window_visibility::forget(webview.label());
             }
             if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
                 // What the old page declared to Discord presence goes with it.
@@ -1725,7 +1729,6 @@ pub fn run() {
                 settings: settings_arc,
                 drops_service,
                 background_service: background_service.clone(),
-                layout_service: layout_service.clone(),
                 emote_service: emote_service.clone(),
                 twitch_auth,
                 plugin_host: plugin_host.clone(),
@@ -2327,6 +2330,9 @@ pub fn run() {
             set_twitch_overlay_bounds,
             #[cfg(desktop)]
             set_twitch_overlay_visible,
+            // A Donate or Subscribe open no page heard (main recreated or loading).
+            #[cfg(desktop)]
+            take_pending_overlay_open,
             has_stored_credentials,
             list_twitch_accounts,
             get_twitch_account_count,
@@ -2894,6 +2900,9 @@ pub fn run() {
             // Mentions inbox
             get_mention_inbox,
             get_inbox_view,
+            // The notification centre's own history
+            get_island_history,
+            edit_island_history,
             mark_mentions_read,
             remove_mention,
             clear_mention_inbox,
@@ -2944,6 +2953,7 @@ pub fn run() {
             sn_registry_snapshot,
             sn_refresh_registries,
             sn_atmospheres,
+            sn_badge_progress,
             get_profile_prefs,
             get_accolades,
             is_stripe_subscriber,
@@ -3091,6 +3101,9 @@ pub fn run() {
             set_streamnook_identity,
             // A member's profile card, computed by streamnook.app (first paint).
             get_profile_snapshot,
+            // "How you watch" (own and public member analytics).
+            commands::watch_stats::watch_stats_own,
+            commands::watch_stats::watch_stats_public,
             // Authenticated writes to StreamNook's own API. One command, path-allowlisted.
             streamnook_api_post,
             // The member's own membership status line (paid or gifted).
@@ -3174,6 +3187,12 @@ pub fn run() {
             // Resub notification commands
             get_resub_notification,
             use_resub_token,
+            // Twitch Recap: the story, the shelf, the Home card's close, sharing
+            commands::recap::recap_story,
+            commands::recap::recap_shelf,
+            commands::recap::set_recap_home_card_dismissed,
+            commands::recap::recap_share,
+            commands::recap::recap_share_preview,
             get_my_subscriptions,
             get_my_past_subscriptions,
             // Channel Panels commands

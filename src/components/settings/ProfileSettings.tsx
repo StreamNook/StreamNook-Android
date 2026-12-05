@@ -9,7 +9,7 @@ import { MajorCologneChrome } from '../MajorCologneChrome';
 import { getPreviewEmotes, type PreviewEmote } from '../../utils/previewChat';
 import { openBadgesWithPaintInMain, openBadgesOnStreamNookInMain } from '../../utils/openBadgesInMain';
 import streamNookLogo from '../../assets/streamnook-logo-128.webp';
-import { User, Link, Unlink, Image as ImageIcon, Film, Heart, Check, ExternalLink, Lock, ArrowUpRight } from 'lucide-react';
+import { User, Link, Unlink, Image as ImageIcon, Film, Heart, Check, ExternalLink, Lock, ArrowUpRight, Ban } from 'lucide-react';
 import {
   computePaintStyle,
   getBadgeImageUrls,
@@ -44,6 +44,7 @@ import {
   getAllCosmetics,
   getOwnedCosmeticSlugs,
   getActiveCosmeticSlug,
+  isStreamNookBadgeOff,
   setActiveCosmetic,
   getProfilePrefs,
   setProfileTheme,
@@ -62,7 +63,7 @@ import { MAJOR_COLOGNE_THEME_ID, MAJOR_COLOGNE_ACCOLADE_ID, parseCologneTheme, b
 import { getTier, getTierAccent, StreamNookBadge } from '../StreamNookBadge';
 import { ProfileNameplate } from '../profile/ProfileNameplate';
 import { useProfileLink } from '../profile/useProfileLink';
-import { resolveCosmeticAsset } from '../cosmeticAssets';
+import { resolveCosmeticAsset, DEFAULT_COSMETIC_SLUG } from '../cosmeticAssets';
 import { CosmeticArt } from '../CosmeticArt';
 import {
   captureProfileCard,
@@ -75,11 +76,14 @@ import {
 } from '../../utils/shareProfile';
 import { clearCosmeticsMemoryCache, applyLocalCosmeticSelection } from '../../services/cosmeticsCache';
 import { buildBttvProBadge, resolveBttvProUrl, withBttvPro } from '../../services/bttvProBadge';
-import { toggleLoadoutBadge, wearCategory, wearCategoryOfKey } from '../../utils/chatterBadges';
+import { onePerCategory, toggleLoadoutBadge, wearCategory, wearCategoryOfKey } from '../../utils/chatterBadges';
 import { invoke } from '@tauri-apps/api/core';
 import { Logger } from '../../utils/logger';
 import LinkedAccountsSection from './LinkedAccountsSection';
 import ProfileOverview from './ProfileOverview';
+import { RecapProfileSeason } from '../recap/RecapShelf';
+import { useBadgeProgress } from '../../services/badgeProgress';
+import { BadgeProgressBar, BadgeProgressLines } from '../badge/BadgeProgressBar';
 import { ProfileChatPreview } from './profile/ProfileChatPreview';
 import { BADGE_GRID, CardTitle, CosmeticSearch, CustomizeGroup, PAINT_GRID, SubTitle } from './profile/CustomizeParts';
 import { matchesCosmetic } from './profile/cosmeticSearch';
@@ -211,12 +215,19 @@ const ProfileSettings = () => {
   const ownedBadges = ownedCosmetics.filter((c) => c.kind === 'badge');
   // Badges that exist but are not yours yet. Shown locked after your own, so
   // the whole collection is visible; staged/owner-only rows stay out of it.
-  const lockedBadges = cosmeticsCatalog.filter(
-    (c) => c.kind === 'badge' && c.is_active && !c.hidden && !ownedCosmeticSlugs.has(c.slug),
-  );
+  // A badge that can no longer be reached by watching in its window sinks last.
+  const badgeProgress = useBadgeProgress();
+  const lockedBadges = cosmeticsCatalog
+    .filter((c) => c.kind === 'badge' && c.is_active && !c.hidden && !ownedCosmeticSlugs.has(c.slug))
+    .sort((a, b) => Number(badgeProgress.get(a.slug)?.reachable === false) - Number(badgeProgress.get(b.slug)?.reachable === false));
   const activeCosmeticSlug = currentUser?.user_id
     ? getActiveCosmeticSlug(currentUser.user_id)
     : null;
+  // Taken off with the None tile: no StreamNook badge at all.
+  const snBadgeOff = isStreamNookBadgeOff(currentUser?.user_id);
+  // Exactly one tile is lit: None, the worn badge, or the plain mark a member
+  // wears until they pick one (as the phones' picker lights it).
+  const wornSnSlug = snBadgeOff ? null : (activeCosmeticSlug ?? DEFAULT_COSMETIC_SLUG);
 
   const [twitchBadges, setTwitchBadges] = useState<TwitchBadge[]>(
     () => (seededProfile?.twitchBadges as TwitchBadge[] | undefined) ?? [],
@@ -456,10 +467,13 @@ const ProfileSettings = () => {
     const key = `twitch:${imageId}`;
     if (loadout.badges.includes(key)) return; // already in sync
     const nextBadges = [key, ...loadout.badges.filter((k) => !k.startsWith('twitch:'))];
-    setLoadout({ customized: true, badges: nextBadges });
-    void setIdentity(currentUser.user_id, nextBadges, null, true);
+    // Preserve `loadout.customized` so mirroring the Twitch badge never flips
+    // an un-curated member into customized mode (which would hide all of their
+    // third-party badges in chat).
+    setLoadout({ customized: loadout.customized, badges: nextBadges });
+    void setIdentity(currentUser.user_id, nextBadges, null, loadout.customized);
     updateProfilePreview({ bumpBadges: true }); // re-resolve the preview's badge row
-  }, [loadoutLoaded, chatIdentityBadges, loadout.badges, currentUser?.user_id]);
+  }, [loadoutLoaded, chatIdentityBadges, loadout.badges, loadout.customized, currentUser?.user_id]);
 
   // Load the "use my 7TV paint as my profile theme" preference + premium status
   // (the paint theme is a premium / supporter feature).
@@ -961,14 +975,12 @@ const ProfileSettings = () => {
   const selected7TVBadge = seventvBadges.find((b: any) => b.selected);
 
   // ── Third-party loadout (the cross-client "what shows in chat" selection) ──
-  // Opt-in: a third-party badge appears in the card + chat ONLY when explicitly
-  // selected. This matches the baseline (third-party badges aren't shown in chat
-  // by default) and keeps partial editors — like the website, which only resolves
-  // some providers — safe: each editor adds/removes only its own keys and
-  // preserves every other key already in the loadout.
+  // Show-all by default (`customized === false`): an un-curated member wears
+  // every third-party badge their chat apps give them (one per category,
+  // excluding owned-only and opt-in BTTV Pro), matching non-members in chat.
+  // Once they toggle any badge, we materialize their effective selection and
+  // save with `customized: true` so their exact choices win.
   const tpKey = (b: { provider: string; id: string }) => `${b.provider}:${b.id}`;
-  const isThirdPartyShown = (b: { provider: string; id: string }) =>
-    loadout.badges.includes(tpKey(b));
   // The full toggleable set = the server-resolved third-party badges PLUS your
   // own BTTV Pro (resolved client-side; absent for non-Pro users), in the fixed
   // provider order chat draws. It drives both the preview here and the picker
@@ -977,6 +989,19 @@ const ProfileSettings = () => {
   const allThirdParty: any[] = selfBttvProBadge
     ? withBttvPro(thirdPartyBadges as any[], selfBttvProBadge)
     : thirdPartyBadges;
+  const effectiveLoadoutBadges: string[] = loadout.customized
+    ? loadout.badges
+    : [
+        ...loadout.badges.filter((k) => k.startsWith('twitch:')),
+        ...onePerCategory(
+          allThirdParty.filter((b: any) => {
+            const cat = (b.category ?? '').toLowerCase();
+            return cat !== 'limerino-owned' && cat !== 'moltorino-owned' && tpKey(b) !== 'BTTV:bttv-pro';
+          }),
+        ).map(tpKey),
+      ];
+  const isThirdPartyShown = (b: { provider: string; id: string }) =>
+    effectiveLoadoutBadges.includes(tpKey(b));
   const shownThirdParty = allThirdParty.filter((b) => isThirdPartyShown(b));
   // The card's cosmetic you just picked plays its swap (same ids as the chat
   // line in ProfileChatPreview); the rest hold still.
@@ -994,6 +1019,7 @@ const ProfileSettings = () => {
   // Each wall narrowed by the search (all of it while the search is empty).
   const searchingCosmetics = cosmeticFilter.length > 0;
   const snOwnedHits = ownedBadges.filter((c) => matchesCosmetic(c.name, cosmeticFilter));
+  const snNoneHit = matchesCosmetic('None', cosmeticFilter);
   const snLockedHits = lockedBadges.filter((c) => matchesCosmetic(c.name, cosmeticFilter));
   const thirdPartyHits = allThirdParty.filter(
     (b) => matchesCosmetic(b.title, cosmeticFilter) || matchesCosmetic(b.provider, cosmeticFilter),
@@ -1010,7 +1036,7 @@ const ProfileSettings = () => {
     // staff), so choosing one switches off the other badge of its category.
     const categoryOf = new Map(allThirdParty.map((x) => [tpKey(x), wearCategory(x)]));
     const nextBadges = toggleLoadoutBadge(
-      loadout.badges,
+      effectiveLoadoutBadges,
       tpKey(b),
       (k) => categoryOf.get(k) ?? wearCategoryOfKey(k),
     );
@@ -1500,6 +1526,9 @@ const ProfileSettings = () => {
               Show live preview
             </button>
           </div>
+          {/* Your newest Twitch Recap while it is news (1 December to 15
+              January); the years live in Your Twitch below. */}
+          <RecapProfileSeason />
           <ProfileOverview
             userId={currentUser.user_id}
             login={currentUser.login || currentUser.username || ''}
@@ -1508,6 +1537,7 @@ const ProfileSettings = () => {
             seventvPaintCount={allSeventvPaints.length}
             seventvBadgeCount={seventvBadges.length}
             ownedCosmeticsCount={ownedCosmetics.length}
+            hiddenSections={hiddenSecs}
           />
 
           {/* Accounts belong on the tab Profile actually opens on. This panel
@@ -1581,17 +1611,54 @@ const ProfileSettings = () => {
           <SubTitle
             title="Badges"
             count={snOwnedHits.length}
-            wearing={ownedBadges.find((c) => c.slug === activeCosmeticSlug)?.name}
+            wearing={snBadgeOff ? 'None' : ownedBadges.find((c) => c.slug === wornSnSlug)?.name}
           />
           <div className={BADGE_GRID}>
+            {/* None first, as 7TV's own picker lists it: no StreamNook badge at
+                all, in chat, overlays and on your profile. */}
+            {snNoneHit && (
+              <Tooltip
+                content={
+                  <div className="text-center">
+                    <div className="font-semibold">None</div>
+                    <div className="text-[11px] text-textSecondary mt-0.5">Wear no StreamNook badge</div>
+                  </div>
+                }
+                side="top"
+              >
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => { if (!snBadgeOff) void setActiveCosmetic(currentUser.user_id, null, { off: true }); }}
+                  onKeyDown={(e) => {
+                    if ((e.key === 'Enter' || e.key === ' ') && !snBadgeOff) {
+                      e.preventDefault();
+                      void setActiveCosmetic(currentUser.user_id, null, { off: true });
+                    }
+                  }}
+                  aria-label="None"
+                  aria-pressed={snBadgeOff}
+                  className={`
+                    relative p-2 rounded-lg transition-all
+                    ${snBadgeOff
+                      ? 'glass-input border-accent/50 ring-1 ring-accent/30 cursor-default'
+                      : 'border border-transparent cursor-pointer hover:bg-glass hover:border-borderLight'}
+                  `}
+                >
+                  <Ban
+                    className={`w-8 h-8 p-1.5 ${snBadgeOff ? 'text-textPrimary' : 'text-textSecondary'}`}
+                    strokeWidth={1.75}
+                  />
+                  {snBadgeOff && <CheckChip tone="accent" />}
+                </div>
+              </Tooltip>
+            )}
             {snOwnedHits.map((cosmetic) => {
               const asset = resolveCosmeticAsset(cosmetic, { chatSize: true });
               if (!asset) return null;
-              const isActive = activeCosmeticSlug === cosmetic.slug;
-              // Switch only — never unequip. A StreamNook member always wears a
-              // badge so their StreamNook identity stays visible to other members;
-              // clicking the already-active badge is a no-op rather than clearing
-              // the selection back to none.
+              const isActive = wornSnSlug === cosmetic.slug;
+              // Clicking the worn badge again takes it off (None), as the 7TV
+              // rows below do.
               return (
                 <Tooltip
                   key={cosmetic.slug}
@@ -1606,12 +1673,14 @@ const ProfileSettings = () => {
                   side="top"
                 >
                   <div
-                    onClick={() => { if (!isActive) void setActiveCosmetic(currentUser.user_id, cosmetic.slug); }}
+                    onClick={() =>
+                      void setActiveCosmetic(currentUser.user_id, isActive ? null : cosmetic.slug, { off: isActive })
+                    }
                     aria-label={cosmetic.name}
                     className={`
                       relative p-2 rounded-lg transition-all
                       ${isActive
-                        ? 'glass-input border-accent/50 ring-1 ring-accent/30 cursor-default'
+                        ? 'glass-input border-accent/50 ring-1 ring-accent/30 cursor-pointer'
                         : 'border border-transparent cursor-pointer hover:bg-glass hover:border-borderLight'}
                     `}
                   >
@@ -1624,21 +1693,32 @@ const ProfileSettings = () => {
             {snLockedHits.map((cosmetic) => {
               const asset = resolveCosmeticAsset(cosmetic, { chatSize: true });
               if (!asset) return null;
-              const how = cosmetic.payment_type === 'Subscription'
-                ? 'Subscriber badge'
-                : cosmetic.payment_type === 'Donation'
-                  ? 'Supporter badge'
-                  : null;
+              // How it is earned: every catalog row's description says it
+              // ("Unlocked at 6 months of subscribing", "for 30 points of bug
+              // reports ..."); the payment type covers a row without one.
+              const how = cosmetic.description?.trim()
+                || (cosmetic.payment_type === 'Subscription'
+                  ? 'Comes with a StreamNook subscription.'
+                  : cosmetic.payment_type === 'Donation'
+                    ? 'Comes with a donation to StreamNook.'
+                    : 'Not earned yet.');
+              // A badge earned by watching shows how far along you are (SN-756).
+              const progress = badgeProgress.get(cosmetic.slug);
               return (
                 <Tooltip
                   key={cosmetic.slug}
                   content={
-                    <div className="text-center">
+                    <div className="max-w-[240px] text-center">
                       <div className="font-semibold">{cosmetic.name}</div>
-                      <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-amber-300/90">
-                        <Lock size={10} />
-                        {how ? `Locked. ${how}` : 'Locked'}
+                      <div className="mt-1 flex items-start justify-center gap-1 text-[11px] leading-snug text-amber-300/90">
+                        <Lock size={10} className="mt-[2px] shrink-0" aria-hidden />
+                        <span>{how}</span>
                       </div>
+                      {progress && (
+                        <div className="mt-1.5 text-[11px] leading-snug">
+                          <BadgeProgressLines progress={progress} />
+                        </div>
+                      )}
                     </div>
                   }
                   side="top"
@@ -1654,6 +1734,7 @@ const ProfileSettings = () => {
                       className="h-8 w-8 object-contain opacity-40 saturate-[0.35]"
                     />
                     <LockChip />
+                    {progress && <BadgeProgressBar progress={progress} className="absolute inset-x-2 bottom-[3px]" />}
                   </div>
                 </Tooltip>
               );
@@ -2023,7 +2104,7 @@ const ProfileSettings = () => {
                       ? openSupportFor('subscriber')
                       : selected
                         ? selectProfileTheme('tier', 'free')
-                        : selectProfileTheme(a.id, 'subscriber', a.unlock?.kind === 'accolade')
+                        : selectProfileTheme(a.id, 'subscriber', a.unlock?.kind === 'accolade' || isDevAtmosphere(a.id))
                 }
                 onMouseEnter={() => setHoveredTheme(a.id)}
                 onMouseLeave={() => setHoveredTheme(null)}

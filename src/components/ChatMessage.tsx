@@ -2067,7 +2067,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
             // stays on the first line instead of dropping to the GIF's middle
             // (the same placement as the stream overlay). Height is the 5rem
             // (80px) base times the GIF size setting, which ChatMessageList
-            // carries as --sn-gif-scale (layout_service.rs uses the same base).
+            // carries as --sn-gif-scale.
             className={`inline-block w-auto max-w-full rounded-md object-contain ${inGrid ? '' : 'align-text-top'} ${marginClass}`}
             style={{ ...gridStyle, height: 'calc(5rem * var(--sn-gif-scale, 1))' }}
             onError={(e) => {
@@ -2767,7 +2767,17 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
                   className="w-7 h-7 object-contain"
                   decoding="async"
                   referrerPolicy="no-referrer"
-                  onError={(e) => { e.currentTarget.src = bitsAnimUrl; }}
+                  onError={(e) => {
+                    // Fall back to the plain bits image once; if that fails
+                    // too, hide it rather than swap sources forever.
+                    const img = e.currentTarget;
+                    if (img.dataset.fellBack) {
+                      img.style.display = 'none';
+                      return;
+                    }
+                    img.dataset.fellBack = '1';
+                    img.src = bitsAnimUrl;
+                  }}
                 />
               </Tooltip>
             ) : (

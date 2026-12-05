@@ -43,8 +43,8 @@ const CompactStreamStats = () => {
     const collab = userLogin ? (channelState?.collab ?? null) : null;
 
     // Write the clock straight into the span rather than through state, so a
-    // 1 Hz tick never re-renders the title bar. Uses its own ref instead of the
-    // chat header's `stream-uptime-display` id, which stays that header's.
+    // 1 Hz tick never re-renders the title bar. Held by its own ref, like the
+    // chat header's clock.
     useEffect(() => {
         const tick = () => {
             if (uptimeRef.current) uptimeRef.current.textContent = formatUptimeClock(startedAt);

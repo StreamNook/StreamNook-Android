@@ -343,8 +343,10 @@ const renderReplyBody = (text: string): ReactNode => {
 
 // Map each platform's msg-id/msg_type to its event category (EventCategory + the
 // filter list live in overlayConfig; the icon map + text helpers stay here with
-// the renderer). Mirrors the app's own split (ChatMessage isSubscription vs
-// isViewerMilestone), so a watch streak is a Milestone, never a Subscription.
+// the renderer). A copy of Rust's `chat_row_view::EVENT_CATEGORIES`, pinned by the
+// Rust test `the_overlay_category_table_matches`: this file is synced to the site
+// by a fixed file map, so it keeps its own table instead of importing one. A watch
+// streak is a Milestone, never a Subscription.
 const CATEGORY_OF: Record<string, EventCategory> = {
   sub: 'subscription', resub: 'subscription', primepaidupgrade: 'subscription',
   giftpaidupgrade: 'subscription', anongiftpaidupgrade: 'subscription',
@@ -905,7 +907,11 @@ const OverlayRow = ({ message, style, expiring, enterDelay }: { message: Overlay
     .filter((b) => !twitchCategoryHidden(b.name))
     .sort((a, b) => (provider === 'youtube' ? (YT_BADGE_ORDER[a.name] ?? 9) - (YT_BADGE_ORDER[b.name] ?? 9) : 0));
   const showNativeBadges = nativeBadgesOn && nativeBadges.length > 0;
-  const showSnBadge = thirdPartyOn && !badgeSourceHidden('streamnook') && message.streamNookUserNumber != null;
+  const showSnBadge =
+    thirdPartyOn &&
+    !badgeSourceHidden('streamnook') &&
+    message.streamNookUserNumber != null &&
+    !message.streamNookBadgeOff;
   const showSeventvBadge = thirdPartyOn && !!message.seventvBadgeUrl && !badgeSourceHidden('7tv');
   const visibleExtraBadges = thirdPartyOn ? (message.extraBadges ?? []).filter((b) => !extraBadgeHidden(b)) : [];
   const showExtraBadges = visibleExtraBadges.length > 0;

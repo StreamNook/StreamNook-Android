@@ -63,6 +63,7 @@ pub mod overlay_file;
 pub mod plugins;
 pub mod profile_cache;
 pub mod provider_browse;
+pub mod recap;
 // Opening and placing the chat popouts (desktop windows only).
 #[cfg(desktop)]
 pub mod popout_window;
@@ -97,8 +98,10 @@ pub mod twitch;
 pub mod universal_cache;
 pub mod user_profile;
 pub mod vod_progress;
+pub mod watch_stats;
 pub mod watch_streak;
 pub mod whispers;
 pub mod mention_inbox;
+pub mod island_history;
 pub mod mention_pins;
 pub mod window_state;

@@ -7,12 +7,11 @@ import { CODEC_UNPLAYABLE, useMultiNookPlayer } from './useMultiNookPlayer';
 import { usemultiNookStore } from '../../stores/multiNookStore';
 import { useContextMenuStore } from '../../stores/contextMenuStore';
 import { useAppStore } from '../../stores/AppStore';
-import { useClipSessionStore } from '../../stores/clipSessionStore';
-import { isMainWindow } from '../../utils/platform';
+import { useMediaHeld } from '../../utils/mediaHold';
 import { buildProviderUrl } from '../../utils/streamProvider';
 import { qualityLabel } from '../../utils/quality';
 import { prepareSettingsMenu } from '../../utils/plyrSettingsMenu';
-import { useMediaGlow } from '../../utils/mediaGlow';
+import { liveStillUrl, useMediaGlow } from '../../utils/mediaGlow';
 import { useFlat } from '../../utils/lowPower';
 import { useChannelSocial } from '../../hooks/useChannelSocial';
 import { ARMED_DANGER_CLASS } from '../../hooks/useConfirmPress';
@@ -135,14 +134,16 @@ const MultiNookCellInner: React.FC<MultiNookCellProps> = ({ slot, cssOrder, grid
   // so unmuting restores the focus/mute mix that was playing before. Selector
   // subscription: the tile only re-renders when the flag itself flips.
   const isAllMuted = usemultiNookStore((s) => s.isAllMuted);
-  // The clip editor's preview has the speaker while it is open (like mute-all, never saved).
-  const clipEditorOpen = useClipSessionStore((s) => s.state.view !== null) && isMainWindow();
+  // A clip playing in the clip modal, the clip editor's preview or the Recap thank-you video has
+  // the speaker while it plays (one media hold, utils/mediaHold.ts): like mute-all, never saved
+  // as the tile's own mute.
+  const mediaHeld = useMediaHeld();
 
   const { videoRef, playerRef, isPlaying, isBuffering, error } = useMultiNookPlayer({
     streamUrl,
     streamId: id,
     volume,
-    muted: muted || isAllMuted || clipEditorOpen,
+    muted: muted || isAllMuted || mediaHeld,
     isMinimized,
   });
 
@@ -537,7 +538,7 @@ const MultiNookCellInner: React.FC<MultiNookCellProps> = ({ slot, cssOrder, grid
   const cellRef = useRef<HTMLDivElement | null>(null);
   // Slot id rather than a channel key: two tiles can show the same channel,
   // and each one needs its own colour.
-  useMediaGlow(videoRef, cellRef, streamUrl ? id : null, mediaGlowEnabled);
+  useMediaGlow(videoRef, cellRef, streamUrl ? id : null, mediaGlowEnabled, false, liveStillUrl(provider, channelLogin));
 
   const setRefs = useCallback((node: HTMLDivElement | null) => {
     setNodeRef(node);

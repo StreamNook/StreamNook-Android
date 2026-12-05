@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "StreamNook"
-version = "8.9.5"
+version = "8.9.7"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -29,6 +29,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "gtk",
+ "iana-time-zone",
  "icu_normalizer",
  "image",
  "imagesize",

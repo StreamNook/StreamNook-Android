@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 import { Logger } from '../utils/logger';
 import type { Atmosphere } from './atmospheres';
+import { VISIBILITY_CATALOG } from './profileVisibility';
 import { DEV_ATMOSPHERES } from './devAtmospheres';
 import {
     requestStreamnookArt,
@@ -950,7 +951,10 @@ export const setHiddenSections = async (userId: string, sections: string[]): Pro
     if (!userId) return;
     // Through the API first: the server writes the verified caller's row and
     // refreshes their public page at streamnook.app/u/<login>.
-    if ((await postToApi('/api/v1/profile/prefs', { hidden_sections: sections })).handled) return;
+    // `catalog` tells the server this build knows every key it may hide, so a
+    // save from an older app (no marker) cannot erase keys it never knew.
+    const body = { hidden_sections: sections, catalog: VISIBILITY_CATALOG };
+    if ((await postToApi('/api/v1/profile/prefs', body)).handled) return;
     if (!supabase) return;
     try {
         const { error } = await supabase.from('user_profile_prefs').upsert(
@@ -1068,6 +1072,8 @@ interface RegistrySnapshot {
     grants: Record<string, string[]>;
     /** The badge each member wears, already checked against what they own. */
     worn: Record<string, string>;
+    /** Members who took their StreamNook badge off: nothing draws one. */
+    badgeOff?: string[];
     atmospheres: Atmosphere[];
 }
 
@@ -1099,6 +1105,7 @@ let snRegistry: Map<string, number> = new Map();
 let cosmeticsCatalog: Map<string, CosmeticCatalogEntry> = new Map();
 let cosmeticsEntitlements: Map<string, Set<string>> = new Map(); // twitch_user_id -> granted slugs
 let cosmeticsWorn: Map<string, string> = new Map();              // twitch_user_id -> worn badge slug
+let cosmeticsBadgeOff: Set<string> = new Set();                  // twitch_user_ids who took the badge off
 let atmospheresCatalog: Map<string, Atmosphere> = new Map();
 let snRegistryLoaded = false;
 let cosmeticsLoaded = false;
@@ -1227,6 +1234,7 @@ const applySnapshot = (snap: RegistrySnapshot) => {
     cosmeticsCatalog = nextCatalog;
     cosmeticsEntitlements = new Map(Object.entries(snap.grants ?? {}).map(([id, slugs]) => [id, new Set(slugs)]));
     cosmeticsWorn = new Map(Object.entries(snap.worn ?? {}));
+    cosmeticsBadgeOff = new Set(snap.badgeOff ?? []);
     // A dev badge equipped locally is restored over the server's answer, since
     // the server never heard about it. Dev builds only.
     const devActive = readDevActiveCosmetic();
@@ -1403,6 +1411,18 @@ export const getActiveCosmeticSlug = (userId: string | undefined | null): string
     return cosmeticsWorn.get(userId) ?? null;
 };
 
+/** Sync read: did this member take their StreamNook badge off? Then no
+ *  surface draws one for them, not even the plain mark. They stay a member. */
+export const isStreamNookBadgeOff = (userId: string | undefined | null): boolean => {
+    if (!userId) return false;
+    return cosmeticsBadgeOff.has(userId);
+};
+
+/** Sync read: does this member wear a StreamNook badge at all? A member, and
+ *  not one who took the badge off. */
+export const wearsStreamNookBadge = (userId: string | undefined | null): boolean =>
+    isStreamNookUser(userId) && !isStreamNookBadgeOff(userId);
+
 /** For React useSyncExternalStore: subscribe to version bumps. */
 export const subscribeCosmeticsVersion = (cb: () => void): (() => void) => {
     cosmeticsVersionSubscribers.add(cb);
@@ -1505,7 +1525,8 @@ export const refreshEntitlementRegistries = (): void => {
 
 /**
  * Set the worn StreamNook badge for a user. Pass null to revert to the default
- * (the plain StreamNook mark). The page's copy flips at once so the picker
+ * (the plain StreamNook mark), or `{ off: true }` to take the StreamNook badge
+ * off entirely (the picker's None tile). The page's copy flips at once so the picker
  * swaps instantly; Rust writes it (services/cosmetics_registry.rs: the server
  * path when switched on, else the direct upsert), flips its own registry, and
  * rolls both back through `sn-registry-changed` if the write is refused.
@@ -1513,12 +1534,19 @@ export const refreshEntitlementRegistries = (): void => {
 export const setActiveCosmetic = async (
     userId: string,
     slug: string | null,
+    opts?: { off?: boolean },
 ): Promise<{ ok: boolean; error?: string }> => {
     if (!userId) return { ok: false, error: 'no userId' };
 
+    // `off` is the picker's None: no StreamNook badge at all (the slug clears).
+    const off = opts?.off === true;
+    if (off) slug = null;
     const prev = cosmeticsWorn.get(userId) ?? null;
+    const prevOff = cosmeticsBadgeOff.has(userId);
     if (slug) cosmeticsWorn.set(userId, slug);
     else cosmeticsWorn.delete(userId);
+    if (off) cosmeticsBadgeOff.add(userId);
+    else cosmeticsBadgeOff.delete(userId);
     bumpCosmeticsVersion();
 
     // Dev-only candidate badges equip LOCALLY: the server would refuse a slug
@@ -1531,11 +1559,13 @@ export const setActiveCosmetic = async (
     if (isDevCosmetic(prev)) writeDevActiveCosmetic(userId, null);
 
     try {
-        await invoke('equip_streamnook_badge', { userId, slug });
+        await invoke('equip_streamnook_badge', { userId, slug, hidden: off });
         return { ok: true };
     } catch (e: unknown) {
         if (prev) cosmeticsWorn.set(userId, prev);
         else cosmeticsWorn.delete(userId);
+        if (prevOff) cosmeticsBadgeOff.add(userId);
+        else cosmeticsBadgeOff.delete(userId);
         bumpCosmeticsVersion();
         const msg = typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not equip that badge.';
         return { ok: false, error: msg };

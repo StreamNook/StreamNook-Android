@@ -21,7 +21,7 @@
 // through Helix (`update_user_chat_color`).
 import React, { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, Lock } from 'phosphor-react';
+import { ArrowLeft, Lock, Prohibit } from 'phosphor-react';
 import { useAppStore } from '../../stores/AppStore';
 import { setOwnThemeHiddenInChat } from '../../stores/chatUserStore';
 import { useMobileNavStore } from '../navStore';
@@ -33,6 +33,8 @@ import { applyLocalCosmeticSelection } from '../../services/cosmeticsCache';
 import { setActiveCosmetic, setProfileTheme, setChatAtmosphere } from '../../services/supabaseService';
 import { getAtmosphere } from '../../services/atmospheres';
 import { CosmeticArt } from '../../components/CosmeticArt';
+import { BadgeProgressBar } from '../../components/badge/BadgeProgressBar';
+import { useBadgeProgress } from '../../services/badgeProgress';
 import { Logger } from '../../utils/logger';
 import { isApprovalClosed } from '../../utils/twitchApproval';
 import type {
@@ -110,6 +112,49 @@ const BadgeTile: React.FC<{
     ) : (
       <span className="w-9 h-9 rounded-md bg-surface" />
     )}
+    {worn && <WornMarks radius={12} />}
+  </button>
+);
+
+/** StreamNook badges earned by watching that are not yours yet, each with how
+ *  far along you are (SN-756). Rust orders them: closest first, any that can no
+ *  longer be reached last, drawn faint with no bar. Nothing when there are none. */
+const WatchToEarn: React.FC = () => {
+  const progress = useBadgeProgress();
+  if (progress.size === 0) return null;
+  return (
+    <div className="mt-3 flex flex-col gap-2">
+      <span className="px-1 text-[13px] font-semibold text-textSecondary">Watch to earn</span>
+      {[...progress.values()].map((p) => (
+        <div key={p.badge} className="glass-panel flex items-center gap-3 p-3">
+          <CosmeticArt
+            cosmetic={{ slug: p.badge, asset_path: p.art }}
+            className={`h-10 w-10 shrink-0 object-contain ${p.reachable ? 'opacity-70' : 'opacity-40 grayscale'}`}
+          />
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <span className={`truncate text-[15px] font-semibold ${p.reachable ? 'text-textPrimary' : 'text-textSecondary'}`}>{p.name}</span>
+            <BadgeProgressBar progress={p} />
+            <span className="flex items-baseline justify-between gap-2 text-[13px] tabular-nums">
+              {p.reachable && <span className="text-textPrimary">{p.label}</span>}
+              <span className="text-textSecondary">{p.detail}</span>
+            </span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+/** The None tile that leads the StreamNook badges, as in 7TV's own picker:
+ *  wearing it puts no StreamNook badge on you at all. */
+const NoneTile: React.FC<{ worn: boolean; onClick: () => void }> = ({ worn, onClick }) => (
+  <button
+    onClick={onClick}
+    aria-label="None"
+    aria-pressed={worn}
+    className="relative w-full aspect-square rounded-xl bg-tertiary border border-borderSubtle flex items-center justify-center active:scale-90 transition-transform"
+  >
+    <Prohibit size={24} weight="regular" className={worn ? 'text-textPrimary' : 'text-textMuted'} />
     {worn && <WornMarks radius={12} />}
   </button>
 );
@@ -207,13 +252,15 @@ export const CosmeticsScreen: React.FC = () => {
 
   // StreamNook
 
-  /** Wears a badge; tapping the one worn takes it off (back to the plain mark). */
-  const equipBadge = async (badge: StreamNookPickerView['badges'][number]) => {
+  /** Wears a badge, or with null takes the StreamNook badge off (the None
+   *  tile). Tapping the one worn takes it off too, as the 7TV rows do. */
+  const equipBadge = async (badge: StreamNookPickerView['badges'][number] | null) => {
     if (!sn) return;
     const before = sn;
-    const next = badge.worn ? null : badge.slug;
-    patchSn((s) => ({ ...s, badges: s.badges.map((b) => ({ ...b, worn: b.slug === next })) }));
-    const res = await setActiveCosmetic(userId, next);
+    const next = badge && !badge.worn ? badge.slug : null;
+    if (next === null && sn.badge_hidden) return;
+    patchSn((s) => ({ ...s, badge_hidden: next === null, badges: s.badges.map((b) => ({ ...b, worn: b.slug === next })) }));
+    const res = await setActiveCosmetic(userId, next, { off: next === null });
     if (!res.ok) {
       setSn(before);
       addToast(res.error || 'Could not equip that badge.', 'error');
@@ -527,7 +574,7 @@ export const CosmeticsScreen: React.FC = () => {
         )}
 
         {/* StreamNook badge */}
-        <Header title="Badge" brand="streamnook" detail={snWornBadge?.name} />
+        <Header title="Badge" brand="streamnook" detail={sn?.badge_hidden ? 'None' : snWornBadge?.name} />
         {sn &&
           (sn.badges.length === 0 ? (
             <div className="glass-panel p-3.5 text-[14px] text-textSecondary">
@@ -535,20 +582,26 @@ export const CosmeticsScreen: React.FC = () => {
             </div>
           ) : (
             <>
-              <TileGrid items={sn.badges} open={isOpen('snBadges')} worn={(b) => b.worn}>
-                {(badge) => (
-                  <BadgeTile
-                    key={badge.slug}
-                    cosmetic={{ slug: badge.slug, asset_path: badge.image_url ?? null }}
-                    worn={badge.worn}
-                    label={badge.name}
-                    onClick={() => void equipBadge(badge)}
-                  />
-                )}
+              {/* None first, as 7TV's own picker lists it: no StreamNook badge at all. */}
+              <TileGrid items={[null, ...sn.badges]} open={isOpen('snBadges')} worn={(b) => (b ? b.worn : !!sn.badge_hidden)}>
+                {(badge) =>
+                  badge ? (
+                    <BadgeTile
+                      key={badge.slug}
+                      cosmetic={{ slug: badge.slug, asset_path: badge.image_url ?? null }}
+                      worn={badge.worn}
+                      label={badge.name}
+                      onClick={() => void equipBadge(badge)}
+                    />
+                  ) : (
+                    <NoneTile key="none" worn={!!sn.badge_hidden} onClick={() => void equipBadge(null)} />
+                  )
+                }
               </TileGrid>
-              <ShowAll count={sn.badges.length} open={isOpen('snBadges')} onToggle={() => toggleSection('snBadges')} />
+              <ShowAll count={sn.badges.length + 1} open={isOpen('snBadges')} onToggle={() => toggleSection('snBadges')} />
             </>
           ))}
+        {sn && <WatchToEarn />}
 
         {/* 7TV */}
         {ext && (ext.paints.length > 0 || ext.seventv_badges.length > 0 || !sevenTvSignedIn) && (

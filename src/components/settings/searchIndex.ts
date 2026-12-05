@@ -620,6 +620,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   },
   {
     tab: 'Chat',
+    section: 'Fundraisers',
+    title: 'Fundraiser card',
+    description: 'A card at the top of chat while a channel raises money for charity on Twitch: the charity, how much has been raised, and Donate. Donate, donation, charity, fundraiser, Together for Good.'
+  },
+  {
+    tab: 'Chat',
     section: 'Chat Events',
     sectionId: 'settings-section-chat-events',
     title: 'Redemptions',
@@ -1487,6 +1493,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     section: 'Hype Train',
     title: 'Hype Train',
     description: 'The hype train bar at the top of chat and its level-up confetti: whether landed confetti clears itself, and how soon.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Fundraisers',
+    title: 'Fundraisers',
+    description: 'The fundraiser card at the top of chat while a channel raises money for charity on Twitch, with Donate.'
   },
   {
     tab: 'Chat',
@@ -3120,7 +3132,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Notifications',
     section: 'Mentions',
     title: "Mentions while you're away",
-    description: "StreamNook's server watches chat in channels you follow for your name and replies, and keeps matches for 7 days. Away, closed app, mentions in other chats, offline mentions."
+    description: "StreamNook's server watches chat in channels you follow for your name and replies, and keeps your mentions and highlights the same on all your devices. Kept 7 days. Away, closed app, mentions in other chats, offline mentions, sync, every device."
   },
   {
     tab: 'Notifications',
@@ -3362,7 +3374,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Support',
     section: 'Account Data',
     title: 'Missed mentions',
-    description: "With Mentions while you're away on, StreamNook's server watches your followed channels' chat for messages that mention or reply to you and holds each one 7 days until your app picks it up."
+    description: "With Mentions while you're away on, StreamNook's server watches your followed channels' chat for messages that mention or reply to you and holds each one 7 days until your app picks it up. Your apps also share the mentions and highlight matches they catch, and what you read or clear, so every device shows the same inbox."
   },
   {
     tab: 'Support',

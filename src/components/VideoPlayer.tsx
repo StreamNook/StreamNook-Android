@@ -6,13 +6,13 @@ import Plyr from 'plyr';
 // Plyr's CSS ships once, layered, via globals.css (@import ... layer(vendor));
 // a second unlayered copy here would beat the app's control-bar overrides.
 import { motion, AnimatePresence } from 'framer-motion';
-import { Loader2, RefreshCcw, LayoutGrid, Shield, ShieldCheck, ShieldAlert, Clapperboard, Share2, Check, VolumeX, SkipForward } from 'lucide-react';
+import { Loader2, RefreshCcw, LayoutGrid, Shield, ShieldCheck, ShieldAlert, Clapperboard, Share2, Check, VolumeX, SkipForward, ListVideo } from 'lucide-react';
 import { Heart, HeartBreak, ArrowLeft, CaretRight, X as XIcon } from 'phosphor-react';
 import { mainChatRoom, useAppStore, type AutoReloadReason } from '../stores/AppStore';
 import { streamProvider } from '../utils/streamProvider';
 import { currentCategoryTarget } from '../utils/streamCategory';
 import { makeKey } from '../utils/providerKey';
-import { useMediaGlow } from '../utils/mediaGlow';
+import { liveStillUrl, useMediaGlow } from '../utils/mediaGlow';
 import { useContentZoom } from '../utils/contentZoom';
 import { canGridProvider, gridRefusal } from '../types/providers';
 import { platformTerms } from '../utils/platformTerms';
@@ -38,6 +38,8 @@ import { exactSeekPointer, injectPlyrControl } from '../utils/plyrControls';
 import { attachFineScrub } from '../utils/plyrFineScrub';
 import { pickStoryboardVariant, storyboardToPlyrThumbnails, type PlyrThumbnailSet } from '../utils/storyboard';
 import { useCurrentChapter } from '../hooks/useCurrentChapter';
+import { usePlayerHeaderFit } from '../hooks/usePlayerHeaderFit';
+import { headerTitleInsets } from '../utils/playerHeaderFit';
 import VodChapterMarks from './VodChapterMarks';
 import VodChaptersMenu from './VodChaptersMenu';
 import { Tooltip } from './ui/Tooltip';
@@ -95,19 +97,7 @@ const COLD_START_SNAP_RESERVE_SECS = 1.0;
 const COLD_START_SNAP_WINDOW_MS = 8000;
 const NO_CHAPTERS: VodChapter[] = [];
 
-// While the clip editor or a playing clip mutes the stream, that mute is ours, not the
-// viewer's: a save in that time keeps the viewer's own mute setting.
-let clipMuteHeld = false;
-
-/** Saves the player's volume and mute (every player path's `volumechange`). */
-function persistPlayerVolume(volume: number, muted: boolean): void {
-  const { settings, updateSettings } = useAppStore.getState();
-  const current = settings.video_player;
-  const keepMuted = clipMuteHeld ? current.muted : muted;
-  if (current.volume !== volume || current.muted !== keepMuted) {
-    updateSettings({ ...settings, video_player: { ...current, volume, muted: keepMuted } });
-  }
-}
+// The volume save and the mute a clip or the Recap video holds live in utils/mediaHold.ts.
 /** The Chapters control's markup (lucide `list-video`); the label is
  *  written afterwards, so this stays static. */
 const CHAPTERS_BUTTON_HTML =
@@ -137,6 +127,13 @@ import { trackFragLoads, watchFirstMedia, watchStalls, watchWedge } from '../uti
 import { createRecovery } from '../utils/recovery';
 import { IS_MAC, isMainWindow } from '../utils/platform';
 import { useClipSessionStore } from '../stores/clipSessionStore';
+import {
+  noteSoloHoldMute,
+  persistPlayerVolume,
+  releaseSoloHoldMute,
+  soloStartMuted,
+  useMediaHeld,
+} from '../utils/mediaHold';
 import { attachPauseRoutes, releaseTypingFocus } from '../utils/pauseRoutes';
 import { recognizeNowPlaying, announceSong, isQuietResult } from '../utils/songId';
 import { SongsSplitButton } from './songs/SongsFlyout';
@@ -258,7 +255,10 @@ const VideoPlayer = () => {
   // Only immersive mode needs the decoder-driven rate. With the strip off
   // nothing on screen changes faster than the card rim, so the sampler stays
   // on its once-a-second path and costs what it always did.
-  useMediaGlow(videoRef, containerRef, glowKey, glowOn, immersive);
+  // macOS reads the colour from the preview image, never the live picture.
+  const glowStill =
+    currentMediaType === 'live' ? liveStillUrl(streamProvider(currentStream), currentStream?.user_login) : null;
+  useMediaGlow(videoRef, containerRef, glowKey, glowOn, immersive, glowStill);
   // A TikTok co-host LIVE draws its picture in a band across a 9:16 frame, the
   // rest black; zoom to that band so the people fill the player. The channel
   // routes Rust's co-host layout events to this player.
@@ -275,12 +275,8 @@ const VideoPlayer = () => {
   const canClip =
     isTwitchStream &&
     (currentMediaType === 'live' || (!!originalMediaUrl && /\/videos\/\d+/.test(originalMediaUrl)));
-  // A clip is playing in the centered overlay modal. The live stream keeps
-  // playing underneath, so mute it while the modal is open to avoid two audio
-  // tracks at once; restore the prior mute state on close.
-  // The share card of a clip just made has no player, so it leaves the stream alone. The clip
-  // editor (main window only) mutes the stream too, and pauses a video under it.
-  const clipModalOpen = useAppStore((s) => s.clipModal !== null && !s.clipModal.shareOnly);
+  // The clip editor (main window only) also pauses a video under it; the mute it shares with a
+  // playing clip and the Recap video is the one media hold below.
   const clipEditorOpen = useClipSessionStore((s) => s.state.view !== null) && isMainWindow();
   // Stabilize handleStreamOffline in a ref so createPlayer's identity stays stable.
   // Without this, every Zustand set() call recreates handleStreamOffline, which changes
@@ -327,17 +323,18 @@ const VideoPlayer = () => {
   const overlayTimerRef = useRef<NodeJS.Timeout | null>(null);
   const OVERLAY_HIDE_DELAY = 2600; // Match Plyr's native control hide timing (2.6s)
 
-  // Mute the background stream while a clip modal is open (the clip carries its
-  // own audio); restore the prior mute state when it closes.
+  // Mute the stream while the one media hold is on (a clip playing in the clip modal, the clip
+  // editor, the Recap thank-you video: each carries its own audio) and put the viewer's saved
+  // mute back when it ends (utils/mediaHold.ts).
   // A video (or a rewind) under the editor pauses and plays on when it closes, as on the phones.
-  const clipHold = clipModalOpen || clipEditorOpen;
+  const clipHold = useMediaHeld();
   const holdsVideo = clipEditorOpen && (currentMediaType !== 'live' || !!liveRewind);
   const clipPausedRef = useRef(false);
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     if (clipHold) {
-      clipMuteHeld = true;
+      noteSoloHoldMute();
       video.muted = true;
       if (holdsVideo && !video.paused) {
         video.pause();
@@ -345,11 +342,10 @@ const VideoPlayer = () => {
       }
       return;
     }
-    if (clipMuteHeld) {
-      clipMuteHeld = false;
-      // Back to the viewer's own choice, as saved (a rebuilt player started from it too).
-      video.muted = useAppStore.getState().settings.video_player.muted;
-    }
+    // Back to the viewer's own choice, as saved (a player rebuilt during the hold started muted
+    // and is put back here too).
+    const savedMuted = releaseSoloHoldMute();
+    if (savedMuted !== null) video.muted = savedMuted;
     if (clipPausedRef.current) {
       clipPausedRef.current = false;
       void video.play().catch(() => {});
@@ -1114,7 +1110,7 @@ const VideoPlayer = () => {
       video.controls = true;
       video.src = streamUrl;
       video.volume = currentSettings.volume;
-      video.muted = currentSettings.muted;
+      video.muted = soloStartMuted(currentSettings.muted);
       video.load();
 
       // Persist volume/muted changes back to settings (native controls path)
@@ -1776,7 +1772,7 @@ const VideoPlayer = () => {
               options: [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
             },
             autoplay: false, // Gate controls playback start — wait for enough buffer
-            muted: currentSettings.muted,
+            muted: soloStartMuted(currentSettings.muted),
             volume: currentSettings.volume,
             invertTime: false,
             // Player hotkeys are owned by StreamNook's unified keybinding
@@ -1836,9 +1832,9 @@ const VideoPlayer = () => {
             });
           }
 
-          // Initial volume sync
+          // Initial volume sync (muted while a hold is on: a rebuild never plays over a clip)
           playerRef.current.volume = currentSettings.volume;
-          playerRef.current.muted = currentSettings.muted;
+          playerRef.current.muted = soloStartMuted(currentSettings.muted);
 
           // Listen for Plyr events
           player.on('play', () => {
@@ -2640,7 +2636,7 @@ const VideoPlayer = () => {
           options: [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
         },
         autoplay: currentSettings.autoplay,
-        muted: currentSettings.muted,
+        muted: soloStartMuted(currentSettings.muted),
         volume: currentSettings.volume,
         invertTime: false,
         keyboard: { focused: true, global: true },
@@ -2665,7 +2661,7 @@ const VideoPlayer = () => {
       playerRef.current = player;
       setTimelineHost(containerRef.current?.querySelector<HTMLElement>('.plyr__progress') ?? null);
       playerRef.current.volume = currentSettings.volume;
-      playerRef.current.muted = currentSettings.muted;
+      playerRef.current.muted = soloStartMuted(currentSettings.muted);
 
       player.on('enterfullscreen', () => syncTauriWindowFullscreen(true));
       player.on('exitfullscreen', () => syncTauriWindowFullscreen(false));
@@ -2919,11 +2915,11 @@ const VideoPlayer = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streamUrl, updateLiveTimeDisplay]);
 
-  // Update volume when settings change
+  // Update volume when settings change (still muted while a hold is on)
   useEffect(() => {
     if (playerRef.current) {
       playerRef.current.volume = playerSettings.volume;
-      playerRef.current.muted = playerSettings.muted;
+      playerRef.current.muted = soloStartMuted(playerSettings.muted);
     }
   }, [playerSettings.volume, playerSettings.muted]);
 
@@ -3247,6 +3243,10 @@ const VideoPlayer = () => {
   const chapters = isVodTimeline ? (vodPlayback.chapters ?? NO_CHAPTERS) : NO_CHAPTERS;
   const hasChapters = chapters.length >= 2;
   const currentChapter = useCurrentChapter(videoRef, chapters);
+  // The top-right action row, as an element: it mounts with the hover overlay
+  // and the fit's observer follows it (SN-757).
+  const [headerRowEl, setHeaderRowEl] = useState<HTMLDivElement | null>(null);
+  const headerFit = usePlayerHeaderFit(headerRowEl);
   // The same pick the Plyr constructor makes, so "has a preview" here is
   // exactly whether Plyr was given frames. O(variants), no expansion.
   const hasPreview = isVodTimeline && !!vodPlayback.storyboard && pickStoryboardVariant(vodPlayback.storyboard) !== null;
@@ -3542,6 +3542,13 @@ const VideoPlayer = () => {
         ? currentStream.started_at ? `• ${fmtDate(currentStream.started_at)}` : null
         : `• ${currentStream.viewer_count?.toLocaleString() || 0} Views • ${fmtDate(currentStream.started_at)}`;
 
+  // A narrow player (half a screen, a portrait monitor) fits its top row by
+  // stages: labels, then icon-only buttons, then the title below the row
+  // (SN-757). The title always keeps clear of the row instead of running
+  // under it.
+  const headerCompact = headerFit.density > 0;
+  const headerInsets = headerTitleInsets(headerFit.density, headerFit.row);
+
   return (
     <div
       ref={containerRef}
@@ -3700,7 +3707,16 @@ const VideoPlayer = () => {
           >
           {/* Gradient scrim for text legibility over bright video */}
           <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/20 to-transparent" />
-          <div className="relative px-4 pt-3 pb-6 flex items-start gap-2">
+          {/* Kept clear of the action row on the right: beside it while the
+              title has room, below it when it does not (SN-757). */}
+          <div
+            className="relative px-4 pt-3 pb-6 flex items-start gap-2"
+            style={
+              headerInsets.right || headerInsets.top
+                ? { paddingRight: 16 + headerInsets.right, paddingTop: 12 + headerInsets.top }
+                : undefined
+            }
+          >
             {/* Back Arrow or Home Button (Only visible when Home is not active) */}
             {!isHomeActive && (
               currentMediaType === 'offline_chat' && streamUrl !== 'offline' ? (
@@ -3959,7 +3975,10 @@ const VideoPlayer = () => {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.3, ease: 'easeInOut' }}
-            className="subscribe-overlay absolute top-3 right-3 z-50 flex items-center gap-2"
+            // One line, never wrapped or squeezed: each button keeps its own
+            // size and the row gives way by going icon-only instead (SN-757).
+            ref={setHeaderRowEl}
+            className="subscribe-overlay absolute top-3 right-3 z-50 flex items-center gap-2 whitespace-nowrap [&>*]:shrink-0"
           >
           {/* Live alerts, left of Follow so its arrival never moves Follow.
               It rides the Follow overlay option. */}
@@ -4033,11 +4052,18 @@ const VideoPlayer = () => {
                   : `${terms.paid} ${currentStream.user_name}`} side="bottom">
           <button
             onClick={handleSubscribeClick}
-            className="flex items-center gap-2 px-4 py-2 chrome-glaze chrome-glaze--control chrome-glaze--frosted text-white text-sm font-semibold"
+            aria-label={isSubscribed ? terms.paidGift : hasSubHistory ? terms.paidAgain : terms.paid}
+            // Icon-only it is the badge in a square, the size of the icon
+            // buttons beside it (6 + 20 + 6 = 32 px); the tooltip names it.
+            className={`flex items-center justify-center chrome-glaze chrome-glaze--control chrome-glaze--frosted text-white text-sm font-semibold ${
+              headerCompact ? 'p-1.5 aspect-square' : 'gap-2 px-4 py-2'
+            }`}
           >
-            <span>
-              {isSubscribed ? terms.paidGift : hasSubHistory ? terms.paidAgain : terms.paid}
-            </span>
+            {!headerCompact && (
+              <span>
+                {isSubscribed ? terms.paidGift : hasSubHistory ? terms.paidAgain : terms.paid}
+              </span>
+            )}
             {subscriberBadgeUrl ? (
               <img 
                 src={subscriberBadgeUrl} 
@@ -4062,7 +4088,10 @@ const VideoPlayer = () => {
             <DonateButton
               campaign={charity}
               onClick={() => void handleDonateClick()}
-              className="flex items-center gap-2 px-4 py-2 chrome-glaze chrome-glaze--control chrome-glaze--frosted text-white text-sm font-semibold"
+              className={`flex items-center justify-center chrome-glaze chrome-glaze--control chrome-glaze--frosted text-white text-sm font-semibold ${
+                headerCompact ? 'p-1.5 aspect-square' : 'gap-2 px-4 py-2'
+              }`}
+              iconOnly={headerCompact}
             />
           )}
 
@@ -4110,16 +4139,29 @@ const VideoPlayer = () => {
           )}
 
           {/* Clips & VODs — opens this streamer's clip/VOD library. Text label,
-              no icon (the label speaks for itself, so no tooltip either).
+              no icon (the label speaks for itself, so no tooltip either), until
+              a narrow player makes it an icon button, which then needs one.
               Twitch-only: the library is Helix clips + videos, so a provider
               channel id would query an unrelated Twitch broadcaster. */}
           {overlayButtonOn('clipsvods') && isTwitchStream && currentStream && currentStream.user_id && (
-            <button
-              onClick={() => openStreamerMedia(currentStream)}
-              className="flex items-center justify-center px-3 py-2 chrome-glaze chrome-glaze--control chrome-glaze--frosted text-sm font-semibold text-white hover:text-accent"
-            >
-              Clips &amp; VODs
-            </button>
+            headerCompact ? (
+              <Tooltip content="Clips & VODs" side="bottom">
+              <button
+                onClick={() => openStreamerMedia(currentStream)}
+                aria-label="Clips & VODs"
+                className="flex items-center justify-center p-2 aspect-square chrome-glaze chrome-glaze--control chrome-glaze--frosted"
+              >
+                <ListVideo className="w-4 h-4 text-white hover:text-accent transition-colors duration-200" />
+              </button>
+              </Tooltip>
+            ) : (
+              <button
+                onClick={() => openStreamerMedia(currentStream)}
+                className="flex items-center justify-center px-3 py-2 chrome-glaze chrome-glaze--control chrome-glaze--frosted text-sm font-semibold text-white hover:text-accent"
+              >
+                Clips &amp; VODs
+              </button>
+            )
           )}
 
           {/* Add to MultiNook Button — pulls this stream into the multi-view grid.
