@@ -44,6 +44,7 @@ import PluginUpdatesChecker from './components/plugins/PluginUpdatesChecker';
 import PluginOverlayOutlet from './plugins-ui/PluginOverlayOutlet';
 import { usemultiNookStore } from './stores/multiNookStore';
 import { setChatCover } from './utils/chatCovers';
+import { readStoredChatSize, writeStoredChatSize } from './utils/chatTriageHelpers';
 import { isSoloAdapt, type PlaybackAdapt } from './utils/linkAdapt';
 import LoadingWidget from './components/LoadingWidget';
 import ToastManager from './components/ToastManager';
@@ -103,14 +104,15 @@ import { startGpuRecoveryWatch } from './utils/gpuRecovery';
 import { features } from './features';
 import { installDiscordPresenceFeed } from './stores/discordPresenceFeed';
 import { ensureCacheFileServer } from './utils/cacheFileUrl';
+import { overlayLoaders } from './utils/menuPrefetch';
 
 // Heavy overlays load on first open instead of riding the boot bundle. Each
 // always-mounted one is gated behind an "ever opened" latch in the component
 // body; overlays App already mounts conditionally just gain a Suspense wrapper.
 const VideoPlayer = lazy(() => import('./components/VideoPlayer'));
-const SettingsDialog = lazy(() => import('./components/SettingsDialog'));
-const OwnProfilePreview = lazy(() => import('./components/profile/OwnProfilePreview'));
-const CommandPalette = lazy(() => import('./components/CommandPalette'));
+const SettingsDialog = lazy(overlayLoaders.settings);
+const OwnProfilePreview = lazy(overlayLoaders.ownProfile);
+const CommandPalette = lazy(overlayLoaders.commandPalette);
 const MultiNookView = lazy(() =>
   import('./components/multi-nook/MultiNookView').then((m) => ({ default: m.MultiNookView })),
 );
@@ -118,10 +120,10 @@ const MultiNookChatSwitcher = lazy(() => import('./components/multi-nook/MultiNo
 const SearchProfileModal = lazy(() =>
   import('./components/SearchProfileModal').then((m) => ({ default: m.SearchProfileModal })),
 );
-const DropsOverlay = lazy(() => import('./components/DropsOverlay'));
-const MarketplaceOverlay = lazy(() => import('./components/MarketplaceOverlay'));
-const EmoteSetsOverlay = lazy(() => import('./components/EmoteSetsOverlay'));
-const ChangelogOverlay = lazy(() => import('./components/ChangelogOverlay'));
+const DropsOverlay = lazy(overlayLoaders.drops);
+const MarketplaceOverlay = lazy(overlayLoaders.marketplace);
+const EmoteSetsOverlay = lazy(overlayLoaders.emoteSets);
+const ChangelogOverlay = lazy(overlayLoaders.changelog);
 const SetupWizard = lazy(() => import('./components/SetupWizard'));
 const ClipModal = lazy(() => import('./components/ClipModal'));
 const ClipEditor = lazy(() => import('./components/ClipEditor'));
@@ -281,6 +283,7 @@ function App() {
     void follows.refreshLive();
     let unlistenLive: (() => void) | undefined;
     let unlistenFavorites: (() => void) | undefined;
+    let unlistenOffline: (() => void) | undefined;
     let cancelled = false;
     // The stream we are WATCHING ended, reported the moment the backend learns
     // it rather than on the liveness poll's schedule. That poll needs two 60s
@@ -299,6 +302,7 @@ function App() {
       },
     ).then((u) => {
       if (cancelled) u();
+      else unlistenOffline = u;
     });
     void listen<{ provider: ProviderId; streams: ProviderStreamRow[] }>(
       'provider-live-update',
@@ -337,6 +341,7 @@ function App() {
 
     return () => {
       cancelled = true;
+      unlistenOffline?.();
       unlistenLive?.();
       unlistenFollows?.();
       unlistenFavorites?.();
@@ -409,7 +414,12 @@ function App() {
   const isVerticalLayout = useVerticalLayout();
   const chatPlacement = (IS_MOBILE && isPortraitNow) || isVerticalLayout ? 'bottom' : storedChatPlacement;
 
-  const [chatSize, setChatSize] = useState(chatPlacement === 'bottom' ? DEFAULT_CHAT_HEIGHT : DEFAULT_CHAT_WIDTH);
+  const [chatSize, setChatSize] = useState(() =>
+    readStoredChatSize(chatPlacement, chatPlacement === 'bottom' ? DEFAULT_CHAT_HEIGHT : DEFAULT_CHAT_WIDTH),
+  );
+  const [fsDragWidth, setFsDragWidth] = useState<number | null>(null);
+  const [isResizingFsChat, setIsResizingFsChat] = useState(false);
+  const fsDragWidthRef = useRef<number | null>(null);
   const [modLogsSize, setModLogsSize] = useState(300); // Default Mod Logs size
   // Chat "reveal on hover" (auto-hide). Only the side docks (left/right) support
   // it: the chat tucks to a thin edge handle and slides out on hover, with the
@@ -480,7 +490,12 @@ function App() {
   const fsOverlayActive = fsChatAvailable && fsChatOpen;
   const fsChatSide: 'left' | 'right' =
     fsChat?.side && fsChat.side !== 'auto' ? fsChat.side : chatPlacement === 'left' ? 'left' : 'right';
-  const fsChatWidth = Math.max(240, Math.min(640, fsChat?.width ?? 340));
+  const defaultFsChatWidth = Math.max(
+    240,
+    Math.min(640, readStoredChatSize('right', DEFAULT_CHAT_WIDTH)),
+  );
+  const fsChatWidth = Math.max(240, Math.min(640, fsDragWidth ?? fsChat?.width ?? defaultFsChatWidth));
+  const fsChatPush = fsOverlayActive && (fsChat?.push_video ?? false);
   // Auto-hide keeps the column up while the pointer is on it or anything in
   // it has focus (typing a message), and otherwise fades it with the player
   // controls.
@@ -500,12 +515,24 @@ function App() {
     }
   }
   // Page-level marks: data-player-fullscreen lifts the menus chat opens over
-  // the video, and data-fs-chat-available shows the chat button.
+  // the video, data-fs-chat-available shows the chat button, and
+  // data-fs-chat-push shifts the fullscreen video aside so chat sits beside it.
   useEffect(() => {
     const root = document.documentElement;
     root.toggleAttribute('data-player-fullscreen', isPlayerFullscreen);
     root.toggleAttribute('data-fs-chat-available', fsChatAvailable);
-  }, [isPlayerFullscreen, fsChatAvailable]);
+    if (fsChatPush && !fsChatHidden) {
+      root.setAttribute('data-fs-chat-push', fsChatSide);
+      root.style.setProperty('--fs-chat-width', `${fsChatWidth}px`);
+    } else {
+      root.removeAttribute('data-fs-chat-push');
+      root.style.removeProperty('--fs-chat-width');
+    }
+    return () => {
+      root.removeAttribute('data-fs-chat-push');
+      root.style.removeProperty('--fs-chat-width');
+    };
+  }, [isPlayerFullscreen, fsChatAvailable, fsChatPush, fsChatHidden, fsChatSide, fsChatWidth]);
   // The column ends just above the player's control bar (--fs-chat-bottom),
   // so the bar keeps its full width and its buttons, the chat button among
   // them, never move when chat comes up or goes away. Measured, because the
@@ -540,6 +567,7 @@ function App() {
   const fsPanelLift = fsOverlayActive
     ? {
         'data-fs-hidden': fsChatHidden ? 'true' : undefined,
+        'data-fs-push': fsChatPush ? 'true' : undefined,
         onMouseEnter: () => setFsChatHovered(true),
         onMouseLeave: () => setFsChatHovered(false),
         onFocusCapture: () => setFsChatFocused(true),
@@ -698,7 +726,7 @@ function App() {
 
   // Track previous placement and chat size to detect changes
   const prevChatPlacementRef = useRef(chatPlacement);
-  const prevChatSizeRef = useRef(chatPlacement === 'bottom' ? DEFAULT_CHAT_HEIGHT : DEFAULT_CHAT_WIDTH);
+  const prevChatSizeRef = useRef(chatSize);
   // Whether the last placement the handler saw came from Vertical screens.
   const prevVerticalRef = useRef(isVerticalLayout);
   // Read by the aspect-ratio lock's resize listener, which is set up once.
@@ -707,7 +735,7 @@ function App() {
   // Refs for aspect ratio lock to avoid stale closures
   const aspectRatioLockEnabledRef = useRef(false);
   const aspectBarReserveRef = useRef(aspectBarReserve);
-  const chatSizeRef = useRef(chatPlacement === 'bottom' ? DEFAULT_CHAT_HEIGHT : DEFAULT_CHAT_WIDTH);
+  const chatSizeRef = useRef(chatSize);
   const chatPlacementRef = useRef(chatPlacement);
   const isTheaterModeRef = useRef(false);
   const streamUrlRef = useRef<string | null>(null);
@@ -757,8 +785,11 @@ function App() {
 
       Logger.debug('[ChatSize] Placement changed from', oldPlacement, 'to', chatPlacement);
 
-      // Set appropriate default based on new placement
-      const newSize = chatPlacement === 'bottom' ? DEFAULT_CHAT_HEIGHT : DEFAULT_CHAT_WIDTH;
+      // Restore the user's saved size for the new placement instead of resetting.
+      const newSize = readStoredChatSize(
+        chatPlacement,
+        chatPlacement === 'bottom' ? DEFAULT_CHAT_HEIGHT : DEFAULT_CHAT_WIDTH,
+      );
       Logger.debug('[ChatSize] Setting chat size to', newSize);
       setChatSize(newSize);
 
@@ -2081,6 +2112,7 @@ function App() {
 
   // Warm the lazy VideoPlayer chunk once boot has settled, so the first stream
   // start doesn't pay the chunk-load latency on top of stream resolution.
+  // Overlay menus prefetch on hover/focus only so unused menus hold zero RAM.
   useEffect(() => afterBoot(5000, () => {
     void import('./components/VideoPlayer');
   }), []);
@@ -2090,6 +2122,14 @@ function App() {
     setIsResizing(true);
   };
 
+  const handleFsChatResizeMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    fsDragWidthRef.current = fsChatWidth;
+    setFsDragWidth(fsChatWidth);
+    setIsResizingFsChat(true);
+  };
+
   const handleModLogsMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
     setIsResizingModLogs(true);
@@ -2097,8 +2137,16 @@ function App() {
 
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
+      // Fullscreen Chat Resizing (SN-764)
+      if (isResizingFsChat) {
+        const rawWidth = fsChatSide === 'left' ? e.clientX : window.innerWidth - e.clientX;
+        const maxWidth = Math.min(640, Math.max(240, window.innerWidth - 320));
+        const clamped = Math.round(Math.max(240, Math.min(maxWidth, rawWidth)));
+        fsDragWidthRef.current = clamped;
+        setFsDragWidth(clamped);
+      }
       // Chat Resizing
-      if (isResizing && containerRef.current) {
+      else if (isResizing && containerRef.current) {
         const container = containerRef.current;
         const containerRect = container.getBoundingClientRect();
 
@@ -2111,11 +2159,13 @@ function App() {
           const maxWidth = containerRect.width - 200;
           const clampedWidth = Math.max(250, Math.min(maxWidth, newWidth));
           setChatSize(clampedWidth);
+          writeStoredChatSize(chatPlacement, clampedWidth);
         } else if (chatPlacement === 'bottom') {
           const newHeight = containerRect.bottom - e.clientY;
           const maxHeight = containerRect.height - 150;
           const clampedHeight = Math.max(150, Math.min(maxHeight, newHeight));
           setChatSize(clampedHeight);
+          writeStoredChatSize(chatPlacement, clampedHeight);
         }
       } 
       // Mod Logs Resizing
@@ -2138,16 +2188,33 @@ function App() {
     };
 
     const handleMouseUp = () => {
+      if (isResizingFsChat && fsDragWidthRef.current !== null) {
+        const finalWidth = fsDragWidthRef.current;
+        fsDragWidthRef.current = null;
+        setFsDragWidth(null);
+        setIsResizingFsChat(false);
+        writeStoredChatSize('right', finalWidth);
+        if (chatPlacement === 'right' || chatPlacement === 'left') {
+          setChatSize(finalWidth);
+        }
+        const cur = useAppStore.getState().settings;
+        void updateSettings({
+          ...cur,
+          fullscreen_chat: { ...cur.fullscreen_chat, width: finalWidth },
+        });
+      }
       setIsResizing(false);
       setIsResizingModLogs(false);
     };
 
-    if (isResizing || isResizingModLogs) {
+    if (isResizing || isResizingModLogs || isResizingFsChat) {
       window.addEventListener('mousemove', handleMouseMove);
       window.addEventListener('mouseup', handleMouseUp);
       document.body.style.userSelect = 'none';
       
-      if (isResizing) {
+      if (isResizingFsChat) {
+        document.body.style.cursor = 'ew-resize';
+      } else if (isResizing) {
         document.body.style.cursor = (chatPlacement === 'right' || chatPlacement === 'left') ? 'ew-resize' : 'ns-resize';
       } else {
         document.body.style.cursor = chatPlacement === 'bottom' ? 'ew-resize' : 'ns-resize';
@@ -2160,7 +2227,7 @@ function App() {
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
     };
-  }, [isResizing, isResizingModLogs, chatPlacement]);
+  }, [isResizing, isResizingModLogs, isResizingFsChat, fsChatSide, chatPlacement, updateSettings]);
 
   // The chat pane, rendered identically at both docked layouts below. A
   // non-Twitch stream routes through MainProviderChat, which feeds ChatWidget
@@ -2510,6 +2577,21 @@ function App() {
                             className={`h-full flex flex-col ${fsPanelClass}`}
                             style={fsPanelVars ?? { width: `${chatSize}px` }}
                           >
+                            {fsOverlayActive && (
+                              <div
+                                onMouseDown={handleFsChatResizeMouseDown}
+                                aria-label="Drag to resize full screen chat"
+                                className={`group absolute top-0 bottom-0 z-30 flex w-1.5 cursor-ew-resize items-center justify-center ${
+                                  fsChatSide === 'left' ? 'right-0' : 'left-0'
+                                }`}
+                              >
+                                <div
+                                  className={`h-full w-px transition-colors group-hover:bg-accent ${
+                                    isResizingFsChat ? 'bg-accent' : 'bg-transparent'
+                                  }`}
+                                />
+                              </div>
+                            )}
                             {isMultiNookActive && <Suspense fallback={null}><MultiNookChatSwitcher /></Suspense>}
                             <div className="flex-1 overflow-hidden relative">
                               <ErrorBoundary componentName="Chat" reportToLogService resetKeys={[streamUrl, currentMediaType]}>
@@ -2568,6 +2650,21 @@ function App() {
                         // Vertical screens: no drag size, chat fills the column.
                         style={fsPanelVars ?? (isVerticalLayout ? { height: 'auto', flex: '1 1 0%', minHeight: 0 } : { [isSideChat ? 'width' : 'height']: `${chatSize}px` })}
                       >
+                        {fsOverlayActive && (
+                          <div
+                            onMouseDown={handleFsChatResizeMouseDown}
+                            aria-label="Drag to resize full screen chat"
+                            className={`group absolute top-0 bottom-0 z-30 flex w-1.5 cursor-ew-resize items-center justify-center ${
+                              fsChatSide === 'left' ? 'right-0' : 'left-0'
+                            }`}
+                          >
+                            <div
+                              className={`h-full w-px transition-colors group-hover:bg-accent ${
+                                isResizingFsChat ? 'bg-accent' : 'bg-transparent'
+                              }`}
+                            />
+                          </div>
+                        )}
                         {isMultiNookActive && <Suspense fallback={null}><MultiNookChatSwitcher /></Suspense>}
                         <div className="flex-1 overflow-hidden relative">
                           <ErrorBoundary componentName="Chat" reportToLogService resetKeys={[streamUrl, currentMediaType]}>

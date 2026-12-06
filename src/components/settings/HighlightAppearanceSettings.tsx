@@ -14,6 +14,7 @@ import { FALLBACK_MARK_KINDS, MARK_KIND_OPTIONS } from '../chat/scrollbarMarkLay
 
 const STYLE_HINTS: Record<HighlightDisplayStyle, string> = {
   standard: 'Tinted row background plus colored left border.',
+  solid: 'Full dimmed row background plus colored left border.',
   minimal: 'Colored left border only, no row tint.',
   none: 'Nothing drawn. The sound and title flash still play.',
 };
@@ -42,7 +43,8 @@ const Toggle = ({ enabled, onChange }: { enabled: boolean; onChange: () => void 
 /** `livePreview`: Settings > Chat's pinned chat preview is beside the page and
  *  draws the scrollbar marks, so the drawn sample is left out. */
 const HighlightAppearanceSettings = ({ livePreview = false }: { livePreview?: boolean } = {}) => {
-  const { settings, updateSettings } = useAppStore();
+  const settings = useAppStore((s) => s.settings);
+  const { updateSettings } = useAppStore.getState();
   // Only a build that draws a chat scrollbar has marks to set (Rust client capabilities).
   const caps = useClientCapabilities();
   const appearance = settings.chat_highlights?.appearance ?? {};
@@ -92,13 +94,13 @@ const HighlightAppearanceSettings = ({ livePreview = false }: { livePreview?: bo
   return (
     <SettingsSection
       label="Highlight Appearance"
-      description="Applies to every highlight type below: phrases, usernames, badges, and events."
+      description="Applies to every highlight type below: phrases, usernames, badges, and chatter types."
     >
       <SettingsRow
         title="Style"
         onReset={resetFor(['chat_highlights.appearance.display_style', 'standard'])}
         description={(IS_MOBILE ? PHONE_STYLE_HINTS : STYLE_HINTS)[displayStyle]}
-        help="Opacity is how bright the row tint appears, in the Standard style only. 20% matches the original look."
+        help="Opacity is how bright the row tint appears, in Standard and Full fill styles. 20% matches the original look."
       >
         <SegmentedSelect<HighlightDisplayStyle>
           fullWidth={IS_MOBILE}
@@ -106,11 +108,12 @@ const HighlightAppearanceSettings = ({ livePreview = false }: { livePreview?: bo
           onChange={(value) => writeAppearance({ display_style: value })}
           options={[
             { value: 'standard', label: 'Standard' },
+            { value: 'solid', label: 'Full fill' },
             { value: 'minimal', label: 'Minimal' },
             { value: 'none', label: 'None' },
           ]}
         />
-        {displayStyle === 'standard' && (
+        {(displayStyle === 'standard' || displayStyle === 'solid') && (
           <SubControls>
             <SubControl
               title="Opacity"

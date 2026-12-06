@@ -14,6 +14,7 @@ import NavFlipper from './NavFlipper';
 import { MultiNookToggle, MultiChatButton } from './titlebar/WindowActions';
 import AccountStack from './titlebar/AccountStack';
 import TitleBarSearch from './titlebar/TitleBarSearch';
+import { useT } from '../i18n';
 import AboutWidget from './AboutWidget';
 import UpdateOverlay, { type UpdatePhase } from './UpdateOverlay';
 import CompactStreamStats from './CompactStreamStats';
@@ -37,6 +38,7 @@ import { useTitleBarAutoHide, useTitleBarLifted } from '../hooks/useTitleBarAuto
 import { useTitleBarReadoutFit } from '../hooks/useTitleBarReadoutFit';
 import { exitPlayerFullscreen, exitPlayerFullscreenForBarAction } from '../utils/windowFullscreen';
 import { opensPageOverPlayer, pointerAtTopEdge, titleBarTuckMode, titleBarTucked } from '../utils/titleBarTuck';
+import { prefetchOverlay } from '../utils/menuPrefetch';
 
 /** Maps a bundle-update-progress payload to a 0–100 fill. The download stage
  *  carries a real byte percentage ("Downloading 47%"); the quick post-download
@@ -56,6 +58,7 @@ const getUpdateStageProgress = (stage: string | null): number => {
 };
 
 const TitleBar = () => {
+  const t = useT();
   // Actions are stable for the store's lifetime, so take them without
   // subscribing; state goes through a shallow-compared selector. This was a
   // whole-store subscription, so the title bar re-rendered on every unrelated
@@ -540,8 +543,9 @@ const TitleBar = () => {
   // Compact View's viewers and uptime, while a live stream plays. They give
   // way in a narrow window so the notification door keeps its room (SN-757).
   const showCompactStats = isTheaterMode && !!streamUrl && streamUrl !== 'offline' && currentMediaType === 'live';
-  // The search field folds to its magnifier after those (SN-758).
-  const { readoutsHidden: compactStatsSqueezed, searchFolded } = useTitleBarReadoutFit(barRef);
+  // The search field folds to its magnifier after those (SN-758); on miniplayer
+  // widths secondary chrome and centre yield so a bare drag strip stays grabbable (SN-768).
+  const { readoutsHidden: compactStatsSqueezed, searchFolded, secondaryChromeHidden, centreHidden } = useTitleBarReadoutFit(barRef);
   const [barRevealed, setBarRevealed] = useState(false);
   const tuckTimerRef = useRef<number | null>(null);
   const cancelTuck = useCallback(() => {
@@ -803,7 +807,7 @@ const TitleBar = () => {
             it can lift above the Settings blur overlay; only its door sits
             here, and the surface grows out of that door rightward over the nav
             and collapses back into it. */}
-        <div data-titlebar-centre className="pointer-events-none col-start-2 row-start-1 flex items-center gap-2">
+        <div data-titlebar-centre className={`pointer-events-none col-start-2 row-start-1 ${centreHidden ? 'hidden' : 'flex'} items-center gap-2`}>
           {/* Only one of the two is ever filled. With Home's strip in the bar
               the Island door joins the strip (its inline slot) and this one
               stays empty; with no strip the door stands alone here. So each slot
@@ -831,6 +835,9 @@ const TitleBar = () => {
               the full-screen button vacates there. */}
           {!IS_MAC && <PenroseLogo onClick={() => setShowAbout(true)} />}
 
+          {/* Secondary left pills yield on narrow/miniplayer windows so the bar
+              always keeps a bare drag strip (SN-768). */}
+          <div data-titlebar-secondary className={`${secondaryChromeHidden ? 'hidden' : 'flex'} items-center gap-2.5`}>
           {/* Which platform the app is in. Lives here because the title bar is
               the only chrome mounted in every view: a quiet mark-and-name
               readout beside the logo that opens the switcher on hover. */}
@@ -895,6 +902,8 @@ const TitleBar = () => {
               return (
                 <Tooltip content={title} delay={200} disabled={previewShown}>
                   <button
+                    onMouseEnter={() => prefetchOverlay('drops')}
+                    onFocus={() => prefetchOverlay('drops')}
                     onClick={() => setShowDropsOverlay(true)}
                     className={`titlebar-icon-btn ${showProgressBadge ? 'gap-1' : ''}`}
                   >
@@ -975,6 +984,8 @@ const TitleBar = () => {
             delay={200}
           >
             <button
+              onMouseEnter={() => prefetchOverlay('marketplace')}
+              onFocus={() => prefetchOverlay('marketplace')}
               onClick={() => setShowMarketplaceOverlay(true)}
               className="titlebar-icon-btn relative"
             >
@@ -996,6 +1007,8 @@ const TitleBar = () => {
           {/* Badges Button — dynamic badge icon that cycles on unhover */}
           <Tooltip content="Global Cosmetics" delay={200}>
             <button
+              onMouseEnter={() => prefetchOverlay('badges')}
+              onFocus={() => prefetchOverlay('badges')}
               onClick={() => setShowBadgesOverlay(true)}
               onMouseLeave={cycleBadgeIcon}
               className="titlebar-icon-btn"
@@ -1030,14 +1043,23 @@ const TitleBar = () => {
 
 
           {/* Settings */}
-          <Tooltip content="Settings" delay={200}>
+          <Tooltip content={t('nav-settings')} delay={200}>
             <button
+              onMouseEnter={() => {
+                prefetchOverlay('settings');
+                prefetchOverlay('settingsPlayer');
+              }}
+              onFocus={() => {
+                prefetchOverlay('settings');
+                prefetchOverlay('settingsPlayer');
+              }}
               onClick={() => openSettings()}
               className="titlebar-icon-btn settings-gear-btn"
             >
               <Settings size={17} />
             </button>
           </Tooltip>
+          </div>
           </div>
 
           {/* Compact View stats. Lives at the end of the LEFT cluster, not next
@@ -1107,7 +1129,9 @@ const TitleBar = () => {
               centre, which also opens the Whispers window. */}
 
           {/* Who you are signed in as, on every platform; hover lists them. */}
-          <AccountStack />
+          <div data-titlebar-account className={centreHidden ? 'hidden' : 'flex items-center'}>
+            <AccountStack />
+          </div>
 
           {/* Compact View Button - only show when stream is playing */}
           {streamUrl && (

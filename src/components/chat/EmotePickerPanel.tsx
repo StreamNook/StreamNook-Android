@@ -65,7 +65,7 @@ import { useAppStore } from '../../stores/AppStore';
 import { Logger } from '../../utils/logger';
 import { MOD_PREFIX, staticModifierStyle } from '../../utils/emoteModifiers';
 import { PROVIDERS } from '../../types/providers';
-import { IS_MOBILE } from '../../utils/platform';
+import { IMG_DECODING, IS_MOBILE } from '../../utils/platform';
 import { SearchField } from '../../mobile/ui/SearchField';
 import { CommandBrowser, type CommandBrowserProps } from './CommandMenu';
 import ImageUploadSection from './ImageUploadSection';
@@ -359,7 +359,7 @@ const EmoteGridItem = memo(
               srcSet={is7tv && !emote.localUrl && !showStill ? `https://cdn.7tv.app/emote/${emote.id}/1x.avif 1x, https://cdn.7tv.app/emote/${emote.id}/2x.avif 2x` : undefined}
               alt={emote.name}
               loading="lazy"
-              decoding="async"
+              decoding={IMG_DECODING}
               referrerPolicy="no-referrer"
               className={`max-h-8 w-auto max-w-full object-contain ${
                 isModifier
@@ -698,9 +698,11 @@ export function EmotePickerPanel({
     return () => { cancelled = true; };
   }, [open, isTwitch, channelId, gifsSection]);
 
-  // Trending on open, debounced search as you type.
+  // Trending on open, debounced search as you type. Gated on `open` so a closed
+  // picker never fires background GIF fetches, and skips refetching identical query results.
   useEffect(() => {
-    if (selectedProvider !== 'gifs' || !channelId || !gifStatus?.can_use) return;
+    if (!open || selectedProvider !== 'gifs' || !channelId || !gifStatus?.can_use) return;
+    if (gifResults?.key === gifQueryKey && gifAttempt === 0) return;
     let cancelled = false;
     const t = setTimeout(() => {
       void searchGifs(channelId, searchQuery)
@@ -712,7 +714,7 @@ export function EmotePickerPanel({
         });
     }, searchQuery ? 250 : 0);
     return () => { cancelled = true; clearTimeout(t); };
-  }, [selectedProvider, searchQuery, channelId, gifQueryKey, gifStatus?.can_use, gifAttempt]);
+  }, [open, selectedProvider, searchQuery, channelId, gifQueryKey, gifStatus?.can_use, gifAttempt, gifResults?.key]);
   const gifLoadFailed = gifFailedKey === gifQueryKey;
   const retryGifs = () => {
     setGifFailedKey(null);
@@ -967,7 +969,9 @@ export function EmotePickerPanel({
     [],
   );
 
-  if (!mounted) return null;
+  // Unmount once the close animation finishes so closed chat panes release all
+  // IntersectionObservers, ResizeObservers, and decoded emote/GIF DOM nodes.
+  if (!mounted || (!open && fullyClosed)) return null;
 
   // Each source's tab wears ITS OWN brand color when active, rather than one
   // green for all of them. Green happens to read as Kick, which made the YouTube
@@ -1424,7 +1428,7 @@ export function EmotePickerPanel({
                           src={gif.preview_url}
                           alt={gif.title || 'GIF'}
                           loading="lazy"
-                          decoding="async"
+                          decoding={IMG_DECODING}
                           referrerPolicy="no-referrer"
                           className="h-full w-full object-cover"
                         />
@@ -1558,7 +1562,7 @@ export function EmotePickerPanel({
                                     src={liveSrc}
                                     alt={emote.name}
                                     loading="lazy"
-                                    decoding="async"
+                                    decoding={IMG_DECODING}
                                     referrerPolicy="no-referrer"
                                     crossOrigin="anonymous"
                                     className="w-8 h-8 object-contain"

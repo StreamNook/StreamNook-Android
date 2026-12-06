@@ -39,6 +39,7 @@ import { attachFineScrub } from '../utils/plyrFineScrub';
 import { pickStoryboardVariant, storyboardToPlyrThumbnails, type PlyrThumbnailSet } from '../utils/storyboard';
 import { useCurrentChapter } from '../hooks/useCurrentChapter';
 import { usePlayerHeaderFit } from '../hooks/usePlayerHeaderFit';
+import { useTitleBarAutoHide } from '../hooks/useTitleBarAutoHide';
 import { headerTitleInsets } from '../utils/playerHeaderFit';
 import VodChapterMarks from './VodChapterMarks';
 import VodChaptersMenu from './VodChaptersMenu';
@@ -206,11 +207,12 @@ const VideoPlayer = () => {
   // is mounted for the whole session, and a bare `useAppStore()` re-rendered it
   // on every unrelated store tick (toasts, mod logs, drops polling).
   const { getAvailableQualities, changeStreamQuality, handleStreamOffline, reloadStreamAndChat, restartStream, exitStream, toggleHome, setHomeActiveTab, setHomeSelectedCategory, createClip, openStreamerMedia, leaveOfflineRoomVod, openStreamCategory } = useAppStore.getState();
-  const { streamUrl, settings, activeQuality, adSource, isAutoSwitching, currentStream, isRestartingStream, isHomeActive, streamOriginCategory, isAuthenticated, currentMediaType, originalMediaUrl, vodPlayback, liveRewind, liveRewindAvailable, liveRewindAnchor, liveLeftOffSecs } = useAppStore(
+  const { streamUrl, settings, activeQuality, sourceQuality, adSource, isAutoSwitching, currentStream, isRestartingStream, isHomeActive, streamOriginCategory, isAuthenticated, currentMediaType, originalMediaUrl, vodPlayback, liveRewind, liveRewindAvailable, liveRewindAnchor, liveLeftOffSecs } = useAppStore(
     useShallow((s) => ({
       streamUrl: s.streamUrl,
       settings: s.settings,
       activeQuality: s.activeQuality,
+      sourceQuality: s.sourceQuality,
       adSource: s.adSource,
       isAutoSwitching: s.isAutoSwitching,
       currentStream: s.currentStream,
@@ -523,6 +525,33 @@ const VideoPlayer = () => {
     });
   }, [playerReady, isLiveStream]);
 
+  // Live uptime node injected into Plyr's control bar right before the LIVE
+  // button so full stream uptime stays visible at all times (SN-789).
+  const liveUptimeNodeRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!playerReady || !isLiveStream || liveRewind) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const controls = container.querySelector<HTMLElement>('.plyr__controls');
+    if (!controls) return;
+    controls.querySelector('[data-streamnook-uptime]')?.remove();
+    const span = document.createElement('span');
+    span.className = 'plyr__time sn-live-uptime';
+    span.setAttribute('data-streamnook-uptime', '');
+    span.setAttribute('aria-label', 'Stream uptime');
+    span.hidden = true;
+    const currentNode = controls.querySelector(':scope > .plyr__time--current');
+    const liveBtn = controls.querySelector('[data-streamnook-live]');
+    if (currentNode) currentNode.insertAdjacentElement('afterend', span);
+    else if (liveBtn) liveBtn.insertAdjacentElement('beforebegin', span);
+    else controls.appendChild(span);
+    liveUptimeNodeRef.current = span;
+    return () => {
+      if (liveUptimeNodeRef.current === span) liveUptimeNodeRef.current = null;
+      span.remove();
+    };
+  }, [playerReady, isLiveStream, liveRewind]);
+
   // Rewound: the rAF loop is off (Plyr runs the recording as a VOD), so the
   // button is told directly.
   useEffect(() => {
@@ -775,7 +804,7 @@ const VideoPlayer = () => {
       }
 
       // Determine the display value - use the actual quality being streamed
-      const currentQualityDisplay = qualityLabel(displayedQuality, autoNow);
+      const currentQualityDisplay = qualityLabel(displayedQuality, autoNow, undefined, sourceQuality);
 
       // Create quality menu item in main settings
       const settingsHome = settingsMenu.querySelector('[role="menu"]');
@@ -823,7 +852,7 @@ const VideoPlayer = () => {
               role="menuitemradio"
               aria-checked="${quality.toLowerCase() === displayedQuality.toLowerCase() ? 'true' : 'false'}"
             >
-              <span>${qualityLabel(quality)}</span>
+              <span>${qualityLabel(quality, undefined, undefined, sourceQuality)}</span>
             </button>
           `).join('')}
         `;
@@ -861,7 +890,7 @@ const VideoPlayer = () => {
             // Update value in main menu (with capitalization)
             const qualityValueSpan = settingsHome.querySelector('[data-plyr="quality"] .plyr__menu__value');
             if (qualityValueSpan) {
-              qualityValueSpan.textContent = qualityLabel(selectedQuality);
+              qualityValueSpan.textContent = qualityLabel(selectedQuality, undefined, undefined, sourceQuality);
             }
 
             // Close menu
@@ -875,7 +904,7 @@ const VideoPlayer = () => {
       }
     };
     buildMenu();
-  }, [availableQualities, settings.quality, activeQuality, changeStreamQuality]);
+  }, [availableQualities, settings.quality, activeQuality, sourceQuality, changeStreamQuality]);
 
   // Update time display for live streams: "LIVE" at the edge, the broadcast's
   // elapsed time at the playhead when behind it.
@@ -947,31 +976,36 @@ const VideoPlayer = () => {
       if (now - liveTextComputedAtRef.current >= 200) {
         liveTextComputedAtRef.current = now;
         let nextText: string | null = null;
+        let nextUptimeText = '';
         const nextAtLive = !liveEdgeRef.current.isBehind(video);
+        const formatClock = (secs: number) => {
+          const clamped = Math.max(0, secs);
+          const h = Math.floor(clamped / 3600);
+          const m = Math.floor((clamped % 3600) / 60);
+          const s = clamped % 60;
+          return h > 0
+            ? `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
+            : `${m}:${s.toString().padStart(2, '0')}`;
+        };
+        const raw = currentStream?.started_at;
+        let totalUptimeSecs: number | null = null;
+        if (raw) {
+          if (liveStartedAtRef.current?.raw !== raw) {
+            liveStartedAtRef.current = { raw, ms: Date.parse(raw) };
+          }
+          const startedMs = liveStartedAtRef.current.ms;
+          if (Number.isFinite(startedMs)) {
+            totalUptimeSecs = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
+            nextUptimeText = formatClock(totalUptimeSecs);
+          }
+        }
         if (!nextAtLive) {
           const behindSeconds = Math.floor(liveEdgeRef.current.behind(video));
           // Position in the broadcast's elapsed timeline (uptime minus how far
           // behind the edge the playhead sits), like a VOD timestamp for the
           // point being watched. started_at parse is memoized on the string.
-          const raw = currentStream?.started_at;
-          if (raw) {
-            if (liveStartedAtRef.current?.raw !== raw) {
-              liveStartedAtRef.current = { raw, ms: Date.parse(raw) };
-            }
-            const startedMs = liveStartedAtRef.current.ms;
-            if (Number.isFinite(startedMs)) {
-              const elapsed = Math.max(
-                0,
-                Math.floor((Date.now() - startedMs) / 1000) - behindSeconds,
-              );
-              const h = Math.floor(elapsed / 3600);
-              const m = Math.floor((elapsed % 3600) / 60);
-              const s = elapsed % 60;
-              nextText =
-                h > 0
-                  ? `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
-                  : `${m}:${s.toString().padStart(2, '0')}`;
-            }
+          if (totalUptimeSecs !== null) {
+            nextText = formatClock(totalUptimeSecs - behindSeconds);
           }
           if (nextText === null) {
             // No usable start time: fall back to the behind-the-edge delta.
@@ -993,6 +1027,18 @@ const VideoPlayer = () => {
         // Plyr never touches `hidden` or the button, so both are written
         // here at 4 Hz; liveReadoutRepair only restores the text.
         if (currentTimeDisplay.hidden !== nextAtLive) currentTimeDisplay.hidden = nextAtLive;
+        let uptimeNode = liveUptimeNodeRef.current;
+        if (!uptimeNode || !uptimeNode.isConnected) {
+          uptimeNode = container.querySelector<HTMLElement>('[data-streamnook-uptime]');
+          liveUptimeNodeRef.current = uptimeNode;
+        }
+        if (uptimeNode) {
+          const hideUptime = nextUptimeText.length === 0;
+          if (uptimeNode.hidden !== hideUptime) uptimeNode.hidden = hideUptime;
+          if (!hideUptime && uptimeNode.textContent !== nextUptimeText) {
+            uptimeNode.textContent = nextUptimeText;
+          }
+        }
         const btn = liveBtnNodeRef.current;
         if (btn && btn.isConnected) paintLiveButton(btn, nextState);
       }
@@ -3133,8 +3179,8 @@ const VideoPlayer = () => {
   useEffect(() => {
     const value = containerRef.current?.querySelector('[data-plyr="quality"] .plyr__menu__value');
     if (!value) return;
-    value.textContent = qualityLabel(autoQuality ? 'auto' : (activeQuality ?? settings.quality), autoQuality);
-  }, [autoQuality, activeQuality, settings.quality]);
+    value.textContent = qualityLabel(autoQuality ? 'auto' : (activeQuality ?? settings.quality), autoQuality, undefined, sourceQuality);
+  }, [autoQuality, activeQuality, settings.quality, sourceQuality]);
 
   // Inject a "Stats" toggle into the Plyr settings (gear) menu, alongside Quality
   // and Speed, so the latency panel is opened from there (not a floating button).
@@ -3548,6 +3594,10 @@ const VideoPlayer = () => {
   // under it.
   const headerCompact = headerFit.density > 0;
   const headerInsets = headerTitleInsets(headerFit.density, headerFit.row);
+  // When the title bar tucks and drops down over the video, keep the stream
+  // title overlay clear of its 40px strip so the two never fight for drags or clicks (SN-768).
+  const titleBarAutoHides = useTitleBarAutoHide();
+  const overlayTopPad = (titleBarAutoHides ? 40 : 12) + headerInsets.top;
 
   return (
     <div
@@ -3555,7 +3605,7 @@ const VideoPlayer = () => {
       className="w-full h-full flex items-center justify-center video-player-container group"
       data-immersive={immersive ? 'true' : undefined}
       style={{
-        minHeight: '300px',
+        minHeight: 0,
         position: 'relative',
         ...letterboxStyle,
       }}
@@ -3712,8 +3762,8 @@ const VideoPlayer = () => {
           <div
             className="relative px-4 pt-3 pb-6 flex items-start gap-2"
             style={
-              headerInsets.right || headerInsets.top
-                ? { paddingRight: 16 + headerInsets.right, paddingTop: 12 + headerInsets.top }
+              headerInsets.right || overlayTopPad !== 12
+                ? { paddingRight: 16 + headerInsets.right, paddingTop: overlayTopPad }
                 : undefined
             }
           >
@@ -3772,36 +3822,79 @@ const VideoPlayer = () => {
               {/* Identity row: avatar, display name, partner mark. Mirrors the
                   mobile player's info block so both clients read the same. The
                   live ring is gated on media type — this overlay also serves
-                  VODs, clips, and offline chat, where it would be a lie. */}
-              <div className="flex items-center gap-2 min-w-0">
-                {currentStream.profile_image_url ? (
-                  <SevenTvAvatar
-                    cosmeticsId={sevenTvIdForStream(currentStream)}
-                    px={28}
-                    motion="animate"
-                    src={currentStream.profile_image_url}
-                    alt=""
-                    draggable={false}
-                    className={`w-7 h-7 rounded-full object-cover shrink-0 ${
-                      currentMediaType === 'live' ? 'ring-2 ring-live/80' : ''
-                    }`}
-                  />
-                ) : (
-                  <div className="w-7 h-7 rounded-full bg-white/15 shrink-0 flex items-center justify-center text-[12px] font-bold text-white">
-                    {(currentStream.user_name || currentStream.user_login || '?')
-                      .charAt(0)
-                      .toUpperCase()}
-                  </div>
-                )}
-                {/* min-w-0: a flex item won't shrink below its content width by
-                    default, which makes `truncate` a no-op and overflows instead. */}
-                <span className="text-white text-[13.5px] font-semibold truncate min-w-0 drop-shadow-lg">
-                  {currentStream.user_name || currentStream.user_login}
-                </span>
-                {currentStream.broadcaster_type === 'partner' && (
-                  <TwitchVerifiedMark size={13} className="text-[#9146FF] shrink-0" />
-                )}
-              </div>
+                  VODs, clips, and offline chat, where it would be a lie.
+                  Clicking opens the streamer's profile / Clips & VODs on Twitch
+                  (SN-766). */}
+              {isTwitchStream && (currentStream.user_id || currentStream.user_login) ? (
+                <Tooltip content={`Open ${currentStream.user_name || currentStream.user_login}'s profile`} side="bottom" delay={300}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      openStreamerMedia(currentStream);
+                    }}
+                    className="group/chan pointer-events-auto cursor-pointer flex items-center gap-2 min-w-0 text-left rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60"
+                  >
+                    {currentStream.profile_image_url ? (
+                      <SevenTvAvatar
+                        cosmeticsId={sevenTvIdForStream(currentStream)}
+                        px={28}
+                        motion="animate"
+                        src={currentStream.profile_image_url}
+                        alt=""
+                        draggable={false}
+                        className={`w-7 h-7 rounded-full object-cover shrink-0 ${
+                          currentMediaType === 'live' ? 'ring-2 ring-live/80' : ''
+                        }`}
+                      />
+                    ) : (
+                      <div className="w-7 h-7 rounded-full bg-white/15 shrink-0 flex items-center justify-center text-[12px] font-bold text-white">
+                        {(currentStream.user_name || currentStream.user_login || '?')
+                          .charAt(0)
+                          .toUpperCase()}
+                      </div>
+                    )}
+                    {/* min-w-0: a flex item won't shrink below its content width by
+                        default, which makes `truncate` a no-op and overflows instead. */}
+                    <span className="text-white text-[13.5px] font-semibold truncate min-w-0 drop-shadow-lg group-hover/chan:underline">
+                      {currentStream.user_name || currentStream.user_login}
+                    </span>
+                    {currentStream.broadcaster_type === 'partner' && (
+                      <TwitchVerifiedMark size={13} className="text-[#9146FF] shrink-0" />
+                    )}
+                  </button>
+                </Tooltip>
+              ) : (
+                <div className="flex items-center gap-2 min-w-0">
+                  {currentStream.profile_image_url ? (
+                    <SevenTvAvatar
+                      cosmeticsId={sevenTvIdForStream(currentStream)}
+                      px={28}
+                      motion="animate"
+                      src={currentStream.profile_image_url}
+                      alt=""
+                      draggable={false}
+                      className={`w-7 h-7 rounded-full object-cover shrink-0 ${
+                        currentMediaType === 'live' ? 'ring-2 ring-live/80' : ''
+                      }`}
+                    />
+                  ) : (
+                    <div className="w-7 h-7 rounded-full bg-white/15 shrink-0 flex items-center justify-center text-[12px] font-bold text-white">
+                      {(currentStream.user_name || currentStream.user_login || '?')
+                        .charAt(0)
+                        .toUpperCase()}
+                    </div>
+                  )}
+                  {/* min-w-0: a flex item won't shrink below its content width by
+                      default, which makes `truncate` a no-op and overflows instead. */}
+                  <span className="text-white text-[13.5px] font-semibold truncate min-w-0 drop-shadow-lg">
+                    {currentStream.user_name || currentStream.user_login}
+                  </span>
+                  {currentStream.broadcaster_type === 'partner' && (
+                    <TwitchVerifiedMark size={13} className="text-[#9146FF] shrink-0" />
+                  )}
+                </div>
+              )}
               {currentStream.title?.trim() && (
                 <Tooltip content={currentStream.title} side="bottom" delay={300}>
                 <h3

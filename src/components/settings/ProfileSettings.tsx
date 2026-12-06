@@ -2,12 +2,14 @@ import { useState, useEffect, useRef, useSyncExternalStore, useDeferredValue, ty
 import { useFreshIds } from '../../hooks/useFreshIds';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../stores/AppStore';
 import { refreshAtmosphere, setOwnThemeHiddenInChat } from '../../stores/chatUserStore';
 import { isDevAtmosphere } from '../../services/devAtmospheres';
 import { MajorCologneChrome } from '../MajorCologneChrome';
 import { getPreviewEmotes, type PreviewEmote } from '../../utils/previewChat';
 import { openBadgesWithPaintInMain, openBadgesOnStreamNookInMain } from '../../utils/openBadgesInMain';
+import { IMG_DECODING } from '../../utils/platform';
 import streamNookLogo from '../../assets/streamnook-logo-128.webp';
 import { User, Link, Unlink, Image as ImageIcon, Film, Heart, Check, ExternalLink, Lock, ArrowUpRight, Ban } from 'lucide-react';
 import {
@@ -153,7 +155,14 @@ const LockChip = () => (
 );
 
 const ProfileSettings = () => {
-  const { isAuthenticated, currentUser, loginToTwitch, currentStream, addToast, openProfilePreview, updateProfilePreview } = useAppStore();
+  const { loginToTwitch, addToast, openProfilePreview, updateProfilePreview } = useAppStore.getState();
+  const { isAuthenticated, currentUser, currentStream } = useAppStore(
+    useShallow((s) => ({
+      isAuthenticated: s.isAuthenticated,
+      currentUser: s.currentUser,
+      currentStream: s.currentStream,
+    })),
+  );
   // Last-rendered loadout persisted from a prior open. Read ONCE, synchronously,
   // before the cosmetic state below is initialized, so the card paints
   // fully-dressed on the very first frame instead of flashing barebones while the
@@ -392,22 +401,24 @@ const ProfileSettings = () => {
         setIsLoadingBadges(true);
       }
 
-      try {
-        const status = (await invoke('get_seventv_auth_status')) as { is_authenticated: boolean };
-        // The status is an instant local (JWT-exp) read; if it claims connected,
-        // confirm authoritatively with 7TV so a revoked token can't read as
-        // connected here while the per-account editor says otherwise. This runs in
-        // the background now — it no longer gates the first paint above.
-        let connected = status.is_authenticated;
-        if (connected) {
-          connected = (await invoke('validate_seventv_token')) as boolean;
+      const checkSeventvAuth = async () => {
+        try {
+          const status = (await invoke('get_seventv_auth_status')) as { is_authenticated: boolean };
+          // The status is an instant local (JWT-exp) read; if it claims connected,
+          // confirm authoritatively with 7TV so a revoked token can't read as
+          // connected here while the per-account editor says otherwise. Run in
+          // parallel with fetchProfile so neither blocks the other.
+          let connected = status.is_authenticated;
+          if (connected) {
+            connected = (await invoke('validate_seventv_token')) as boolean;
+          }
+          if (mountedRef.current) setSeventvAuthConnected(connected);
+        } catch {
+          if (mountedRef.current) setSeventvAuthConnected(false);
         }
-        if (mountedRef.current) setSeventvAuthConnected(connected);
-      } catch {
-        if (mountedRef.current) setSeventvAuthConnected(false);
-      }
+      };
 
-      await fetchProfile();
+      await Promise.all([checkSeventvAuth(), fetchProfile()]);
       if (mountedRef.current) setIsLoadingBadges(false);
     };
 
@@ -1852,7 +1863,7 @@ const ProfileSettings = () => {
                     src={getCachedBadgeUrl(`twitch-${badge.id}/${badge.version}`) ?? badge.image_url}
                     alt={badge.title}
                     loading="lazy"
-                    decoding="async"
+                    decoding={IMG_DECODING}
                     className="w-8 h-8"
                   />
                   {badge.is_selected && <CheckChip tone="accent" />}

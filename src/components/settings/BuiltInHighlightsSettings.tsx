@@ -63,10 +63,18 @@ const ROWS: Array<{
     defaultColor: '#ef4444',
     defaultEnabled: false,
   },
+  {
+    key: 'followed_users',
+    label: 'Followed users',
+    hint: 'Highlight messages from streamers and channels you follow when they chat.',
+    defaultColor: '#34d399',
+    defaultEnabled: false,
+  },
 ];
 
 const BuiltInHighlightsSettings = () => {
-  const { settings, updateSettings } = useAppStore();
+  const settings = useAppStore((s) => s.settings);
+  const { updateSettings } = useAppStore.getState();
   const builtIn = settings.chat_highlights?.built_in ?? {};
   const resetFor = useSettingReset();
 
@@ -91,7 +99,7 @@ const BuiltInHighlightsSettings = () => {
 
   return (
     <SettingsSection
-      label="Event Highlights"
+      label="Chatter Highlights"
       description="Highlight messages from certain kinds of chatters. Works alongside your phrase highlights and never changes the mention or reply flash."
     >
       {ROWS.map((row) => {
@@ -109,7 +117,7 @@ const BuiltInHighlightsSettings = () => {
               description={IS_MOBILE ? (row.phoneHint ?? row.hint) : row.hint}
               help={
                 row.key === 'first_time_chatter'
-                  ? 'Style is a tinted wash with a bar down the left, or a ring around the message; Ring fill adds a faint color-matched fill inside it. Glint is a short highlight as the row lands (a sheen, a pulse, or a spark around the edge), and Loop keeps it going.'
+                  ? 'Style is a fading wash with a bar down the left, a full dimmed fill across the whole row, or a ring around the message; Ring fill adds a faint color-matched fill inside it. Glint is a short highlight as the row lands (a sheen, a pulse, or a spark around the edge), and Loop keeps it going.'
                   : undefined
               }
               control={
@@ -131,11 +139,12 @@ const BuiltInHighlightsSettings = () => {
                     title="Style"
                     onReset={resetFor([`${path}.style`, 'wash'])}
                     control={
-                      <SegmentedSelect<'wash' | 'ring'>
+                      <SegmentedSelect<'wash' | 'solid' | 'ring'>
                         value={rule.style ?? 'wash'}
                         onChange={(style) => patchRule(row.key, { style })}
                         options={[
                           { value: 'wash', label: 'Wash' },
+                          { value: 'solid', label: 'Full fill' },
                           { value: 'ring', label: 'Ring' },
                         ]}
                       />
@@ -149,7 +158,7 @@ const BuiltInHighlightsSettings = () => {
                     />
                   )}
                   <SubControl
-                    title="Glint"
+                    title="Arrival effect"
                     onReset={resetFor([`${path}.animation`, 'none'])}
                     control={
                       <Dropdown<'none' | 'sheen' | 'pulse' | 'chase'>

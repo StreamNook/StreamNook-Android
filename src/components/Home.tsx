@@ -38,6 +38,7 @@ import {
     streamCategoryTarget,
 } from '../utils/streamCategory';
 import { copyCategoryShareLink } from '../utils/shareLink';
+import { useT } from '../i18n';
 import { resolveLinkedCategory, useLinkedCategory } from '../utils/linkedCategory';
 import { lastLiveLabel } from '../utils/lastLive';
 import { streamMiddleClickHandlers } from '../utils/openInMultiNook';
@@ -112,56 +113,56 @@ const FAVORITES_GRAIN_MASK =
   'linear-gradient(to bottom, transparent 0%, white 38%, white 62%, transparent 100%)';
 
 const QuickAddButton = ({ stream }: { stream: TwitchStream }) => {
-    const { addSlot, slots, triggerAddAnimation } = usemultiNookStore();
-    const [rotation, setRotation] = useState(0); 
+    const rowKey = makeKey(streamProvider(stream), stream.user_login);
+    // Subscribe only to whether this tile is already in MultiNook; avoids
+    // re-rendering every card on unrelated MultiNook state changes.
+    const alreadyInMultiNook = usemultiNookStore((s) =>
+        s.slots.some((slot) => makeKey(slot.provider ?? 'twitch', slot.channelLogin) === rowKey),
+    );
+    const { addSlot, triggerAddAnimation } = usemultiNookStore.getState();
+    const [rotation, setRotation] = useState(0);
+    const [cardHovered, setCardHovered] = useState(false);
     const buttonRef = useRef<HTMLButtonElement>(null);
 
-    // Compute the dynamic rotation pointing toward the return button
-    const handleHover = () => {
+    // Compute the dynamic rotation ONLY when the user hovers the card, instead
+    // of calling getBoundingClientRect() on mount and binding a window.resize
+    // listener per stream card.
+    const computeAngle = useCallback(() => {
         if (!buttonRef.current) return;
         const targetBtn = document.getElementById('multinook-return-button');
-        if (targetBtn) {
-            const targetRect = targetBtn.getBoundingClientRect();
-            const sourceRect = buttonRef.current.getBoundingClientRect();
-            
-            const targetX = targetRect.left + (targetRect.width / 2);
-            const targetY = targetRect.top + (targetRect.height / 2);
-            const sourceX = sourceRect.left + (sourceRect.width / 2);
-            const sourceY = sourceRect.top + (sourceRect.height / 2);
-            
-            const angle = Math.atan2(targetY - sourceY, targetX - sourceX) * (180 / Math.PI);
-            // ArrowUpRight points initially to top right (-45 Cartesian). Offset sets it naturally.
-            setRotation(angle + 45);
-        }
-    };
+        if (!targetBtn) return;
+        const targetRect = targetBtn.getBoundingClientRect();
+        const sourceRect = buttonRef.current.getBoundingClientRect();
+        const targetX = targetRect.left + (targetRect.width / 2);
+        const targetY = targetRect.top + (targetRect.height / 2);
+        const sourceX = sourceRect.left + (sourceRect.width / 2);
+        const sourceY = sourceRect.top + (sourceRect.height / 2);
+        const angle = Math.atan2(targetY - sourceY, targetX - sourceX) * (180 / Math.PI);
+        setRotation(angle + 45);
+    }, []);
 
     useEffect(() => {
-        handleHover(); // Initial calculation
-
-        // Attach a listener to the parent card so angle calculates perfectly when the card is hovered
         const groupAncestor = buttonRef.current?.closest('.group');
-        if (groupAncestor) {
-            groupAncestor.addEventListener('mouseenter', handleHover);
-            return () => groupAncestor.removeEventListener('mouseenter', handleHover);
-        }
-    }, []);
+        if (!groupAncestor) return;
+        const onEnter = () => {
+            setCardHovered(true);
+            computeAngle();
+        };
+        const onLeave = () => setCardHovered(false);
+        groupAncestor.addEventListener('mouseenter', onEnter);
+        groupAncestor.addEventListener('mouseleave', onLeave);
+        return () => {
+            groupAncestor.removeEventListener('mouseenter', onEnter);
+            groupAncestor.removeEventListener('mouseleave', onLeave);
+        };
+    }, [computeAngle]);
 
-    // Also update on resize to ensure arrow points perfectly in different window dimensions
-    useEffect(() => {
-        const resizeListener = () => handleHover();
-        window.addEventListener('resize', resizeListener);
-        return () => window.removeEventListener('resize', resizeListener);
-    }, []);
-
-    // Composite compare: a Twitch tile of this name must not hide the add button
-    // on the Kick row of the same name, and vice versa.
-    const rowKey = makeKey(streamProvider(stream), stream.user_login);
-    if (slots.some((s) => makeKey(s.provider ?? 'twitch', s.channelLogin) === rowKey)) return null;
+    if (alreadyInMultiNook) return null;
 
     return (
         <div 
             className="absolute -top-2.5 -right-2.5 z-20 opacity-0 group-hover:opacity-100 transition-all duration-300 scale-90 group-hover:scale-100 group-hover:-translate-y-1 group-hover:translate-x-1"
-            onMouseEnter={handleHover}    
+            onMouseEnter={computeAngle}    
         >
             <Tooltip content="Add to MultiNook" side="top">
                 <button
@@ -171,17 +172,9 @@ const QuickAddButton = ({ stream }: { stream: TwitchStream }) => {
                         triggerAddAnimation(e.clientX, e.clientY, stream.user_login, streamProvider(stream));
                         addSlot(stream.user_login, streamProvider(stream));
                     }}
-                    // The chrome glaze rather than a plain glass button: this
-                    // floats over a thumbnail, which is exactly the varied
-                    // backdrop the material is built to sit on. `--control`
-                    // because it is a lone button, so the whole surface answers
-                    // the pointer instead of staying inert like a cluster.
-                    //
-                    // No `!rounded-full` needed: the glaze is already a 9999px
-                    // capsule, and `aspect-square` makes that a circle. The drop
-                    // shadow stays, since it is what lifts the button off the
-                    // picture; the glaze only lights its own edge.
-                    className="flex items-center justify-center chrome-glaze chrome-glaze--control chrome-glaze--frosted aspect-square !p-1.5 text-white shadow-[0_4px_10px_rgba(0,0,0,0.5)]"
+                    // Only apply the frosted backdrop-filter while hovered so
+                    // 40-100+ idle cards don't each allocate a hidden blur layer.
+                    className={`flex items-center justify-center chrome-glaze chrome-glaze--control ${cardHovered ? 'chrome-glaze--frosted' : ''} aspect-square !p-1.5 text-white shadow-[0_4px_10px_rgba(0,0,0,0.5)]`}
                 >
                     <ArrowUpRight 
                         size={14} 
@@ -208,6 +201,7 @@ const SEARCH_PILLS: ReadonlyArray<{ mode: SearchMode; label: string }> = [
 ];
 
 const Home = () => {
+    const t = useT();
     // Actions without a subscription (stable for the store's lifetime); state
     // through one shallow-compared selector below, so unrelated store writes
     // (toasts, viewer-count updates, hype-train ticks on other surfaces) no
@@ -261,6 +255,7 @@ const Home = () => {
         videosSort,
         videosPeriod,
         mediaSearchQuery,
+        favoriteVersion,
     } = useAppStore(
         useShallow((s) => ({
             followedStreams: s.followedStreams,
@@ -834,7 +829,11 @@ const Home = () => {
         return () => window.removeEventListener('resize', update);
     }, [isSearchExpanded, historyOpen]);
 
+    const topGamesFetchingRef = useRef(false);
+
     const loadTopGames = async (background = false) => {
+        if (topGamesFetchingRef.current) return;
+        topGamesFetchingRef.current = true;
         if (!background) {
             setIsLoadingGames(true);
         }
@@ -857,6 +856,7 @@ const Home = () => {
                 setCachedTopGames([], null, false);
             }
         } finally {
+            topGamesFetchingRef.current = false;
             if (!background) {
                 setIsLoadingGames(false);
             }
@@ -2511,6 +2511,9 @@ const Home = () => {
     // roster of hundreds of follows is indistinguishable from doing nothing).
     const renderOfflineCard = (user: TwitchStream) => {
                                                 const lastOnline = offlineLastBroadcasts[user.id];
+                                                const offlineFavoriteRef = favoriteRefOf(user);
+                                                const offlineFavoriteId = favoriteKeyOf(offlineFavoriteRef);
+                                                const offlineIsFavorite = isFavoriteNow(offlineFavoriteRef);
                                                 return (
                                                     <div
                                                         // Composite key: this list now mixes platforms, and a bare
@@ -2519,7 +2522,21 @@ const Home = () => {
                                                         // Tags this card for the visibility observer that drives
                                                         // avatar resolution.
                                                         data-avatar-key={streamKey(user)}
-                                                        className="relative group w-[180px] sm:w-[200px] rounded-xl overflow-hidden glass-panel border border-borderSubtle hover:border-white/20 transition-all shadow-sm"
+                                                        // Drop per-card backdrop-filter (matches .media-card) so 50-300+ offline
+                                                        // cards don't each allocate a GPU compositor blur layer.
+                                                        className={`relative group w-[180px] sm:w-[200px] rounded-xl overflow-hidden glass-panel !backdrop-blur-none border transition-colors shadow-sm ${
+                                                            offlineIsFavorite
+                                                                ? 'border-highlight-pink/35 hover:border-highlight-pink/60'
+                                                                : 'border-borderSubtle hover:border-white/20'
+                                                        }`}
+                                                        style={
+                                                            offlineIsFavorite
+                                                                ? {
+                                                                      backgroundImage:
+                                                                          'linear-gradient(135deg, color-mix(in srgb, var(--color-highlight-pink) 10%, transparent), transparent 65%)',
+                                                                  }
+                                                                : undefined
+                                                        }
                                                     >
                                                         {/* Base Card Content */}
                                                         <div className="w-full flex items-center gap-3 px-3 py-2">
@@ -2576,28 +2593,21 @@ const Home = () => {
                                                             result, or one already in this roster) is exactly the kind
                                                             you want to be told about when it comes back. Sits above the
                                                             hover overlay so it stays clickable. */}
-                                                        {(() => {
-                                                            const offlineFavoriteRef = favoriteRefOf(user);
-                                                            const offlineFavoriteId = favoriteKeyOf(offlineFavoriteRef);
-                                                            const offlineIsFavorite = isFavoriteNow(offlineFavoriteRef);
-                                                            return (
-                                                                <Tooltip content={offlineIsFavorite ? 'Remove from favorites' : 'Add to favorites'} side="top">
-                                                                    <button
-                                                                        onClick={(e) => { void handleFavoriteClick(e, user); }}
-                                                                        // glass-exempt: an icon button over the card art, with no surface of its own.
-                                                                        className="absolute top-1 right-1 z-20 p-1 flex items-center justify-center bg-transparent transition-transform duration-300 hover:scale-110 active:scale-95"
-                                                                    >
-                                                                        <Heart
-                                                                            size={14}
-                                                                            fill={offlineIsFavorite ? "url(#glass-heart-fill)" : "none"}
-                                                                            stroke={offlineIsFavorite ? "url(#glass-heart-stroke)" : "currentColor"}
-                                                                            strokeWidth={offlineIsFavorite ? 1.5 : 2}
-                                                                            className={`transition-all duration-300 ${offlineIsFavorite ? 'drop-shadow-[0_4px_8px_color-mix(in_srgb,var(--color-highlight-pink)_50%,transparent)]' : 'text-textSecondary hover:text-textPrimary opacity-0 group-hover:opacity-100'} ${offlineFavoriteId && animatingHearts.has(offlineFavoriteId) ? 'animate-heart-break' : ''}`}
-                                                                        />
-                                                                    </button>
-                                                                </Tooltip>
-                                                            );
-                                                        })()}
+                                                        <Tooltip content={offlineIsFavorite ? 'Remove from favorites' : 'Add to favorites'} side="top">
+                                                            <button
+                                                                onClick={(e) => { void handleFavoriteClick(e, user); }}
+                                                                // glass-exempt: an icon button over the card art, with no surface of its own.
+                                                                className="absolute top-1 right-1 z-20 p-1 flex items-center justify-center bg-transparent transition-transform duration-300 hover:scale-110 active:scale-95"
+                                                            >
+                                                                <Heart
+                                                                    size={14}
+                                                                    fill={offlineIsFavorite ? "url(#glass-heart-fill)" : "none"}
+                                                                    stroke={offlineIsFavorite ? "url(#glass-heart-stroke)" : "currentColor"}
+                                                                    strokeWidth={offlineIsFavorite ? 1.5 : 2}
+                                                                    className={`transition-all duration-300 ${offlineIsFavorite ? 'drop-shadow-[0_4px_8px_color-mix(in_srgb,var(--color-highlight-pink)_50%,transparent)]' : 'text-textSecondary hover:text-textPrimary opacity-0 group-hover:opacity-100'} ${offlineFavoriteId && animatingHearts.has(offlineFavoriteId) ? 'animate-heart-break' : ''}`}
+                                                                />
+                                                            </button>
+                                                        </Tooltip>
 
                                                         {/* Action Overlay (Optimized - No blur on hidden elements).
                                                             Twitch only: the offline room and the profile modal are
@@ -2681,6 +2691,21 @@ const Home = () => {
     // platforms that aren't live, and favourites live nowhere, each channel
     // once. Built in Rust (`following.offline`); this view keeps its platform.
     const offlineChannels = useMemo(() => following.offline.filter(inScope), [following, inScope]);
+    const sortedOfflineChannels = useMemo(() => {
+        void favoriteVersion;
+        // Precompute timestamps once instead of calling new Date() O(N log N) times per render.
+        const tsById = new Map<string, number>();
+        for (const u of offlineChannels) {
+            const iso = offlineLastBroadcasts[u.id];
+            tsById.set(u.id, iso ? Date.parse(iso) || 0 : 0);
+        }
+        return [...offlineChannels].sort((a, b) => {
+            const favA = isFavoriteNow(favoriteRefOf(a)) ? 1 : 0;
+            const favB = isFavoriteNow(favoriteRefOf(b)) ? 1 : 0;
+            if (favA !== favB) return favB - favA;
+            return (tsById.get(b.id) ?? 0) - (tsById.get(a.id) ?? 0);
+        });
+    }, [offlineChannels, offlineLastBroadcasts, favoriteVersion]);
 
     // Rows the Favourites section will draw. Load-bearing in the empty-state test
     // further down, not just for rendering: favourites are SUBTRACTED from
@@ -2878,6 +2903,21 @@ const Home = () => {
         }, 1100);
     };
 
+    const openCardChannel = (userId: string, userLogin: string, userName: string, gameName?: string) => {
+        if (!userId && !userLogin) return;
+        useAppStore.getState().openStreamerMedia({
+            id: '',
+            user_id: userId,
+            user_login: userLogin || userName.toLowerCase(),
+            user_name: userName,
+            game_name: gameName ?? '',
+            title: '',
+            viewer_count: 0,
+            started_at: '',
+            thumbnail_url: '',
+        });
+    };
+
     const renderClipCard = (clip: TwitchClip) => (
         <MediaCard
             key={clip.id}
@@ -2887,6 +2927,11 @@ const Home = () => {
             durationLabel={`${clip.duration.toFixed(1)}s`}
             viewCount={clip.view_count}
             channel={{ name: clip.broadcaster_name }}
+            onChannelClick={
+                clip.broadcaster_id || clip.broadcaster_login
+                    ? () => openCardChannel(clip.broadcaster_id, clip.broadcaster_login ?? clip.broadcaster_name.toLowerCase(), clip.broadcaster_name, clip.game_name || selectedCategory?.name)
+                    : undefined
+            }
             trailing={formatCardDate(clip.created_at)}
             category={clip.game_name || selectedCategory?.name}
             note={`Clipped by ${clip.creator_name}`}
@@ -2910,6 +2955,11 @@ const Home = () => {
             lengthSeconds={video.length_seconds}
             status={video.status}
             channel={{ name: video.user_name }}
+            onChannelClick={
+                video.user_id || video.user_login
+                    ? () => openCardChannel(video.user_id, video.user_login, video.user_name, video.game_name || selectedCategory?.name)
+                    : undefined
+            }
             trailing={formatCardDate(video.created_at)}
             category={video.game_name || selectedCategory?.name}
             className={isOverlayMode ? '!bg-black/40 !border-white/5' : ''}
@@ -3059,9 +3109,9 @@ const Home = () => {
                             {/* Kept while Twitch is owed a new sign-in, so looking for
                                 your follows finds the wall that says why they went. */}
                             {(isAuthenticated || twitchSignInReason) && (
-                                <Tooltip content="Following" delay={200} disabled={!navIcons}>
+                                <Tooltip content={t('home-tab-following')} delay={200} disabled={!navIcons}>
                                 <button
-                                    aria-label={navIcons ? 'Following' : undefined}
+                                    aria-label={navIcons ? t('home-tab-following') : undefined}
                                     onClick={() => { useAppStore.getState().forgetTagForward(); setActiveTab('following'); setIsSearchExpanded(false); }}
                                     className={`group relative ${tabPad} py-1 text-sm font-medium rounded-lg transition-colors duration-300 whitespace-nowrap ${activeTab === 'following'
                                         ? 'text-textPrimary'
@@ -3071,23 +3121,12 @@ const Home = () => {
                                     {activeTab === 'following' && (
                                         <motion.div
                                             layoutId="homeTabHighlight"
-                                            // The selected tab is the darker pill set into the
-                                            // strip's glaze: a plain shade, unlit, so only the
-                                            // strip carries the light.
-                                            //
-                                            // A capsule, not `rounded-lg`: a capsule gliding
-                                            // between tabs reads far better than a rounded
-                                            // rectangle sliding. All four tabs share one
-                                            // `layoutId`, so they must stay identical.
                                             className="absolute inset-0 glaze-selected"
                                             transition={{ type: "spring", stiffness: 350, damping: 30 }}
                                         />
                                     )}
                                     <span className={`relative z-10 flex items-center transition-all duration-300 ${activeTab !== 'following' ? 'group-hover:drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]' : ''}`}>
-                                        {navIcons ? <Users size={16} className="my-0.5" /> : 'Following'}
-                                        {/* Counts what this tab will actually show, which
-                                            changes with the platform — the Twitch number
-                                            beside a Kick list was just wrong. */}
+                                        {navIcons ? <Users size={16} className="my-0.5" /> : t('home-tab-following')}
                                         {navDensity === 0 && followingCount > 0 && (
                                             <span className="ml-1.5 text-xs opacity-80">
                                                 {followingCount}
@@ -3097,9 +3136,9 @@ const Home = () => {
                                 </button>
                                 </Tooltip>
                             )}
-                            <Tooltip content="Discover" delay={200} disabled={!navIcons}>
+                            <Tooltip content={t('home-tab-discover')} delay={200} disabled={!navIcons}>
                             <button
-                                aria-label={navIcons ? 'Discover' : undefined}
+                                aria-label={navIcons ? t('home-tab-discover') : undefined}
                                 onClick={() => { useAppStore.getState().forgetTagForward(); setActiveTab('recommended'); setIsSearchExpanded(false); }}
                                 className={`group relative ${tabPad} py-1 text-sm font-medium rounded-lg transition-colors duration-300 whitespace-nowrap ${activeTab === 'recommended'
                                     ? 'text-textPrimary'
@@ -3109,19 +3148,17 @@ const Home = () => {
                                 {activeTab === 'recommended' && (
                                     <motion.div
                                         layoutId="homeTabHighlight"
-                                        // Same darker pill as the Following tab; all four share
-                                        // one `layoutId`, so they cannot diverge.
                                         className="absolute inset-0 glaze-selected"
                                         transition={{ type: "spring", stiffness: 350, damping: 30 }}
                                     />
                                 )}
-                                <span className={`relative z-10 inline-block transition-all duration-300 ${activeTab !== 'recommended' ? 'group-hover:drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]' : ''}`}>{navIcons ? <Compass size={16} className="my-0.5" /> : 'Discover'}</span>
+                                <span className={`relative z-10 inline-block transition-all duration-300 ${activeTab !== 'recommended' ? 'group-hover:drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]' : ''}`}>{navIcons ? <Compass size={16} className="my-0.5" /> : t('home-tab-discover')}</span>
                             </button>
                             </Tooltip>
                             {showsCategoriesTab && (
-                            <Tooltip content="Categories" delay={200} disabled={!navIcons}>
+                            <Tooltip content={t('home-tab-categories')} delay={200} disabled={!navIcons}>
                             <button
-                                aria-label={navIcons ? 'Categories' : undefined}
+                                aria-label={navIcons ? t('home-tab-categories') : undefined}
                                 onClick={handleBrowseClick}
                                 className={`group relative ${tabPad} py-1 text-sm font-medium rounded-lg transition-colors duration-300 whitespace-nowrap ${activeTab === 'browse'
                                     ? 'text-textPrimary'
@@ -3131,20 +3168,18 @@ const Home = () => {
                                 {activeTab === 'browse' && (
                                     <motion.div
                                         layoutId="homeTabHighlight"
-                                        // Same darker pill as the Following tab; all four share
-                                        // one `layoutId`, so they cannot diverge.
                                         className="absolute inset-0 glaze-selected"
                                         transition={{ type: "spring", stiffness: 350, damping: 30 }}
                                     />
                                 )}
-                                <span className={`relative z-10 inline-block transition-all duration-300 ${activeTab !== 'browse' ? 'group-hover:drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]' : ''}`}>{navIcons ? <LayoutGrid size={16} className="my-0.5" /> : 'Categories'}</span>
+                                <span className={`relative z-10 inline-block transition-all duration-300 ${activeTab !== 'browse' ? 'group-hover:drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]' : ''}`}>{navIcons ? <LayoutGrid size={16} className="my-0.5" /> : t('home-tab-categories')}</span>
                             </button>
                             </Tooltip>
                             )}
                             {(searchResults.length > 0 || categorySearchResults.length > 0) && (
-                                <Tooltip content="Results" delay={200} disabled={!navIcons}>
+                                <Tooltip content={t('home-tab-results')} delay={200} disabled={!navIcons}>
                                 <button
-                                    aria-label={navIcons ? 'Results' : undefined}
+                                    aria-label={navIcons ? t('home-tab-results') : undefined}
                                     onClick={() => { useAppStore.getState().forgetTagForward(); setActiveTab('search'); }}
                                     className={`group relative ${tabPad} py-1 text-sm font-medium rounded-lg transition-colors duration-300 whitespace-nowrap ${activeTab === 'search'
                                         ? 'text-textPrimary'
@@ -3154,14 +3189,12 @@ const Home = () => {
                                     {activeTab === 'search' && (
                                         <motion.div
                                             layoutId="homeTabHighlight"
-                                            // Same darker pill as the Following tab; all four share
-                                            // one `layoutId`, so they cannot diverge.
                                             className="absolute inset-0 glaze-selected"
                                             transition={{ type: "spring", stiffness: 350, damping: 30 }}
                                         />
                                     )}
                                     <span className={`relative z-10 flex items-center transition-all duration-300 ${activeTab !== 'search' ? 'group-hover:drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]' : ''}`}>
-                                        {navIcons ? <List size={16} className="my-0.5" /> : 'Results'}
+                                        {navIcons ? <List size={16} className="my-0.5" /> : t('home-tab-results')}
                                         <span className="ml-1 text-xs opacity-80">{searchMode === 'categories' ? categorySearchResults.length : searchResults.length}</span>
                                     </span>
                                 </button>
@@ -4598,11 +4631,7 @@ const Home = () => {
                                             </h3>
                                         </div>
                                         <div className="flex flex-wrap gap-3 px-2 pb-6 relative z-0 mt-2">
-                                            {[...offlineChannels].sort((a, b) => {
-                                                const timeA = offlineLastBroadcasts[a.id] ? new Date(offlineLastBroadcasts[a.id]!).getTime() : 0;
-                                                const timeB = offlineLastBroadcasts[b.id] ? new Date(offlineLastBroadcasts[b.id]!).getTime() : 0;
-                                                return timeB - timeA;
-                                            }).map(renderOfflineCard)}
+                                            {sortedOfflineChannels.map(renderOfflineCard)}
                                             {isLoadingOfflineChannels && (
                                                 <div className="flex items-center justify-center p-2 w-[180px] sm:w-[200px]">
                                                     <Loader2 size={16} className="animate-spin text-accent" />
@@ -4627,7 +4656,7 @@ const Home = () => {
                                                     key={user.id}
                                                     onClick={() => setProfileModalUser(user)}
                                                     data-avatar-hover=""
-                                                    className="flex items-center gap-3 px-3 py-2 rounded-xl glass-panel hover:bg-white/[0.05] border border-borderSubtle hover:border-accent/40 transition-all text-left shadow-sm group w-[180px] sm:w-[200px]"
+                                                    className="flex items-center gap-3 px-3 py-2 rounded-xl glass-panel !backdrop-blur-none hover:bg-white/[0.05] border border-borderSubtle hover:border-accent/40 transition-colors text-left shadow-sm group w-[180px] sm:w-[200px]"
                                                 >
                                                     <div className="w-10 h-10 rounded-full bg-glass flex items-center justify-center overflow-hidden ring-1 ring-borderSubtle group-hover:ring-accent/40 flex-shrink-0">
                                                         {user.thumbnail_url ? (

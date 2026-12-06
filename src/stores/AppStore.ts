@@ -8,7 +8,7 @@ import { noticeHidden, type NoticeId } from '../utils/notices';
 import { getAppVersion } from '../utils/appVersion';
 // Direct import (not via the keybindings index) to avoid a storecommands cycle.
 import { playheadSecs } from '../keybindings/playerControls';
-import { qualitiesEquivalent } from '../utils/quality';
+import { qualitiesEquivalent, qualityLabel } from '../utils/quality';
 import { compactChatPlacement } from '../utils/compactView';
 import { reportCodecPreference } from '../utils/codecPreference';
 import { setInlineEmoteScale } from '../services/emoteService';
@@ -79,6 +79,8 @@ export type StreamStartResult = {
   proxy_region?: string;
   /** Quality menu the resolver discovered (variant names + best/worst). */
   available?: string[];
+  /** Actual resolution of the Source (`best`) rendition, e.g. `"1080p60"`. */
+  source_quality?: string;
   /** Clips only: where this clip sits inside its source broadcast, so chat replay can
    *  address the right comments. Playback never uses it. */
   clip_source?: ClipSource;
@@ -344,6 +346,8 @@ export interface AppState {
   /** Quality menu for the current stream (variant names + best/worst), as
    *  resolved natively. The player's quality selector is built from this. */
   availableQualities: string[];
+  /** Actual resolution of the Source (`best`) rendition (e.g. `"1080p60"`). */
+  sourceQuality: string | null;
   /** How the current live stream is being served ad-free (entitlement vs proxy). */
   adSource: AdSource | null;
   /** The rendition "Auto" plays right now, as Rust's link governor reports it
@@ -482,6 +486,9 @@ export interface AppState {
   // Title of a settings row to land on when the dialog opens (a link in the
   // update notes). Consumed by SettingsDialog, cleared on close.
   settingsInitialRow: string | null;
+  // Monotonic counter bumped on every openSettings(...) call so SettingsDialog
+  // handles repeat deep links and same-page top-resets once per request.
+  settingsNavSeq: number;
   // Twitch user_id of the member whose public StreamNook profile is open in
   // the draggable viewer overlay, or null when closed.
   profileViewerUserId: string | null;
@@ -1185,7 +1192,7 @@ async function applyOfflineDecision(
         await invoke('stop_chat').catch((e) => Logger.warn('[AutoSwitch] Error stopping chat:', e));
         clearPauseIntent('main');
         forgetOwnChannel();
-        set({ streamUrl: null, activeQuality: null, availableQualities: [], adSource: null, currentStream: null, currentMediaType: null });
+        set({ streamUrl: null, activeQuality: null, availableQualities: [], sourceQuality: null, adSource: null, currentStream: null, currentMediaType: null });
         say(decision.notice);
         if (decision.action === 'stop') return;
         // A beat between the old stream closing and the new one opening.
@@ -1457,6 +1464,7 @@ async function reloadVodInView(
       streamUrl: result.url,
       activeQuality: result.quality,
       availableQualities: result.available ?? [],
+      sourceQuality: result.source_quality ?? null,
       // The playhead before the new picture's URL, so the player begins there.
       vodPlayback: vod && at != null && Number.isFinite(at) ? { ...vod, start_position_secs: at } : vod,
       isRestartingStream: false,
@@ -1547,6 +1555,7 @@ function showSwitchAtOnce(
     streamUrl: null,
     activeQuality: null,
     availableQualities: [],
+    sourceQuality: null,
     adSource: null,
     currentStream: row,
     currentMediaType: 'live',
@@ -1578,6 +1587,7 @@ async function keepProviderChat(stream: TwitchStream, message: string, set: Stor
     streamUrl: 'offline',
     activeQuality: null,
     availableQualities: [],
+    sourceQuality: null,
     adSource: null,
     currentStream: stream,
     currentMediaType: 'live',
@@ -1720,6 +1730,7 @@ async function startProviderStream(
       streamUrl: result.url,
       activeQuality: result.quality,
       availableQualities: result.available ?? [],
+      sourceQuality: result.source_quality ?? null,
       playbackKind: (result.kind as 'hls' | 'flv' | 'mp4') ?? 'hls',
       // No ad-source badge: entitlement routing is a Twitch concept.
       adSource: null,
@@ -1970,6 +1981,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   playbackNotice: null,
   activeQuality: null,
   availableQualities: [],
+  sourceQuality: null,
   adSource: null,
   autoQuality: null,
   playbackKind: null,
@@ -2012,6 +2024,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsInitialTab: null,
   settingsInitialSection: null,
   settingsInitialRow: null,
+  settingsNavSeq: 0,
   profileViewerUserId: null,
   profileViewerPreview: null,
   isCommandPaletteOpen: false,
@@ -2726,7 +2739,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         streamUrl: result.url,
         activeQuality: result.quality,
-        adSource: adSourceFrom(result), availableQualities: result.available ?? [],
+        adSource: adSourceFrom(result), availableQualities: result.available ?? [], sourceQuality: result.source_quality ?? null,
         currentStream: parsedInfo,
         currentMediaType: type,
         originalMediaUrl: url,
@@ -2846,6 +2859,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         streamUrl: result.url,
         activeQuality: result.quality,
         availableQualities: result.available ?? [],
+        sourceQuality: result.source_quality ?? null,
         playbackKind: 'hls',
         adSource: null,
         vodPlayback: result.vod ?? null,
@@ -2883,6 +2897,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeQuality: result.quality,
         adSource: adSourceFrom(result),
         availableQualities: result.available ?? [],
+        sourceQuality: result.source_quality ?? null,
         playbackKind: 'hls',
         vodPlayback: null,
         liveRewind: null,
@@ -2990,7 +3005,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } finally {
       // Whatever failed above: a half-closed stream (no URL, its row still set)
       // would keep its chat tab pinned for good.
-      set({ streamUrl: null, activeQuality: null, availableQualities: [], adSource: null, playbackKind: null, currentStream: null, currentMediaType: null, currentHypeTrain: null, streamOriginCategory: null, vodPlayback: null, liveRewind: null, liveRewindAvailable: null, liveRewindAnchor: null, liveLeftOffSecs: null, liveRewindReason: null, offlineRoom: null, offlineRoomLive: null, offlineRoomJoining: false });
+      set({ streamUrl: null, activeQuality: null, availableQualities: [], sourceQuality: null, adSource: null, playbackKind: null, currentStream: null, currentMediaType: null, currentHypeTrain: null, streamOriginCategory: null, vodPlayback: null, liveRewind: null, liveRewindAvailable: null, liveRewindAnchor: null, liveLeftOffSecs: null, liveRewindReason: null, offlineRoom: null, offlineRoomLive: null, offlineRoomJoining: false });
       resetViewSession(set);
       finishStop();
       if (stopInFlight === stopping) stopInFlight = null;
@@ -3061,6 +3076,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           streamUrl: result.url,
           activeQuality: result.quality,
           availableQualities: result.available ?? [],
+          sourceQuality: result.source_quality ?? null,
           playbackKind: (result.kind as 'hls' | 'flv' | 'mp4') ?? 'hls',
           currentStream: streamInfo,
           isRestartingStream: false,
@@ -3137,7 +3153,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       logQualityFallback(quality, result.quality);
       applyViewResult(set, get, result, asked);
 
-      set({ streamUrl: result.url, activeQuality: result.quality, adSource: adSourceFrom(result), availableQualities: result.available ?? [], playbackKind: 'hls', currentStream: streamInfo, vodPlayback: null, liveRewind: null, isRestartingStream: false });
+      set({ streamUrl: result.url, activeQuality: result.quality, adSource: adSourceFrom(result), availableQualities: result.available ?? [], sourceQuality: result.source_quality ?? null, playbackKind: 'hls', currentStream: streamInfo, vodPlayback: null, liveRewind: null, isRestartingStream: false });
 
       // Show toast notification
       if (!quiet) get().addToast('Stream restarted with new settings', 'success', undefined, { notice: 'stream_restarted' });
@@ -3415,6 +3431,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeQuality: result.quality,
         adSource: liveRewind ? null : adSourceFrom(result),
         availableQualities: result.available ?? [],
+        sourceQuality: result.source_quality ?? null,
         playbackKind: (result.kind as 'hls' | 'flv' | 'mp4') ?? 'hls',
         settings: newSettings,
         ...(keepsPlace ? { vodPlayback: { ...vod, start_position_secs: at } } : {}),
@@ -3422,7 +3439,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         isRestartingStream: false,
       });
       if (qualitiesEquivalent(quality, result.quality)) {
-        get().addToast(`Quality changed to ${result.quality}`, 'success', undefined, { notice: 'quality_changed' });
+        const display = qualityLabel(result.quality, null, IS_MOBILE, result.source_quality);
+        get().addToast(`Quality changed to ${display}`, 'success', undefined, { notice: 'quality_changed' });
       } else {
         Logger.info(`[Stream] Quality fallback: ${quality} -> ${result.quality}`);
         get().addToast(`Switched to "${result.quality}": this stream has no "${quality}"`, 'info');
@@ -3476,6 +3494,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               activeQuality: result.quality,
               adSource: rewind ? null : adSourceFrom(result),
               availableQualities: result.available ?? [],
+              sourceQuality: result.source_quality ?? null,
               playbackKind: 'hls',
               vodPlayback: rewind ? (vod && at != null && Number.isFinite(at) ? { ...vod, start_position_secs: at } : vod) : null,
               isRestartingStream: false,
@@ -3641,7 +3660,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         forgetOwnChannel();
       }
 
-      set({ streamUrl: result.url, activeQuality: result.quality, adSource: adSourceFrom(result), availableQualities: result.available ?? [], playbackKind: 'hls', currentStream: info, currentMediaType: 'live', originalMediaUrl: null, vodPlayback: null, liveRewind: null, liveRewindAvailable: null, liveRewindAnchor: null, liveLeftOffSecs: null, liveRewindReason: null, offlineRoom: null, offlineRoomLive: null, offlineRoomJoining: false, isHomeActive: false });
+      set({ streamUrl: result.url, activeQuality: result.quality, adSource: adSourceFrom(result), availableQualities: result.available ?? [], sourceQuality: result.source_quality ?? null, playbackKind: 'hls', currentStream: info, currentMediaType: 'live', originalMediaUrl: null, vodPlayback: null, liveRewind: null, liveRewindAvailable: null, liveRewindAnchor: null, liveLeftOffSecs: null, liveRewindReason: null, offlineRoom: null, offlineRoomLive: null, offlineRoomJoining: false, isHomeActive: false });
 
       // Can this broadcast be rewound? One cached Rust lookup per live start;
       // the player disables Rewind (with the reason) on a channel that keeps
@@ -3733,6 +3752,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         streamUrl: 'offline',
         activeQuality: null,
         availableQualities: [],
+        sourceQuality: null,
         adSource: null,
         currentStream: info,
         currentMediaType: 'offline_chat',
@@ -3795,6 +3815,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeQuality: result.quality,
         adSource: adSourceFrom(result),
         availableQualities: result.available ?? [],
+        sourceQuality: result.source_quality ?? null,
         originalMediaUrl: url,
         vodPlayback: result.vod ?? null,
         // The overlay names what is playing; the login (and so the chat and the
@@ -3833,6 +3854,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       streamUrl: 'offline',
       activeQuality: null,
       availableQualities: [],
+      sourceQuality: null,
       adSource: null,
       originalMediaUrl: null,
       vodPlayback: null,
@@ -3841,16 +3863,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   openSettings: (initialTab?: SettingsTab, initialSection?: string, initialRow?: string) => {
     trackActivity('Opened Settings' + (initialTab ? ` (${initialTab})` : ''));
-    set({
+    set((state) => ({
       isSettingsOpen: true,
       settingsInitialTab: initialTab || null,
       settingsInitialSection: initialSection || null,
       settingsInitialRow: initialRow || null,
+      settingsNavSeq: state.settingsNavSeq + 1,
       // A deep-link into Settings (e.g. a plugin card pointing at the tab where
       // its real panel lives) must land visibly, so close the Marketplace
       // overlay that would otherwise stay on top covering the dialog.
       showMarketplaceOverlay: false,
-    });
+    }));
   },
   closeSettings: () => {
     trackActivity('Closed Settings');

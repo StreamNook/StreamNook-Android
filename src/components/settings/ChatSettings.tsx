@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { LiveChatPreview } from './LiveChatPreview';
 import { useRequestSettingsWide } from './settingsWide';
+import type { ChatSubpage } from './settingsTree';
 import { invoke } from '@tauri-apps/api/core';
 import { X } from 'lucide-react';
 import { useAppStore } from '../../stores/AppStore';
@@ -137,7 +138,7 @@ const USER_CARD_ROWS: { key: keyof UserCardSettings; title: string; description:
   { key: 'show_join_date', title: 'Join date', description: 'When their Twitch account was created.' },
   { key: 'show_followage', title: 'Following since', description: "When they followed this channel. Twitch shares this with a channel's moderators, and for your own account." },
   { key: 'show_follows_count', title: 'Follow count', description: 'How many channels this person follows.' },
-  { key: 'show_chatter_count', title: 'Chatters', description: "How many people are in this person's own chat right now." },
+  { key: 'show_chatter_count', title: 'Viewer count', description: "How many people are in this person's own chat right now." },
   { key: 'show_past_subscriber', title: 'Past subscriber', description: 'Total months subscribed, for people who are not subscribed now.' },
   { key: 'show_last_live', title: 'Last live', description: 'When they last streamed, if they ever have.' },
   { key: 'show_relative_time', title: 'Relative dates', description: 'Adds a plain-English age next to dates, so "Mar 3, 2019" also reads "(6y ago)".' },
@@ -509,10 +510,18 @@ function replySoundChoice(cd: { reply_sound?: string; mention_sound_replies?: bo
 /** Hover pause's "Resume after" choices: 0.25s, 0.5s, 0.75s, 1s, 2.5s, 5s. */
 const RESUME_AFTER_OPTIONS = RESUME_DELAYS_MS.map((ms) => ({ value: String(ms), label: `${ms / 1000}s` }));
 
-const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {}) => {
+const ChatSettings = ({
+  hidePlacement = false,
+  page,
+}: {
+  hidePlacement?: boolean;
+  page?: ChatSubpage;
+} = {}) => {
+  const show = (subpage: ChatSubpage) => !page || page === subpage;
   const livePreview = !IS_MOBILE && !hidePlacement;
   useRequestSettingsWide(livePreview);
-  const { settings, updateSettings } = useAppStore();
+  const settings = useAppStore((s) => s.settings);
+  const { updateSettings } = useAppStore.getState();
   const resetFor = useSettingReset();
   // The account's smiley set lives on Twitch, not in Settings: no reset arrow,
   // and the row is drawn only when Rust has the account's set (the view).
@@ -665,6 +674,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
     pinned_start_collapsed: stored?.pinned_start_collapsed ?? true,
     polls_start_collapsed: stored?.polls_start_collapsed ?? false,
     predictions_start_collapsed: stored?.predictions_start_collapsed ?? false,
+    hype_confetti: stored?.hype_confetti ?? true,
     confetti_auto_clear: stored?.confetti_auto_clear ?? false,
     confetti_clear_seconds: stored?.confetti_clear_seconds ?? CONFETTI_CLEAR_DEFAULT_S,
     fundraiser_card: stored?.fundraiser_card ?? true,
@@ -700,6 +710,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
     paint_action_text: stored?.paint_action_text,
     mention_style: stored?.mention_style,
     mention_text_color: stored?.mention_text_color,
+    mention_fill_style: stored?.mention_fill_style,
     chat_dock_switcher: stored?.chat_dock_switcher,
     username_colon: stored?.username_colon,
   };
@@ -837,12 +848,266 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
     }
   };
 
-  const page = (
+  const chatEventsSection = (
+    <SettingsSection
+      id="settings-section-chat-events"
+      label="Chat Events"
+      description="What live channel activity shows while you watch. Turn any of these off to keep chat clean."
+    >
+      <SettingsRow
+        title="Shown events"
+        onReset={resetFor(['chat_events.hidden_provider_events', []])}
+        description="Choose which events show in chat per platform: subs, resubs, gifts, bits, cheers, raids, and watch streaks."
+      >
+        {/* The same rule and indent as the other switch lists, one titled
+            group per platform. */}
+        <SubControls>
+          {(Object.keys(PROVIDER_EVENT_CATEGORIES) as Array<keyof typeof PROVIDER_EVENT_CATEGORIES>).filter(canWatch).map((provider) => (
+            <div key={provider} className="w-full space-y-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-textPrimary">
+                <ProviderMark provider={provider} size={13} />
+                {PROVIDER_LABELS[provider] ?? provider}
+              </div>
+              <SwitchList
+                items={(PROVIDER_EVENT_CATEGORIES[provider] ?? []).map((cat) => ({
+                  id: `${provider}:${cat}`,
+                  label: PROVIDER_CATEGORY_LABELS[provider]?.[cat] ?? EVENT_CATEGORIES.find((c) => c.id === cat)?.label ?? cat,
+                }))}
+                isOn={(key) => !hiddenEvents.includes(key)}
+                onToggle={toggleHiddenEvent}
+              />
+            </div>
+          ))}
+        </SubControls>
+      </SettingsRow>
+
+      <SettingsRow
+        title="Event style"
+        onReset={resetFor(['chat_events.event_style', 'cards'])}
+        description="Subs, gifts, bits and milestones as tinted cards, as a plain row with a ring, or as a plain row."
+        help="With Outline, Outline color sets the ring. Leave it on the default to follow the theme accent."
+      >
+        <div className="space-y-3">
+          <SegmentedSelect<'cards' | 'outline' | 'plain'>
+            fullWidth={IS_MOBILE}
+            value={chatEvents.event_style ?? 'cards'}
+            onChange={(event_style) => setEvents({ event_style })}
+            onPreview={setEventStyleHover}
+            options={[
+              { value: 'cards', label: 'Cards' },
+              { value: 'outline', label: 'Outline' },
+              { value: 'plain', label: 'Plain' },
+            ]}
+          />
+          {!livePreview && (
+            <EventRowPreview
+              design={cd}
+              events={{
+                ...chatEvents,
+                event_style: eventStyleHover ?? chatEvents.event_style,
+                event_animation: glintHover ?? chatEvents.event_animation,
+              }}
+            />
+          )}
+        </div>
+        {(chatEvents.event_style ?? 'cards') === 'outline' && (
+          <SubControls>
+            <SubControl
+              title="Outline color"
+              onReset={resetFor(['chat_events.event_outline_color', ''])}
+              control={
+                <ColorSwatch
+                  value={chatEvents.event_outline_color || '#9147ff'}
+                  onChange={(color) => setEvents({ event_outline_color: color })}
+                  tooltip="Outline color"
+                />
+              }
+            />
+          </SubControls>
+        )}
+      </SettingsRow>
+
+      <SettingsRow
+        title="Arrival effect"
+        onReset={resetFor(['chat_events.event_animation', 'none'])}
+        description="A short highlight when an event row lands: a sheen across it, a pulse, or a spark that runs around the edge."
+        help="Loop keeps the glint going; off plays it once as the row arrives."
+      >
+        <Dropdown<'none' | 'sheen' | 'pulse' | 'chase'>
+          value={chatEvents.event_animation ?? 'none'}
+          onChange={(event_animation) => setEvents({ event_animation })}
+          onPreview={setGlintHover}
+          className="w-full"
+          ariaLabel="Event glint"
+          options={[
+            { value: 'none', label: 'None' },
+            { value: 'sheen', label: 'Sheen' },
+            { value: 'pulse', label: 'Pulse' },
+            { value: 'chase', label: 'Chase' },
+          ]}
+        />
+        {(chatEvents.event_animation ?? 'none') !== 'none' && (
+          <SubControls>
+            <SubControl
+              title="Loop"
+              onReset={resetFor(['chat_events.event_animate_repeat', false])}
+              control={
+                <Toggle
+                  enabled={chatEvents.event_animate_repeat ?? false}
+                  onChange={() => setEvents({ event_animate_repeat: !(chatEvents.event_animate_repeat ?? false) })}
+                />
+              }
+            />
+          </SubControls>
+        )}
+      </SettingsRow>
+
+      <SettingsRow
+        title="Cheers"
+        onReset={resetFor(['chat_events.cheer_display', 'card'])}
+        description="Bits cheers as their own card with the cheer gem, or as an ordinary message with the cheermotes inline."
+      >
+        <SegmentedSelect<'card' | 'message'>
+          fullWidth={IS_MOBILE}
+          value={chatEvents.cheer_display ?? 'card'}
+          onChange={(cheer_display) => setEvents({ cheer_display })}
+          options={[
+            { value: 'card', label: 'Card' },
+            { value: 'message', label: 'Message' },
+          ]}
+        />
+      </SettingsRow>
+
+      <SettingsRow
+        title="Event text"
+        description="Your own sentence for each kind of event. Tokens in braces fill in from the event; if one is missing, the platform's wording is used."
+        help="Tokens: {username} {tier} {months} {years} {streak} {recipient} {count} {bits} {viewers} {channel} {platform} {time} {default}. Leave a box empty to keep the platform's wording."
+      >
+        <div className="flex flex-col gap-2 w-full">
+          {(['subscription', 'gift', 'cheer', 'milestone'] as ChatEventCategory[]).map((cat) => (
+            <label key={cat} className="flex flex-col gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-textMuted">
+                {EVENT_CATEGORIES.find((c) => c.id === cat)?.label ?? cat}
+              </span>
+              <input
+                type="text"
+                value={chatEvents.event_templates?.[cat] ?? ''}
+                placeholder={EVENT_TEMPLATE_EXAMPLES[cat]}
+                maxLength={200}
+                onChange={(e) =>
+                  setEvents({ event_templates: { ...chatEvents.event_templates, [cat]: e.target.value } })
+                }
+                className="glass-input w-full px-3 py-2 text-[13px] text-textPrimary placeholder:text-textMuted"
+              />
+            </label>
+          ))}
+        </div>
+      </SettingsRow>
+
+      <SettingsRow
+        title="Gift sub batches"
+        onReset={resetFor(['collapse_gift_subs', true], ['expand_gift_sub_recipients', true])}
+        description="One 'gifting N subs' row with the recipients attached when someone gifts a batch, instead of a row per gift."
+        help="Turn this off to see every gift as its own row."
+        control={
+          <Toggle
+            enabled={settings.collapse_gift_subs ?? true}
+            onChange={() =>
+              updateSettings({ ...settings, collapse_gift_subs: !(settings.collapse_gift_subs ?? true) })
+            }
+          />
+        }
+      >
+        {(settings.collapse_gift_subs ?? true) && (
+          <SubControls>
+            <SubControl
+              title="Show all recipients"
+              description="List every gifted viewer by default. Turn off to cap at 8 with a '+N more' button. Your own name is always highlighted."
+              onReset={resetFor(['expand_gift_sub_recipients', true])}
+              control={
+                <Toggle
+                  enabled={settings.expand_gift_sub_recipients ?? true}
+                  onChange={() =>
+                    updateSettings({
+                      ...settings,
+                      expand_gift_sub_recipients: !(settings.expand_gift_sub_recipients ?? true),
+                    })
+                  }
+                />
+              }
+            />
+          </SubControls>
+        )}
+      </SettingsRow>
+
+      <SettingsRow
+        title="Redemptions"
+        onReset={resetFor(['show_channel_point_redemptions', true])}
+        description="A chat row when someone redeems a channel point reward that does not post its own message, like a no-input reward."
+        help="Rewards that already post to chat are unaffected."
+        control={
+          <Toggle
+            enabled={settings.show_channel_point_redemptions ?? true}
+            onChange={() =>
+              updateSettings({
+                ...settings,
+                show_channel_point_redemptions: !(settings.show_channel_point_redemptions ?? true),
+              })
+            }
+          />
+        }
+      />
+
+      <SettingsRow
+        title="Redemption style"
+        onReset={resetFor(['chat_events.redemption_style', 'gradient'])}
+        description="How channel points messages, like Highlight My Message, stand out: a banded wash, one even tint, or a bar down the left side."
+        help="Redemption color sets the tint for all three."
+      >
+        <div className="space-y-3">
+          <SegmentedSelect<'gradient' | 'solid' | 'edge'>
+            fullWidth={IS_MOBILE}
+            value={chatEvents.redemption_style ?? 'gradient'}
+            onChange={(redemption_style) => setEvents({ redemption_style })}
+            onPreview={setRedemptionStyleHover}
+            options={[
+              { value: 'gradient', label: 'Gradient' },
+              { value: 'solid', label: 'Solid' },
+              { value: 'edge', label: 'Edge' },
+            ]}
+          />
+          <RedemptionRowPreview
+            design={cd}
+            events={{ ...chatEvents, redemption_style: redemptionStyleHover ?? chatEvents.redemption_style }}
+          />
+        </div>
+      </SettingsRow>
+
+      <SettingsRow
+        title="Redemption color"
+        onReset={resetFor(['chat_events.redemption_color', ''])}
+        description="The tint behind channel points messages, like Highlight My Message."
+        help="Until you pick one, they wear your theme's cyan and blue."
+      >
+        <ColorSwatch
+          value={chatEvents.redemption_color || '#6bffc0'}
+          onChange={(color) => setEvents({ redemption_color: color })}
+          tooltip="Redemption color"
+        />
+      </SettingsRow>
+    </SettingsSection>
+  );
+
+  const sections = (
     // The phones share one section gap; the desktop keeps its wider one.
     <div className={IS_MOBILE ? 'space-y-6' : 'space-y-8'}>
+      {page === 'events' && chatEventsSection}
+
       {/* Desktop only. This positions the MAIN app's chat panel (left / right /
           bottom / hidden) plus the hover-reveal that goes with it. The phone
           shell stacks the player over chat and has no edge to tuck against. */}
+      {show('layout') && (
+      <>
       {!hidePlacement && !IS_MOBILE && (
       <>
       <SettingsSection
@@ -1010,6 +1275,25 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           />
         </SettingsRow>
         <SettingsRow
+          title="Keep beside video"
+          onReset={resetFor(['fullscreen_chat.push_video', false])}
+          description="Shifts the video aside so full screen chat sits next to the stream instead of covering it. You can also drag the inner edge of full screen chat to resize it."
+          control={
+            <Toggle
+              enabled={settings.fullscreen_chat?.push_video ?? false}
+              onChange={() =>
+                updateSettings({
+                  ...settings,
+                  fullscreen_chat: {
+                    ...settings.fullscreen_chat,
+                    push_video: !(settings.fullscreen_chat?.push_video ?? false),
+                  },
+                })
+              }
+            />
+          }
+        />
+        <SettingsRow
           title="Auto-hide"
           onReset={resetFor(['fullscreen_chat.auto_hide', false])}
           description="Chat fades out with the player controls and comes back when you move the mouse. Off, it stays up until you put it away."
@@ -1030,6 +1314,8 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           }
         />
       </SettingsSection>
+      </>
+      )}
       </>
       )}
 
@@ -1087,8 +1373,8 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
                 onReset={resetFor(['fullscreen_chat.width', 340])}
                 control={
                   <InlineSlider
-                    value={Math.min(480, settings.fullscreen_chat?.width ?? 340)}
-                    min={240}
+                    value={Math.max(sideChatMin(IS_MOBILE), Math.min(480, settings.fullscreen_chat?.width ?? 340))}
+                    min={sideChatMin(IS_MOBILE)}
                     max={480}
                     step={20}
                     label="Landscape chat width"
@@ -1122,7 +1408,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsSection>
       )}
 
-      {caps.combined_chat && (
+      {show('input') && caps.combined_chat && (
         <SettingsSection
           id="settings-section-combined-chat"
           label="Combined Chat"
@@ -1201,7 +1487,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsSection>
       )}
 
-      {youtubeWatch && (
+      {show('events') && youtubeWatch && (
         <SettingsSection
           id="settings-section-youtube-chat"
           label="YouTube Chat"
@@ -1243,6 +1529,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsSection>
       )}
 
+      {show('events') && (
       <SettingsSection
         label="Polls & Predictions"
         description="The live cards at the top of chat while the streamer runs a poll or a prediction."
@@ -1325,6 +1612,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           )}
         </SettingsRow>
       </SettingsSection>
+      )}
 
       {/* The phone's Chats tab: your chats with no stream playing. Right after
           Polls & Predictions, in the iPhone page's order. */}
@@ -1347,15 +1635,29 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
       )}
 
       {/* After Polls & Predictions (and the phone's Chats Tab), in the iPhone page's order. */}
+      {show('events') && (
+      <>
       <SettingsSection
         label="Hype Train"
         description="The bar at the top of chat while a channel's hype train runs, and the confetti when it levels up."
       >
         <SettingsRow
+          title="Level-up confetti"
+          onReset={resetFor(['chat_design.hype_confetti', true])}
+          description="Throws confetti down chat whenever a hype train levels up. Turn off to disable confetti altogether."
+          control={
+            <Toggle
+              enabled={cd.hype_confetti}
+              onChange={() => setDesign({ hype_confetti: !cd.hype_confetti })}
+            />
+          }
+        />
+        {cd.hype_confetti && (
+        <SettingsRow
           title="Confetti cleanup"
           onReset={resetFor(['chat_design.confetti_auto_clear', false])}
           description="Confetti that lands on the message box fades away a few seconds after it settles. Off, it stays until you brush it away."
-          help="Each piece starts its own clock when it lands, so a new level-up never keeps older confetti around longer. You can still brush, tap or swipe it away before then."
+          help="Each piece starts its own clock when it lands, so a new level-up never keeps older confetti around longer. Set Delay to 0s to stop confetti from landing on the message box at all."
           control={
             <Toggle
               enabled={cd.confetti_auto_clear}
@@ -1374,7 +1676,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
                     min={CONFETTI_CLEAR_MIN_S}
                     max={CONFETTI_CLEAR_MAX_S}
                     label="Seconds confetti rests before it fades"
-                    format={(v) => `${v}s`}
+                    format={(v) => (v === 0 ? '0s (no landing)' : `${v}s`)}
                     onChange={(confetti_clear_seconds) => setDesign({ confetti_clear_seconds })}
                   />
                 }
@@ -1382,6 +1684,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
             </SubControls>
           )}
         </SettingsRow>
+        )}
       </SettingsSection>
 
       {/* After Hype Train, in the iPhone page's order. Desktop and Android draw this
@@ -1403,253 +1706,12 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           }
         />
       </SettingsSection>
+      </>
+      )}
 
-      <SettingsSection
-        id="settings-section-chat-events"
-        label="Chat Events"
-        description="What live channel activity shows while you watch. Turn any of these off to keep chat clean."
-      >
-        <SettingsRow
-          title="Redemptions"
-          onReset={resetFor(['show_channel_point_redemptions', true])}
-          description="A chat row when someone redeems a channel point reward that does not post its own message, like a no-input reward."
-          help="Rewards that already post to chat are unaffected."
-          control={
-            <Toggle
-              enabled={settings.show_channel_point_redemptions ?? true}
-              onChange={() =>
-                updateSettings({
-                  ...settings,
-                  show_channel_point_redemptions: !(settings.show_channel_point_redemptions ?? true),
-                })
-              }
-            />
-          }
-        />
+      {!page && chatEventsSection}
 
-        <SettingsRow
-          title="Redemption style"
-          onReset={resetFor(['chat_events.redemption_style', 'gradient'])}
-          description="How channel points messages, like Highlight My Message, stand out: a banded wash, one even tint, or a bar down the left side."
-          help="Redemption color sets the tint for all three."
-        >
-          <div className="space-y-3">
-            <SegmentedSelect<'gradient' | 'solid' | 'edge'>
-              fullWidth={IS_MOBILE}
-              value={chatEvents.redemption_style ?? 'gradient'}
-              onChange={(redemption_style) => setEvents({ redemption_style })}
-              onPreview={setRedemptionStyleHover}
-              options={[
-                { value: 'gradient', label: 'Gradient' },
-                { value: 'solid', label: 'Solid' },
-                { value: 'edge', label: 'Edge' },
-              ]}
-            />
-            <RedemptionRowPreview
-              design={cd}
-              events={{ ...chatEvents, redemption_style: redemptionStyleHover ?? chatEvents.redemption_style }}
-            />
-          </div>
-        </SettingsRow>
-
-        <SettingsRow
-          title="Redemption color"
-          onReset={resetFor(['chat_events.redemption_color', ''])}
-          description="The tint behind channel points messages, like Highlight My Message."
-          help="Until you pick one, they wear your theme's cyan and blue."
-        >
-          <ColorSwatch
-            value={chatEvents.redemption_color || '#6bffc0'}
-            onChange={(color) => setEvents({ redemption_color: color })}
-            tooltip="Redemption color"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="Gift sub batches"
-          onReset={resetFor(['collapse_gift_subs', true])}
-          description="One 'gifting N subs' row with the recipients attached when someone gifts a batch, instead of a row per gift."
-          help="Turn this off to see every gift as its own row."
-          control={
-            <Toggle
-              enabled={settings.collapse_gift_subs ?? true}
-              onChange={() =>
-                updateSettings({ ...settings, collapse_gift_subs: !(settings.collapse_gift_subs ?? true) })
-              }
-            />
-          }
-        />
-
-        {/* Desktop only: the phone's clip sheet plays the clip with no chat
-            replay beside it, so the switch would change nothing there. */}
-        {!IS_MOBILE && (
-          <SettingsRow
-            title="Clip chat replay"
-            onReset={resetFor(['clip_chat_replay', true])}
-            description="Shows the chat that was live while a clip was recorded, beside the clip."
-            help="Needs the original broadcast to still be up, so older clips may have no replay."
-            control={
-              <Toggle
-                enabled={settings.clip_chat_replay ?? true}
-                onChange={() =>
-                  updateSettings({ ...settings, clip_chat_replay: !(settings.clip_chat_replay ?? true) })
-                }
-              />
-            }
-          />
-        )}
-
-        <SettingsRow
-          title="Style"
-          onReset={resetFor(['chat_events.event_style', 'cards'])}
-          description="Subs, gifts, bits and milestones as tinted cards, as a plain row with a ring, or as a plain row."
-          help="With Outline, Outline color sets the ring. Leave it on the default to follow the theme accent."
-        >
-          <div className="space-y-3">
-            <SegmentedSelect<'cards' | 'outline' | 'plain'>
-              fullWidth={IS_MOBILE}
-              value={chatEvents.event_style ?? 'cards'}
-              onChange={(event_style) => setEvents({ event_style })}
-              onPreview={setEventStyleHover}
-              options={[
-                { value: 'cards', label: 'Cards' },
-                { value: 'outline', label: 'Outline' },
-                { value: 'plain', label: 'Plain' },
-              ]}
-            />
-            {!livePreview && (
-              <EventRowPreview
-                design={cd}
-                events={{
-                  ...chatEvents,
-                  event_style: eventStyleHover ?? chatEvents.event_style,
-                  event_animation: glintHover ?? chatEvents.event_animation,
-                }}
-              />
-            )}
-          </div>
-          {(chatEvents.event_style ?? 'cards') === 'outline' && (
-            <SubControls>
-              <SubControl
-                title="Outline color"
-                onReset={resetFor(['chat_events.event_outline_color', ''])}
-                control={
-                  <ColorSwatch
-                    value={chatEvents.event_outline_color || '#9147ff'}
-                    onChange={(color) => setEvents({ event_outline_color: color })}
-                    tooltip="Outline color"
-                  />
-                }
-              />
-            </SubControls>
-          )}
-        </SettingsRow>
-
-        <SettingsRow
-          title="Glint"
-          onReset={resetFor(['chat_events.event_animation', 'none'])}
-          description="A short highlight when an event row lands: a sheen across it, a pulse, or a spark that runs around the edge."
-          help="Loop keeps the glint going; off plays it once as the row arrives."
-        >
-          <Dropdown<'none' | 'sheen' | 'pulse' | 'chase'>
-            value={chatEvents.event_animation ?? 'none'}
-            onChange={(event_animation) => setEvents({ event_animation })}
-            onPreview={setGlintHover}
-            className="w-full"
-            ariaLabel="Event glint"
-            options={[
-              { value: 'none', label: 'None' },
-              { value: 'sheen', label: 'Sheen' },
-              { value: 'pulse', label: 'Pulse' },
-              { value: 'chase', label: 'Chase' },
-            ]}
-          />
-          {(chatEvents.event_animation ?? 'none') !== 'none' && (
-            <SubControls>
-              <SubControl
-                title="Loop"
-                onReset={resetFor(['chat_events.event_animate_repeat', false])}
-                control={
-                  <Toggle
-                    enabled={chatEvents.event_animate_repeat ?? false}
-                    onChange={() => setEvents({ event_animate_repeat: !(chatEvents.event_animate_repeat ?? false) })}
-                  />
-                }
-              />
-            </SubControls>
-          )}
-        </SettingsRow>
-
-        <SettingsRow
-          title="Cheers"
-          onReset={resetFor(['chat_events.cheer_display', 'card'])}
-          description="Bits cheers as their own card with the cheer gem, or as an ordinary message with the cheermotes inline."
-        >
-          <SegmentedSelect<'card' | 'message'>
-            fullWidth={IS_MOBILE}
-            value={chatEvents.cheer_display ?? 'card'}
-            onChange={(cheer_display) => setEvents({ cheer_display })}
-            options={[
-              { value: 'card', label: 'Card' },
-              { value: 'message', label: 'Message' },
-            ]}
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="Wording"
-          description="Your own sentence for each kind of event. Tokens in braces fill in from the event; if one is missing, the platform's wording is used."
-          help="Tokens: {username} {tier} {months} {years} {streak} {recipient} {count} {bits} {viewers} {channel} {platform} {time} {default}. Leave a box empty to keep the platform's wording."
-        >
-          <div className="flex flex-col gap-2 w-full">
-            {(['subscription', 'gift', 'cheer', 'milestone'] as ChatEventCategory[]).map((cat) => (
-              <label key={cat} className="flex flex-col gap-1">
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-textMuted">
-                  {EVENT_CATEGORIES.find((c) => c.id === cat)?.label ?? cat}
-                </span>
-                <input
-                  type="text"
-                  value={chatEvents.event_templates?.[cat] ?? ''}
-                  placeholder={EVENT_TEMPLATE_EXAMPLES[cat]}
-                  maxLength={200}
-                  onChange={(e) =>
-                    setEvents({ event_templates: { ...chatEvents.event_templates, [cat]: e.target.value } })
-                  }
-                  className="glass-input w-full px-3 py-2 text-[13px] text-textPrimary placeholder:text-textMuted"
-                />
-              </label>
-            ))}
-          </div>
-        </SettingsRow>
-
-        <SettingsRow
-          title="Platforms"
-          onReset={resetFor(['chat_events.hidden_provider_events', []])}
-          description="Turn event kinds off per platform."
-        >
-          {/* The same rule and indent as the other switch lists, one titled
-              group per platform. */}
-          <SubControls>
-            {(Object.keys(PROVIDER_EVENT_CATEGORIES) as Array<keyof typeof PROVIDER_EVENT_CATEGORIES>).filter(canWatch).map((provider) => (
-              <div key={provider} className="w-full space-y-2">
-                <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-textPrimary">
-                  <ProviderMark provider={provider} size={13} />
-                  {PROVIDER_LABELS[provider] ?? provider}
-                </div>
-                <SwitchList
-                  items={(PROVIDER_EVENT_CATEGORIES[provider] ?? []).map((cat) => ({
-                    id: `${provider}:${cat}`,
-                    label: PROVIDER_CATEGORY_LABELS[provider]?.[cat] ?? EVENT_CATEGORIES.find((c) => c.id === cat)?.label ?? cat,
-                  }))}
-                  isOn={(key) => !hiddenEvents.includes(key)}
-                  onToggle={toggleHiddenEvent}
-                />
-              </div>
-            ))}
-          </SubControls>
-        </SettingsRow>
-      </SettingsSection>
-
+      {show('events') && (
       <SettingsSection
         label="Pinned Messages"
         description="How a pinned message shows at the top of chat."
@@ -1684,7 +1746,10 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           </SubControls>
         </SettingsRow>
       </SettingsSection>
+      )}
 
+      {show('layout') && (
+      <>
       <SettingsSection
         label="Message Layout"
         description="Spacing, text size, animation and timestamps."
@@ -1842,9 +1907,9 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsRow>
 
         <SettingsRow
-          title={`History opacity: ${cd.backfill_opacity ?? 100}%`}
+          title={`Older messages: ${cd.backfill_opacity ?? 100}%`}
           onReset={resetFor(['chat_design.backfill_opacity', 100])}
-          description="Dim the scrollback that loads when you join a chat, so live messages stand out."
+          description="Dim the older messages that load when you join a chat, so live messages stand out."
         >
           <input
             type="range"
@@ -2082,9 +2147,9 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsRow>
 
         <SettingsRow
-          title="Badges before +N"
+          title="Collapse badges"
           onReset={resetFor(['chat_design.badge_fold_limit', 0])}
-          description="Add-on badges past this many fold into a +N you can hover (tap on phones) to see. Twitch's own badges always show."
+          description="Collapse add-on badges past this limit into a +N pill you can hover (tap on phones) to see. Twitch's own badges always show."
           help="The +N wears a foil by how many add-on badges someone has in all, whatever this is set to: silver from 2, gold from 3, cosmos from 5, and rainbow from 8."
         >
           <div className="space-y-3">
@@ -2249,7 +2314,12 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           }
         />
       </SettingsSection>
+      {page === 'layout' && <UserOverridesSettings />}
+      </>
+      )}
 
+      {show('highlights') && (
+      <>
       <SettingsSection
         label="Mentions & Replies"
         description="How a message that mentions you, and a reply, stand out, and how an @name reads in chat."
@@ -2449,12 +2519,33 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
                 />
               }
             />
+            {(cd.mention_hold ?? false) && (
+              <SubControl
+                title="Fill"
+                onReset={resetFor(['chat_design.mention_fill_style', 'wash'])}
+                control={
+                  <SegmentedSelect<'wash' | 'solid'>
+                    value={cd.mention_fill_style ?? 'wash'}
+                    onChange={(mention_fill_style) => setDesign({ mention_fill_style })}
+                    options={[
+                      { value: 'wash', label: 'Fade' },
+                      { value: 'solid', label: 'Full fill' },
+                    ]}
+                  />
+                }
+              />
+            )}
           </SubControls>
           {!livePreview && (
             <div className="pt-3">
               <MentionRowPreview
                 design={cd}
                 hold={cd.mention_hold ?? false}
+                fillStyle={
+                  cd.mention_fill_style === 'solid' || settings.chat_highlights?.appearance?.display_style === 'solid'
+                    ? 'solid'
+                    : 'wash'
+                }
                 opacity={settings.chat_highlights?.appearance?.opacity ?? 20}
                 mentionColor={cd.mention_color ?? '#ff4444'}
                 replyColor={cd.reply_color ?? '#ff6b6b'}
@@ -2570,7 +2661,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsRow>
 
         <SettingsRow
-          title="Context"
+          title="Reply preview"
           onReset={resetFor(['chat_design.reply_style', 'full'])}
           description="How a reply shows the message it answers: a context line above it, an @name at the start, or nothing."
         >
@@ -2586,13 +2677,27 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           />
         </SettingsRow>
       </SettingsSection>
+      {page === 'highlights' && (
+        <>
+          <HighlightAppearanceSettings livePreview={livePreview} />
+          <BuiltInHighlightsSettings />
+          <HighlightPhrasesSettings />
+          <UserHighlightsSettings />
+          <BadgeHighlightsSettings />
+          <CustomSoundsSettings />
+        </>
+      )}
+      </>
+      )}
 
+      {show('layout') && (
+      <>
       <SettingsSection
         label="Links"
         description="How links in chat look, and which sites expand into a preview card on their own."
       >
         <SettingsRow
-          title="Style"
+          title="Link previews"
           onReset={resetFor(['chat_design.link_previews', true], ['chat_design.link_preview_keep_link', false])}
           description="Off keeps links as plain text, Card + Link adds a preview card under the link, and Clean shows only the card."
           help={
@@ -3003,7 +3108,11 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           )}
         </SettingsRow>
       </SettingsSection>
+      </>
+      )}
 
+      {show('input') && (
+      <>
       <SettingsSection
         label="Chat Input"
         description="Small conveniences in the box where you type, and which buttons sit around it."
@@ -3123,6 +3232,32 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
             />
           }
         />
+        {!IS_MOBILE && (
+          <SettingsRow
+            title="Match chat font size"
+            onReset={resetFor(['chat_input.match_chat_font_size', false])}
+            description="Scales the message box text to match your chat font size instead of staying at 14px."
+            control={
+              <Toggle
+                enabled={settings.chat_input?.match_chat_font_size ?? false}
+                onChange={() => setInput({ match_chat_font_size: !(settings.chat_input?.match_chat_font_size ?? false) })}
+              />
+            }
+          />
+        )}
+        {!IS_MOBILE && (
+          <SettingsRow
+            title="Emote preview in message box"
+            onReset={resetFor(['chat_input.show_emote_preview', true])}
+            description="Shows recognized emotes in a compact strip above the message box as you type so you can confirm they matched before sending."
+            control={
+              <Toggle
+                enabled={settings.chat_input?.show_emote_preview ?? true}
+                onChange={() => setInput({ show_emote_preview: !(settings.chat_input?.show_emote_preview ?? true) })}
+              />
+            }
+          />
+        )}
         <SettingsRow
           title="Hide emote button"
           onReset={resetFor(['chat_input.hide_emote_button', false])}
@@ -3219,7 +3354,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           the command palette, neither of which is platform-aware, so changing
           the desktop copy here would silently desync three files. */}
       <SettingsSection
-        label="Tab Completion"
+        label="Autocomplete"
         // A phone has no Tab key: it shows the iPhone page's name, while
         // search and the glyph table still find the section by its label.
         shownLabel={IS_MOBILE ? 'Suggestions' : undefined}
@@ -3241,7 +3376,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           help={
             IS_MOBILE
               ? 'Only after a colon: a plain word gets no suggestions. Start it with a colon, like :lul, to see matching emotes, or with @ to see chatters.'
-              : 'Style: Carousel puts the best match straight into your message, and each Tab after that swaps in the next one (Shift+Tab goes back; on an empty spot it starts with your favorites and this channel\'s emotes). List opens every emote you can use with where it comes from; Tab or the arrows move, Enter inserts, Esc closes. Matching: Starts With needs the emote to begin with what you typed, Contains matches anywhere in the name. The : list always looks inside names, so :love finds vulpLove.'
+              : 'Style: Carousel puts the best match straight into your message, and each Tab after that swaps in the next one (Shift+Tab goes back; on an empty spot it starts with your favorites and this channel\'s emotes). List opens every emote you can use with where it comes from; arrows move, Tab or Enter inserts, Esc closes. Matching: Starts With needs the emote to begin with what you typed, Contains matches anywhere in the name. The : list and Suggest while typing always look anywhere inside names, so peepo finds widepeepoHappy.'
           }
           control={
             <Toggle
@@ -3316,15 +3451,32 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsRow>
         {!IS_MOBILE && (
           <SettingsRow
-            title="Colon list"
+            title="Colon emotes"
             onReset={resetFor(['chat_input.emote_colon_search_enabled', true])}
-            description="Type a colon and a letter to see every emote you can use and where it comes from."
+            description="Type : and a letter to open the emote menu and see where each emote comes from."
             control={
               <Toggle
                 enabled={settings.chat_input?.emote_colon_search_enabled ?? true}
                 onChange={() =>
                   setInput({
                     emote_colon_search_enabled: !(settings.chat_input?.emote_colon_search_enabled ?? true),
+                  })
+                }
+              />
+            }
+          />
+        )}
+        {!IS_MOBILE && (
+          <SettingsRow
+            title="Suggest while typing"
+            onReset={resetFor(['chat_input.emote_suggest_on_type', false])}
+            description="Shows matching emotes as soon as you type 3+ letters of an emote name (start or middle), without needing : first. Press Tab to complete."
+            control={
+              <Toggle
+                enabled={settings.chat_input?.emote_suggest_on_type ?? false}
+                onChange={() =>
+                  setInput({
+                    emote_suggest_on_type: !(settings.chat_input?.emote_suggest_on_type ?? false),
                   })
                 }
               />
@@ -3389,7 +3541,11 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
             )}
         </SettingsRow>
       </SettingsSection>
+      </>
+      )}
 
+      {show('events') && (
+      <>
       <SettingsSection
         label="Channel Points"
         description="Bonus chest pickup on the channel you are watching."
@@ -3450,7 +3606,10 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           }
         />
       </SettingsSection>
+      </>
+      )}
 
+      {show('input') && (
       <SettingsSection
         label="Chat Behavior"
         description={
@@ -3543,7 +3702,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         />
 
         <SettingsRow
-          title={`Scrollback: ${scrollback} messages`}
+          title={`Message history: ${scrollback} messages`}
           onReset={resetFor(['chat_render.message_buffer_cap', 100]) && (() => scrollbackDraft.write(100))}
           description={
             IS_MOBILE
@@ -3561,9 +3720,29 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
             className="w-full accent-accent cursor-pointer"
           />
         </SettingsRow>
-      </SettingsSection>
 
-      {caps.chat_dock && (
+        {/* Desktop only: the phone's clip sheet plays the clip with no chat
+            replay beside it, so the switch would change nothing there. */}
+        {!IS_MOBILE && (
+          <SettingsRow
+            title="Clip chat replay"
+            onReset={resetFor(['clip_chat_replay', true])}
+            description="Shows the chat that was live while a clip was recorded, beside the clip."
+            help="Needs the original broadcast to still be up, so older clips may have no replay."
+            control={
+              <Toggle
+                enabled={settings.clip_chat_replay ?? true}
+                onChange={() =>
+                  updateSettings({ ...settings, clip_chat_replay: !(settings.clip_chat_replay ?? true) })
+                }
+              />
+            }
+          />
+        )}
+      </SettingsSection>
+      )}
+
+      {show('layout') && caps.chat_dock && !hidePlacement && (
         <SettingsSection
           label="Docked Chats"
           description="Chats you keep open beside the stream, and how you switch between them."
@@ -3585,13 +3764,15 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsSection>
       )}
 
+      {show('highlights') && (
+      <>
       <SettingsSection
         id="settings-section-repeated-messages"
         label="Repeated Messages"
         description="When several people post the same thing at once, fold the run into one row with a count instead of repeating it down the whole chat."
       >
         <SettingsRow
-          title="Mode"
+          title="Collapse repeats"
           onReset={resetFor(['message_repeat.mode', 'off'])}
           description={
             repeatMode === 'collapse'
@@ -3710,7 +3891,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
           }
         />
         <SettingsRow
-          title="Everywhere"
+          title="Hidden everywhere"
           description="Messages from these names never appear, on any platform. Add someone here, or from their user card in chat."
         >
           <HiddenNameEditor
@@ -3721,7 +3902,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsRow>
         {perChannelHidden.length > 0 && (
           <SettingsRow
-            title="Per channel"
+            title="Hidden per channel"
             description="Added from user cards while watching. Removing a name shows their messages again in that channel."
           >
             <div className="flex flex-col gap-2 w-full">
@@ -3864,13 +4045,15 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
         </SettingsRow>
       </SettingsSection>
       )}
+      </>
+      )}
 
       {/* Desktop only, and the WHOLE section, not just the row: it holds one
           setting, so guarding the row alone would leave a titled section with
           nothing in it. `user_card_opens_messages` is read solely by
           UserProfileCard.tsx; the phone opens its own UserProfileSheet, which
           never consults it, so the toggle did nothing on Android. */}
-      {!IS_MOBILE && (
+      {show('layout') && !IS_MOBILE && (
       <SettingsSection
         id="settings-section-user-cards"
         label="User Cards"
@@ -3915,7 +4098,7 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
 
       {/* Desktop only. Writes .log files into a folder the user picks, and there
           is no user-visible folder to point at on Android. */}
-      {!IS_MOBILE && (
+      {show('input') && !IS_MOBILE && (
       <SettingsSection
         label="Chat Logging"
         description="Keep a text copy of chat on your disk, for searching later or feeding another tool."
@@ -3996,38 +4179,39 @@ const ChatSettings = ({ hidePlacement = false }: { hidePlacement?: boolean } = {
       </SettingsSection>
       )}
 
-      <HighlightAppearanceSettings livePreview={livePreview} />
-      <CustomSoundsSettings />
+      {!page && (
+        <>
+          <HighlightAppearanceSettings livePreview={livePreview} />
+          <CustomSoundsSettings />
+          <HighlightPhrasesSettings />
+          <BuiltInHighlightsSettings />
+          <UserHighlightsSettings />
+          <BadgeHighlightsSettings />
+        </>
+      )}
 
-      <HighlightPhrasesSettings />
+      {show('input') && (
+        <>
+          <ChatBurstSettings />
+          <UserCommandsSettings />
+          <RemindersSettings />
+        </>
+      )}
 
-      <BuiltInHighlightsSettings />
-
-      <UserHighlightsSettings />
-
-      <BadgeHighlightsSettings />
-
-      <ChatBurstSettings />
-
-      <UserCommandsSettings />
-
-      <RemindersSettings />
-
-
-      <UserOverridesSettings />
+      {!page && <UserOverridesSettings />}
     </div>
   );
 
   // Settings' Chat tab on desktop: the page grows like the overlay studio and a
   // real chat column stays pinned beside the settings, so every look change
   // shows as chat draws it. The chat-only window and the phone keep one column.
-  if (!livePreview) return page;
+  if (!livePreview) return sections;
   return (
     <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(320px,402px)]">
       <aside className="xl:sticky xl:top-2 xl:order-2">
         <LiveChatPreview />
       </aside>
-      <div className="min-w-0 xl:order-1">{page}</div>
+      <div className="min-w-0 xl:order-1">{sections}</div>
     </div>
   );
 };

@@ -200,7 +200,7 @@ static JOIN_WINDOW: once_cell::sync::Lazy<std::sync::Mutex<JoinWindow>> =
     once_cell::sync::Lazy::new(Default::default);
 
 /// Wait for room in the JOIN window, then claim it.
-async fn take_join_slot() {
+pub(crate) async fn take_join_slot() {
     loop {
         let wait = match JOIN_WINDOW.lock() {
             Ok(mut w) => match w.claim(mono_ms()) {
@@ -340,6 +340,7 @@ async fn confirm_join(key: &str) {
         record_lifecycle(&format!("JOIN #{} confirmed", key));
         // A reward that asks for text reaches chat with only its id.
         crate::services::channel_rewards::note_chat_joined(key);
+        crate::services::chat_restriction::on_join(key);
         // Other viewers' redemptions reach this room even with no stream playing.
         crate::services::chat_room_redemptions::nudge();
     }
@@ -359,6 +360,8 @@ async fn confirm_join_if_pending(key: &str) {
 async fn tracker_forget(key: &str) {
     let mut t = get_join_tracker().lock().await;
     t.forget(key);
+    #[cfg(target_os = "android")]
+    crate::services::chat_restriction::cancel_ban_joins(Some(key));
     refresh_join_hint(&t);
     crate::services::chat_room_redemptions::nudge();
 }
@@ -366,6 +369,8 @@ async fn tracker_forget(key: &str) {
 async fn tracker_clear() {
     let mut t = get_join_tracker().lock().await;
     t.clear();
+    #[cfg(target_os = "android")]
+    crate::services::chat_restriction::cancel_ban_joins(None);
     refresh_join_hint(&t);
 }
 
@@ -2946,6 +2951,9 @@ impl IrcService {
             let room = extract_channel_from_irc_line(&enhanced_message);
             let table_generation = room.as_deref().map_or(0, crate::services::emote_restamp::generation);
             if let Some(mut chat_msg) = Self::parse_live_privmsg(&enhanced_message, read_at_ms) {
+                if !chat_msg.metadata.is_from_shared_chat {
+                    crate::services::chat_restriction::on_live_message(&chat_msg.channel, &chat_msg.user_id, &chat_msg.timestamp);
+                }
                 if let Some(room) = room.as_deref() {
                     crate::services::emote_restamp::remember(room, &enhanced_message, table_generation);
                 }
@@ -2968,10 +2976,25 @@ impl IrcService {
 
                 // Receiving a channel message proves its JOIN landed — the
                 // strongest, cheapest ack signal for the tracker.
-                confirm_join_if_pending(
-                    chat_msg.channel.trim_start_matches('#').to_lowercase().as_str(),
-                )
-                .await;
+                let ch_key = chat_msg.channel.trim_start_matches('#').to_lowercase();
+                confirm_join_if_pending(ch_key.as_str()).await;
+
+                // Learn the connected account's authoritative channel badges from
+                // their own PRIVMSG echoes (SN-762): Twitch USERSTATE often sends
+                // `moderator/1` for a Lead Moderator whereas PRIVMSG carries the
+                // real `lead_moderator/1` badge.
+                if let Some((own_login, own_id)) = ChatRules::own_identity() {
+                    let is_own = (!own_id.is_empty() && own_id == chat_msg.user_id)
+                        || (!own_login.is_empty() && own_login.eq_ignore_ascii_case(&chat_msg.username));
+                    if is_own {
+                        if let Some(raw_badges) = Self::extract_tag_value(enhanced_message, "badges") {
+                            let ordered = crate::models::chat_layout::order_twitch_badge_tag(&raw_badges);
+                            if !ordered.is_empty() {
+                                get_user_badges_cache().lock().await.insert(ch_key.clone(), ordered);
+                            }
+                        }
+                    }
+                }
 
                 // Rule engine: ignores, highlights, mentions, saved filters,
                 // history ring. One snapshot read, stamps onto metadata. An
@@ -3168,7 +3191,13 @@ impl IrcService {
             // Extract badges from USERSTATE and cache them per channel
             if let Some(badges) = Self::extract_tag_value(trimmed, "badges") {
                 // In chat order, so rows built or repainted from it match everyone else's.
-                let badges = crate::models::chat_layout::order_twitch_badge_tag(&badges);
+                let ordered = crate::models::chat_layout::order_twitch_badge_tag(&badges);
+                let badges = if let Some(ref ch) = channel_name {
+                    let existing = get_user_badges_cache().lock().await.get(ch).cloned();
+                    merge_own_userstate_badges(existing.as_deref(), &ordered)
+                } else {
+                    ordered
+                };
                 debug!(
                     "[IRC Chat] Caching user badges from USERSTATE for {:?}: {}",
                     channel_name, badges
@@ -3259,6 +3288,16 @@ impl IrcService {
                 // A timeout or ban of one of your accounts holds it there.
                 let seconds = clear.ban_duration_secs.map(|s| i64::try_from(s).unwrap_or(i64::MAX));
                 crate::services::account_automations::on_clearchat(ch, clear.target_user_id.as_deref(), seconds);
+                {
+                    // A deletion mirrored from a partner's shared chat does not
+                    // restrict the chatter in the room where we saw the copy.
+                    let source = Self::extract_tag_value(trimmed, "source-room-id");
+                    if source.is_none() || source == Self::extract_tag_value(trimmed, "room-id") {
+                        let sent = Self::extract_tag_value(trimmed, "tmi-sent-ts")
+                            .and_then(|s| s.parse::<i64>().ok()).unwrap_or(read_at_ms);
+                        crate::services::chat_restriction::on_clearchat(ch, clear.target_user_id.as_deref(), clear.ban_duration_secs, sent, read_at_ms);
+                    }
+                }
                 // A timeout or ban ends that chatter's pins there; a full clear ends the chat's.
                 let target = (clear.target_user_id.is_some() || clear.target_user.is_some())
                     .then(|| (clear.target_user_id.as_deref().unwrap_or(""), clear.target_user.as_deref().unwrap_or("")));
@@ -3281,6 +3320,11 @@ impl IrcService {
                 // reads a timeout's seconds from the notice text.
                 let text = line_trailing(trimmed).unwrap_or("");
                 crate::services::account_automations::on_notice(&ch, id, text);
+                if matches!(id, "msg_timedout" | "msg_banned") {
+                    if let Some((_, viewer)) = ChatRules::own_identity() {
+                        crate::services::chat_restriction::on_refusal(&ch, &viewer, id, text);
+                    }
+                }
                 // A send refused because of a warning locks the box behind
                 // its Acknowledge button.
                 if crate::services::chat_warning::is_warned_refusal(Some(id), None) {
@@ -3684,6 +3728,12 @@ impl IrcService {
             }
         };
 
+        if let Some((_, account_id)) = get_own_identity().lock().await.as_ref() {
+            if let Some(reason) = crate::services::chat_restriction::refusal(&channel, account_id) {
+                return Err(anyhow::anyhow!(reason));
+            }
+        }
+
         // A window's JS store can believe it's JOINed while Rust's
         // `current_channels` no longer contains the channel (state lost across
         // a bridge restart, or a racing PART). Re-JOIN defensively when the
@@ -3843,6 +3893,19 @@ impl IrcService {
         replay_channel_state(&key).await;
 
         Ok(())
+    }
+
+    /// Twitch can evict a banned viewer while this room is still desired.
+    /// Reattach the existing subscription once the confirmed lift is current.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) async fn rejoin_after_ban(room: &str, current: impl FnOnce() -> bool) {
+        let Some(writer) = get_irc_writer().lock().await.clone() else { return };
+        take_join_slot().await;
+        let mut wire = writer.lock().await;
+        if !get_current_channels().lock().await.contains(room) || !current() { return; }
+        if let Err(error) = wire.send_line(&format!("JOIN #{room}\r\n")).await {
+            debug!("[IRC Chat] rejoin after unban in #{room}: {error}");
+        }
     }
 
     /// Send the IRC JOIN for `key` (lowercase) and set up its per-channel
@@ -6676,6 +6739,33 @@ fn redemption_message(r: &RedemptionRow, segments: Vec<MessageSegment>, timestam
     msg
 }
 
+/// Merge a newly arrived `USERSTATE` badge tag with the cached badges for that
+/// channel. Twitch `USERSTATE` frequently reports `moderator/1` for a Lead
+/// Moderator whereas `PRIVMSG` reports `lead_moderator/1` (SN-762). If the
+/// cache already knows `lead_moderator/<v>` and `USERSTATE` still says the user
+/// is a `moderator/<v>` (without `lead_moderator/`), preserve the Lead
+/// Moderator badge; if `USERSTATE` drops `moderator/` altogether (unmodded),
+/// accept the downgrade.
+fn merge_own_userstate_badges(existing: Option<&str>, incoming_userstate: &str) -> String {
+    let Some(lead_token) = existing
+        .and_then(|e| e.split(',').find(|tok| tok.starts_with("lead_moderator/")))
+    else {
+        return incoming_userstate.to_string();
+    };
+    if incoming_userstate.split(',').any(|tok| tok.starts_with("lead_moderator/")) {
+        return incoming_userstate.to_string();
+    }
+    let has_mod = incoming_userstate.split(',').any(|tok| tok.starts_with("moderator/"));
+    if !has_mod {
+        return incoming_userstate.to_string();
+    }
+    let merged: Vec<&str> = incoming_userstate
+        .split(',')
+        .map(|tok| if tok.starts_with("moderator/") { lead_token } else { tok })
+        .collect();
+    crate::models::chat_layout::order_twitch_badge_tag(&merged.join(","))
+}
+
 /// The badges a sent row carries: the channel's USERSTATE badges from the
 /// connection's cache when the sender is the connected account and the cache
 /// has them, else whatever the page passed.
@@ -8874,5 +8964,32 @@ mod command_by_token_tests {
         assert_eq!(busy.len(), PENDING_PER_CHANNEL);
         // The busy channel lost its own oldest, in order.
         assert_eq!(&*busy[0].text, "b50");
+    }
+
+    #[test]
+    fn userstate_moderator_does_not_downgrade_cached_lead_moderator() {
+        assert_eq!(
+            merge_own_userstate_badges(
+                Some("lead_moderator/1,subscriber/12"),
+                "moderator/1,subscriber/12,turbo/1",
+            ),
+            "lead_moderator/1,subscriber/12,turbo/1"
+        );
+        // Unmodded in USERSTATE: do not keep lead_moderator.
+        assert_eq!(
+            merge_own_userstate_badges(
+                Some("lead_moderator/1,subscriber/12"),
+                "subscriber/12",
+            ),
+            "subscriber/12"
+        );
+        // Regular mod stays regular mod.
+        assert_eq!(
+            merge_own_userstate_badges(
+                Some("moderator/1,subscriber/12"),
+                "moderator/1,subscriber/12",
+            ),
+            "moderator/1,subscriber/12"
+        );
     }
 }

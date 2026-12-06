@@ -44,10 +44,13 @@ import type { OverlayStyle } from './overlayConfig';
 // the rare CS2 'cologne-chrome' render kind (no MajorCologneChrome on a broadcast).
 const toOverlayAtmosphere = (atm: Atmosphere | null | undefined): OverlayAtmosphere | null => {
   if (!atm || atm.kind === 'cologne-chrome') return null;
+  const isNookmas = atm.kind === 'nookmas-scene';
   return {
-    baseColor: atm.baseColor,
-    baseLayers: atm.baseLayers,
+    kind: atm.kind,
+    baseColor: isNookmas ? 'transparent' : atm.baseColor,
+    baseLayers: isNookmas ? undefined : atm.baseLayers,
     image: atm.image,
+    imagePosition: isNookmas && atm.image ? 'right bottom' : undefined,
     layers: atm.layers,
     layers2: atm.layers2,
     chatEdge: atm.chatEdge,

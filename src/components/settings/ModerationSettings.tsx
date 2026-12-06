@@ -52,7 +52,8 @@ const EDGE_DESCRIPTION: Record<ModEdge, string> = {
 const ModerationSettings = () => {
   // The page grows like Chat's to make room for the pinned preview.
   useRequestSettingsWide(!IS_MOBILE);
-  const { settings, updateSettings } = useAppStore();
+  const settings = useAppStore((s) => s.settings);
+  const { updateSettings } = useAppStore.getState();
   const mod = settings.moderation ?? {};
   const confirmBans = mod.confirm_bans ?? false;
   const resetFor = useSettingReset();
@@ -150,7 +151,7 @@ const ModerationSettings = () => {
         description="Ban, time out or delete straight from a message. Only in channels where you are a mod or the broadcaster, and never against yourself, the channel owner, or other moderators unless it is your channel."
       >
         <SettingsRow
-          title="Message edge"
+          title="Quick mod"
           onReset={
             defaultsLoaded && modEdge !== defaultEdge ? () => writeModGestures(defaultEdge, hoverButtons) : undefined
           }
@@ -289,7 +290,7 @@ const ModerationSettings = () => {
 
       <SettingsSection
         id="settings-section-mod-reasons"
-        label="Reasons"
+        label="Mod Reasons"
         description="What gets recorded against a ban or timeout. Twitch shows these in the channel's mod view."
       >
         <SettingsRow

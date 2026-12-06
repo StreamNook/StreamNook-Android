@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { streamProvider } from '../utils/streamProvider';
 import { favoriteIdOf } from '../utils/favorites';
 import { favoriteRefOf, isFavoriteNow, setFavoriteChannel } from '../utils/favoriteDoor';
@@ -14,14 +15,43 @@ import { addToCustomDictionary } from '../utils/spellcheck';
 import { Tooltip } from './ui/Tooltip';
 import { gridRefusal } from '../types/providers';
 import { LiveAlertMenuRow } from './LiveAlertMenuRow';
+import { useT } from '../i18n';
 
+/** Thin shell so closed StreamContextMenu holds zero AppStore / multiNookStore subscriptions. */
 export const StreamContextMenu: React.FC = () => {
-    const { isOpen, x, y, stream, inputElement, selectionText, menuType, spellStatus, spell, isFollowing, isCheckingFollow, closeMenu, toggleFollow } = useContextMenuStore();
-    // The whole store, so the Favorite row's label (read during render below)
-    // follows every change it reads.
-    const { setProfileModalUser } = useAppStore();
-    const hiddenChannels = useAppStore((s) => s.settings.hidden_channels);
-    const { addSlot, slots } = usemultiNookStore();
+    const isOpen = useContextMenuStore((s) => s.isOpen);
+    if (!isOpen) return null;
+    return <StreamContextMenuOpen />;
+};
+
+const StreamContextMenuOpen: React.FC = () => {
+    const t = useT();
+    const { closeMenu, toggleFollow } = useContextMenuStore.getState();
+    const { isOpen, x, y, stream, inputElement, selectionText, menuType, spellStatus, spell, isFollowing, isCheckingFollow } = useContextMenuStore(
+        useShallow((s) => ({
+            isOpen: s.isOpen,
+            x: s.x,
+            y: s.y,
+            stream: s.stream,
+            inputElement: s.inputElement,
+            selectionText: s.selectionText,
+            menuType: s.menuType,
+            spellStatus: s.spellStatus,
+            spell: s.spell,
+            isFollowing: s.isFollowing,
+            isCheckingFollow: s.isCheckingFollow,
+        })),
+    );
+    const { setProfileModalUser } = useAppStore.getState();
+    // Subscribe only to favorite/hidden slices that drive menu labels while open.
+    const { hiddenChannels } = useAppStore(
+        useShallow((s) => ({
+            hiddenChannels: s.settings.hidden_channels,
+            favoriteStreamers: s.settings.favorite_streamers,
+        })),
+    );
+    const { addSlot } = usemultiNookStore.getState();
+    const slots = usemultiNookStore((s) => s.slots);
     
     const menuRef = useRef<HTMLDivElement>(null);
     const [copied, setCopied] = useState(false);
@@ -172,7 +202,7 @@ export const StreamContextMenu: React.FC = () => {
                     {spellStatus === 'checking' && (
                         <div className="flex items-center gap-2 px-2 py-2 text-sm font-medium text-textMuted">
                             <Loader2 size={16} className="animate-spin" />
-                            <span>Checking spelling...</span>
+                            <span>{t('ctx-checking-spelling')}</span>
                         </div>
                     )}
                     {spellStatus === 'ready' && spell && (
@@ -189,27 +219,27 @@ export const StreamContextMenu: React.FC = () => {
                             ))}
                             <button onClick={handleAddToDictionary} className={rowClass}>
                                 <BookPlus size={16} />
-                                <span>Add to dictionary</span>
+                                <span>{t('ctx-add-dictionary')}</span>
                             </button>
                             <div className="h-px bg-white/[0.06] my-1 mx-2" />
                         </>
                     )}
                     <button onClick={handleCut} className={rowClass}>
                         <Scissors size={16} />
-                        <span>Cut</span>
+                        <span>{t('ctx-cut')}</span>
                     </button>
                     <button onClick={handleCopy} className="flex items-center gap-2 px-2 py-2 rounded-lg text-sm font-medium text-textSecondary hover:text-white hover:bg-white/[0.06] transition-all">
                         <Copy size={16} />
-                        <span>Copy</span>
+                        <span>{t('ctx-copy')}</span>
                     </button>
                     <button onClick={handlePaste} className="flex items-center gap-2 px-2 py-2 rounded-lg text-sm font-medium text-textSecondary hover:text-white hover:bg-white/[0.06] transition-all">
                         <ClipboardPaste size={16} />
-                        <span>Paste</span>
+                        <span>{t('ctx-paste')}</span>
                     </button>
                     <div className="h-px bg-white/[0.06] my-1 mx-2" />
                     <button onClick={handleSelectAll} className="flex items-center gap-2 px-2 py-2 rounded-lg text-sm font-medium text-textSecondary hover:text-white hover:bg-white/[0.06] transition-all">
                         <Type size={16} />
-                        <span>Select All</span>
+                        <span>{t('ctx-select-all')}</span>
                     </button>
                 </div>
             </div>
@@ -254,7 +284,7 @@ export const StreamContextMenu: React.FC = () => {
                 >
                     <button onClick={handleCopy} className="flex items-center gap-2 px-2 py-2 rounded-lg text-sm font-medium text-textSecondary hover:text-white hover:bg-white/[0.06] transition-all">
                         <Copy size={16} />
-                        <span>Copy</span>
+                        <span>{t('ctx-copy')}</span>
                     </button>
                 </div>
             </div>
@@ -439,7 +469,7 @@ export const StreamContextMenu: React.FC = () => {
                             {stream.user_name}
                         </span>
                         <span className="text-[10px] text-textMuted uppercase tracking-wider block mt-0.5 group-hover:text-accent/70 transition-colors">
-                            View Profile
+                            {t('ctx-view-profile')}
                         </span>
                     </div>
                     <User size={14} className="text-textMuted group-hover:text-accent transition-colors" />
@@ -447,7 +477,7 @@ export const StreamContextMenu: React.FC = () => {
 
                 {/* Add to MultiNook */}
                 <Tooltip
-                    content={providerRefusal ?? (hasRoomForMultiNook ? '' : 'The grid is full')}
+                    content={providerRefusal ?? (hasRoomForMultiNook ? '' : t('ctx-grid-full'))}
                     side="right"
                     disabled={canAddToGrid}
                 >
@@ -461,7 +491,7 @@ export const StreamContextMenu: React.FC = () => {
                     }`}
                 >
                     <LayoutGrid size={16} />
-                    <span>Add to MultiNook</span>
+                    <span>{t('ctx-add-multinook')}</span>
                 </button>
                 </Tooltip>
 
@@ -472,7 +502,7 @@ export const StreamContextMenu: React.FC = () => {
                     className="flex items-center gap-2 px-2 py-2 rounded-lg text-sm font-medium text-textSecondary hover:text-accent hover:bg-white/[0.06] transition-all"
                 >
                     <MessageSquarePlus size={16} />
-                    <span>Pop out chat</span>
+                    <span>{t('ctx-popout-chat')}</span>
                 </button>
 
                 {/* Share. Copies the stream's streamnook.app link. The icon and
@@ -488,7 +518,7 @@ export const StreamContextMenu: React.FC = () => {
                     <span key={copied ? 'copied' : 'share'} className="inline-flex animate-in zoom-in-50 duration-200">
                         {copied ? <Check size={16} /> : <Share2 size={16} />}
                     </span>
-                    <span>{copied ? 'Link copied!' : 'Share'}</span>
+                    <span>{copied ? t('ctx-link-copied') : t('ctx-share')}</span>
                 </button>
 
                 {/* Favorite: every row, since Rust names the channel itself */}
@@ -504,7 +534,7 @@ export const StreamContextMenu: React.FC = () => {
                         strokeWidth={isFavorite ? 1.5 : 2}
                         className={isFavorite ? 'drop-shadow-[0_4px_8px_color-mix(in_srgb,var(--color-highlight-pink)_50%,transparent)]' : ''} 
                     />
-                    <span>{isFavorite ? 'Unfavorite' : 'Favorite'}</span>
+                    <span>{isFavorite ? t('ctx-unfavorite') : t('ctx-favorite')}</span>
                 </button>
                 )}
 
@@ -515,7 +545,7 @@ export const StreamContextMenu: React.FC = () => {
                     className="flex items-center gap-2 px-2 py-2 rounded-lg text-sm font-medium text-textSecondary hover:text-textPrimary hover:bg-white/[0.06] transition-all"
                 >
                     {hiddenEntry ? <Eye size={16} /> : <EyeOff size={16} />}
-                    <span>{hiddenEntry ? 'Show channel' : 'Hide channel'}</span>
+                    <span>{hiddenEntry ? t('ctx-show-channel') : t('ctx-hide-channel')}</span>
                 </button>
                 )}
 
@@ -528,17 +558,17 @@ export const StreamContextMenu: React.FC = () => {
                     {isCheckingFollow ? (
                         <>
                             <Loader2 size={16} className="animate-spin text-textMuted" />
-                            <span className="text-textMuted">Checking...</span>
+                            <span className="text-textMuted">{t('ctx-checking')}</span>
                         </>
                     ) : isFollowing ? (
                         <>
                             <UserMinus size={16} className="text-red-400" />
-                            <span className="text-red-400">Unfollow</span>
+                            <span className="text-red-400">{t('ctx-unfollow')}</span>
                         </>
                     ) : (
                         <>
                             <UserPlus size={16} className="text-green-400" />
-                            <span className="text-green-400">Follow</span>
+                            <span className="text-green-400">{t('ctx-follow')}</span>
                         </>
                     )}
                 </button>

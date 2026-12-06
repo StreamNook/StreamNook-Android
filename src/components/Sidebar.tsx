@@ -4,7 +4,7 @@ import { useAppStore, ensureHomeSnapshotSync, announceSidebar, refreshDiscover }
 import { ChevronLeft, ChevronRight, Users, Sparkles, Heart, Flame, Star } from 'lucide-react';
 import { Package, UsersThree } from 'phosphor-react';
 import type { HypeTrainLookData, TwitchStream } from '../types';
-import { getSidebarSettings, type SidebarMode } from './settings/InterfaceSettings';
+import { getSidebarSettings, saveSidebarSettings, type SidebarMode } from './settings/InterfaceSettings';
 import { providerLabel, type ProviderId } from '../types/providers';
 
 import { useContextMenuStore } from '../stores/contextMenuStore';
@@ -23,6 +23,7 @@ import { streamProvider, streamKey } from '../utils/streamProvider';
 import { streamMiddleClickHandlers } from '../utils/openInMultiNook';
 import { useStreamAvatars } from '../hooks/useStreamAvatars';
 import { useStreamOnlyFullscreen } from '../hooks/useStreamOnlyFullscreen';
+import { useT } from '../i18n';
 import { useTitleBarAutoHide } from '../hooks/useTitleBarAutoHide';
 import { useVerticalHidesSidebar } from '../hooks/useVerticalLayout';
 
@@ -43,15 +44,13 @@ const SIDEBAR_CLOSE_DELAY = 150; // milliseconds delay before closing in hidden 
 const SIDEBAR_EXPAND_MS = 200; // width-animation duration for compact / expand-on-hover
 const SIDEBAR_BLUR_SETTLE_DELAY = SIDEBAR_EXPAND_MS + 40; // fade the glass in just after the expand settles
 const SIDEBAR_WIDTH_STORAGE_KEY = 'sidebar-expanded-width';
-// Row and avatar transitions. On Linux only colours animate, under either
-// engine: WebKitGTK re-lays out every row on every frame of a layout
-// transition, and the embedded Chromium there spends ~120 ms of its first frame
-// restyling every row's transitions when the panel expands (541 layout
-// transitions plus one fade-in per revealed block, per open). Windows and macOS
-// keep the full transition and the fade-in.
-const ROW_TRANSITION = IS_LINUX ? 'transition-colors duration-200' : 'transition-all duration-200';
-const AVATAR_TRANSITION = IS_LINUX ? '' : 'transition-all duration-200';
+// Row and avatar transitions. Only colours animate on every platform:
+// transitioning layout properties (gap, avatar width/height) re-lays out every
+// row on every frame of a sidebar expand (~541 layout transitions per open).
+const ROW_TRANSITION = 'transition-colors duration-200';
+const AVATAR_TRANSITION = '';
 const ROW_REVEAL = IS_LINUX ? '' : 'animate-fade-in';
+const SIDEBAR_CLOSE_REFRESH_COOLDOWN_MS = 30_000;
 /** One empty list, so "nothing for this scope yet" keeps a stable identity. */
 const NO_STREAMS: TwitchStream[] = [];
 
@@ -249,18 +248,32 @@ const StreamItem = memo(({
                         </div>
                     </Tooltip>
                 )}
-                {/* Drops indicator on avatar - only show in compact mode */}
+                {/* Drops indicator on avatar - only show in compact mode.
+                    A compact dark/surface squircle cutout with a filled accent
+                    cube reads cleanly at 1x on every theme and stays visually
+                    distinct from the round red live dot below it. */}
                 {hasDrops && !showExpanded && (
-                    <div className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-accent flex items-center justify-center border border-background">
-                        <Package size={10} className="text-white" />
+                    <div
+                        aria-hidden
+                        className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-[5px] flex items-center justify-center text-accent-on-surface"
+                        style={{
+                            backgroundColor: 'color-mix(in srgb, var(--color-accent) 18%, var(--color-background))',
+                            boxShadow:
+                                '0 0 0 2px var(--color-background), inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 52%, transparent)',
+                        }}
+                    >
+                        <Package size={11} weight="fill" />
                     </div>
                 )}
                 {/* Hype Train indicator on avatar - only show in compact mode when no drops */}
                 {hypeTrainStatus && !showExpanded && !hasDrops && (
                     <Tooltip content={hypeMark(hypeTrainStatus).words} delay={100} side="right">
                         <div
-                            className="absolute -top-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center border border-background"
-                            style={{ backgroundColor: hypeMark(hypeTrainStatus).color }}
+                            className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full flex items-center justify-center"
+                            style={{
+                                backgroundColor: hypeMark(hypeTrainStatus).color,
+                                boxShadow: '0 0 0 2px var(--color-background)',
+                            }}
                         >
                             <svg className="w-2.5 h-2.5 text-white" viewBox="0 0 15 13" fill="none">
                                 <path fillRule="evenodd" clipRule="evenodd" d="M4.10001 0.549988H2.40001V4.79999H0.700012V10.75H1.55001C1.55001 11.6889 2.31113 12.45 3.25001 12.45C4.1889 12.45 4.95001 11.6889 4.95001 10.75H5.80001C5.80001 11.6889 6.56113 12.45 7.50001 12.45C8.4389 12.45 9.20001 11.6889 9.20001 10.75H10.05C10.05 11.6889 10.8111 12.45 11.75 12.45C12.6889 12.45 13.45 11.6889 13.45 10.75H14.3V0.549988H6.65001V2.24999H7.50001V4.79999H4.10001V0.549988ZM12.6 9.04999V6.49999H2.40001V9.04999H12.6ZM9.20001 4.79999H12.6V2.24999H9.20001V4.79999Z" fill="currentColor" />
@@ -303,7 +316,7 @@ const StreamItem = memo(({
                         {hasDrops && (
                             <Tooltip content="Drops enabled" delay={100} side="top">
                                 <span>
-                                    <Package size={10} className="text-accent flex-shrink-0" />
+                                    <Package size={11} weight="fill" className="text-accent-on-surface flex-shrink-0" />
                                 </span>
                             </Tooltip>
                         )}
@@ -357,6 +370,7 @@ const StreamItem = memo(({
 });
 
 const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
+    const t = useT();
     // Mirror the sidebar to the right edge (used when chat is docked left with
     // reveal-on-hover, so the left edge belongs to the chat and the two don't fight
     // over the same hover zone).
@@ -561,6 +575,9 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
     const prevSidebarVisibleRef = useRef(false);
 
     // Background Sync & Layout Shift Prevention
+    // Cooldown so accidental hover-in/hover-out cycles don't hammer stream refreshes.
+    const lastCloseRefreshRef = useRef(0);
+
     // Instead of fetching on OPEN (which causes a 500ms delay followed by an instant layout jump
     // as stream arrays reshuffle), we fetch on CLOSE and via a slow background interval.
     useEffect(() => {
@@ -573,8 +590,11 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
         // cursor. The periodic background sync keeps expanded mode fresh instead.
         if (sidebarMode === 'expanded') return;
 
-        // Refresh on falling edge (sidebar just closed)
+        // Refresh on falling edge (sidebar just closed), throttled by cooldown
         if (!isSidebarVisible && wasVisible) {
+            const now = Date.now();
+            if (now - lastCloseRefreshRef.current < SIDEBAR_CLOSE_REFRESH_COOLDOWN_MS) return;
+            lastCloseRefreshRef.current = now;
             Logger.debug('[Sidebar] Refreshing streams on sidebar close (Layout Shift Prevention)');
             if (isAuthenticated) {
                 loadFollowedStreams();
@@ -604,7 +624,7 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
             }
         };
 
-        scrollContainer.addEventListener('scroll', handleScroll);
+        scrollContainer.addEventListener('scroll', handleScroll, { passive: true });
         return () => scrollContainer.removeEventListener('scroll', handleScroll);
     }, [showRecommended, hasMoreRecommended, isLoadingMore, loadMoreRecommendedStreams, activePlatform]);
 
@@ -877,6 +897,17 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
         [providerFollows],
     );
 
+    const onTwitch = activePlatform === 'twitch';
+    const onAll = activePlatform === 'all';
+    const favoriteStreams = useMemo(
+        () => (onAll ? following.favorites : following.favorites.filter((s) => streamProvider(s) === activePlatform)),
+        [following.favorites, onAll, activePlatform],
+    );
+    const followedNonFavoriteStreams = useMemo(
+        () => (onAll ? following.live : following.live.filter((s) => streamProvider(s) === activePlatform)),
+        [following.live, onAll, activePlatform],
+    );
+
     // If sidebar is completely disabled, render nothing
     if (sidebarMode === 'disabled') {
         return null;
@@ -889,15 +920,6 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
     // The sidebar answers "who can I watch" for the platform the app is scoped
     // to. On `all` it merges everything, sorted by viewers rather than grouped
     // by service; on a platform it becomes that platform's sidebar entirely.
-    const onTwitch = activePlatform === 'twitch';
-    const onAll = activePlatform === 'all';
-    // Built in Rust across every platform (services/unified_following.rs): live
-    // favourites from all three places a live row comes from, and the other live
-    // follows ranked by viewers, each channel once by its favourite id. The
-    // sidebar keeps the platform it is scoped to.
-    const inScope = (s: TwitchStream) => onAll || streamProvider(s) === activePlatform;
-    const favoriteStreams = following.favorites.filter(inScope);
-    const followedNonFavoriteStreams = following.live.filter(inScope);
 
     // Second section: Twitch has real personalized recommendations; the other
     // platforms don't, so on its own a platform shows its viewer-ranked
@@ -907,7 +929,7 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
     // Followed sections above already list, matched by channel so a YouTube
     // broadcast is caught against its channel's follow.
     const secondSection = {
-        label: onAll || onTwitch ? 'Recommended' : 'Top live',
+        label: onAll || onTwitch ? t('nav-sidebar-recommended') : t('home-live-now'),
         streams: secondSectionStreams,
     };
 
@@ -1092,10 +1114,13 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
                 {!IS_MOBILE && nookEffect && sidebarMode === 'compact' && (
                     <div
                         aria-hidden
-                        className={`pointer-events-none absolute top-0 bottom-0 ${onRight ? 'right-0' : 'left-0'} z-[1] overflow-hidden`}
-                        style={{ width: COMPACT_WIDTH }}
+                        className={`pointer-events-none absolute top-0 bottom-0 ${onRight ? 'right-0' : 'left-0'} z-[1] overflow-hidden transition-opacity duration-200 ease-out`}
+                        style={{
+                            width: COMPACT_WIDTH,
+                            opacity: showExpanded ? 0 : 1,
+                        }}
                     >
-                        <NookCanvas mode="rail" stageShown={nookStageShown} className="w-full h-full sn-nookmas-rail-canvas" />
+                        <NookCanvas mode="rail" stageShown={nookStageShown && !showExpanded} className="w-full h-full sn-nookmas-rail-canvas" />
                     </div>
                 )}
 
@@ -1127,12 +1152,44 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
                             <span className="text-sm font-semibold text-textPrimary">Streams</span>
                         )}
                         {sidebarMode === 'compact' && !expandOnHover && (
-                            <Tooltip content={isManuallyExpanded ? 'Collapse sidebar' : 'Expand sidebar'} delay={200} side="right">
+                            <Tooltip content={isManuallyExpanded ? 'Collapse sidebar' : 'Expand sidebar'} delay={200} side={onRight ? 'left' : 'right'}>
                                 <button
                                     onClick={() => setIsManuallyExpanded(!isManuallyExpanded)}
                                     className="p-1.5 rounded hover:bg-surface-hover text-textSecondary hover:text-textPrimary transition-all"
                                 >
-                                    {isManuallyExpanded ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
+                                    {isManuallyExpanded
+                                        ? (onRight ? <ChevronRight size={16} /> : <ChevronLeft size={16} />)
+                                        : (onRight ? <ChevronLeft size={16} /> : <ChevronRight size={16} />)}
+                                </button>
+                            </Tooltip>
+                        )}
+                        {sidebarMode === 'expanded' && (
+                            <Tooltip content="Hide sidebar (hover edge to reopen)" delay={200} side={onRight ? 'left' : 'right'}>
+                                <button
+                                    type="button"
+                                    aria-label="Hide sidebar"
+                                    onClick={() => {
+                                        saveSidebarSettings('hidden', expandOnHover, showRecommended);
+                                        setIsHovered(false);
+                                        setIsEdgeHovered(false);
+                                    }}
+                                    className="p-1.5 rounded hover:bg-surface-hover text-textSecondary hover:text-textPrimary transition-all"
+                                >
+                                    {onRight ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+                                </button>
+                            </Tooltip>
+                        )}
+                        {sidebarMode === 'hidden' && chosenSidebarMode === 'hidden' && showExpanded && (
+                            <Tooltip content="Pin sidebar open" delay={200} side={onRight ? 'left' : 'right'}>
+                                <button
+                                    type="button"
+                                    aria-label="Pin sidebar open"
+                                    onClick={() => {
+                                        saveSidebarSettings('expanded', expandOnHover, showRecommended);
+                                    }}
+                                    className="p-1.5 rounded hover:bg-surface-hover text-textSecondary hover:text-textPrimary transition-all"
+                                >
+                                    {onRight ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
                                 </button>
                             </Tooltip>
                         )}
@@ -1167,7 +1224,7 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
                         >
                             <SectionHeader
                                 icon={Heart}
-                                label="Favorites"
+                                label={t('nav-sidebar-favorites')}
                                 count={favoriteStreams.length}
                                 showExpanded={showExpanded}
                                 iconNode={
@@ -1189,7 +1246,7 @@ const Sidebar = ({ side = 'left' }: { side?: 'left' | 'right' }) => {
                     {/* Followed Streams Section — live follows that aren't favorited. */}
                     {hasFollowed && (
                         <div className="mb-2">
-                            <SectionHeader icon={Users} label="Followed" count={followedNonFavoriteStreams.length} showExpanded={showExpanded} />
+                            <SectionHeader icon={Users} label={t('nav-sidebar-followed')} count={followedNonFavoriteStreams.length} showExpanded={showExpanded} />
                             <div className="space-y-0.5">
                                 {followedNonFavoriteStreams.map(stream => renderStreamItem(stream, true))}
                             </div>

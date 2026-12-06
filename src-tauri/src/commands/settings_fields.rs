@@ -37,6 +37,7 @@ pub fn frontend_owned_defaults() -> Value {
         "chat_overlay_order": "prediction-first",
         "show_channel_point_redemptions": true,
         "collapse_gift_subs": true,
+        "expand_gift_sub_recipients": true,
         "clip_chat_replay": true,
         "auto_claim_points_watching": true,
         "oled_accent": "#a064ff",
@@ -109,8 +110,10 @@ pub fn frontend_owned_defaults() -> Value {
         "chat_design": {
             "polls_start_collapsed": false,
             "predictions_start_collapsed": false,
+            "hype_confetti": true,
             "confetti_auto_clear": false,
             "confetti_clear_seconds": 5,
+            "mention_fill_style": "wash",
             "pinned_start_collapsed": true,
             "mention_sound": "",
             "mention_sound_volume": 100,

@@ -385,9 +385,11 @@ export interface ChatDesignSettings {
   // Live predictions open collapsed to their strip. A prediction already closed
   // and waiting for its result starts collapsed either way. Default false.
   predictions_start_collapsed?: boolean;
+  /** Show confetti bursts when a Hype Train levels up. Default true. */
+  hype_confetti?: boolean;
   /** Hype train confetti that landed on the message box fades away on its own. Default false: it stays until brushed away. */
   confetti_auto_clear?: boolean;
-  /** Seconds a landed piece of confetti rests before it fades (3 to 15, default 5). */
+  /** Seconds a landed piece of confetti rests before it fades (0 to 15, default 5; 0 disables landing on the message box). */
   confetti_clear_seconds?: number;
   /** The fundraiser card at the top of chat while a channel runs a Twitch Charity fundraiser. Typed in Rust too (ChatDesignSettings.fundraiser_card). Read `?? true`: default on. */
   fundraiser_card?: boolean;
@@ -409,6 +411,8 @@ export interface ChatDesignSettings {
   action_italic?: boolean;
   /** /me message text wears the chatter's 7TV paint (default false: their Twitch name color, the name keeps its paint). */
   paint_action_text?: boolean;
+  /** Keep tinted mention/reply fill shape: 'wash' (left-to-right fade, default) or 'solid' (full dimmed background, SN-789). */
+  mention_fill_style?: 'wash' | 'solid';
   /** @mention shape: plain coloured text (default) or a tinted pill. */
   mention_style?: 'plain' | 'pill';
   /** @mention colour. Absent follows the mentioned user's name colour. */
@@ -569,7 +573,7 @@ export interface ChatHighlightSettings {
   appearance?: HighlightAppearanceSettings;
 }
 
-export type HighlightDisplayStyle = 'standard' | 'minimal' | 'none';
+export type HighlightDisplayStyle = 'standard' | 'solid' | 'minimal' | 'none';
 
 export interface HighlightAppearanceSettings {
   display_style?: HighlightDisplayStyle; // default 'standard'
@@ -612,9 +616,10 @@ export interface HighlightBadge {
 // preserve the prior baseline; turning a row on applies a tinted background +
 // left border in the configured color whenever the IRC tag is present.
 export interface BuiltInHighlightRule {
-  // First-time chatters only. 'wash' (default) is the tinted row with a left
-  // bar; 'ring' outlines the row in the color instead.
-  style?: 'wash' | 'ring';
+  // First-time chatters only. 'wash' (default) is the fading tint with a left
+  // bar; 'solid' is a full dimmed background with a left bar (SN-789); 'ring'
+  // outlines the row in the color instead.
+  style?: 'wash' | 'solid' | 'ring';
   // 'ring' only: a faint color-matched fill inside the ring.
   fill?: boolean;
   // A one-shot glint when the row arrives: none (default), sheen, pulse, chase.
@@ -634,6 +639,8 @@ export interface BuiltInHighlightSettings {
   self_message?: BuiltInHighlightRule;
   // USERNOTICE msg-id=raid (the raid announcement row itself).
   raider?: BuiltInHighlightRule;
+  // Messages from channels/streamers the viewer follows (SN-764).
+  followed_users?: BuiltInHighlightRule;
 }
 
 // Per-user customization. nickname and color are independent: either can be set
@@ -1295,6 +1302,13 @@ export interface ChatInputSettings {
   emote_tab_style?: 'carousel' | 'list';
   // Typing ":" plus a letter opens the emote list. Defaults to on.
   emote_colon_search_enabled?: boolean;
+  // Desktop: show matching emotes automatically while typing plain words (3+ chars),
+  // without needing a leading ":" first (SN-764). Defaults to off.
+  emote_suggest_on_type?: boolean;
+  // Scale the chat input box text to match `chat_design.font_size` (SN-764). Defaults to off.
+  match_chat_font_size?: boolean;
+  // Show a compact preview of recognized emotes typed in the chat input box (SN-764). Defaults to on.
+  show_emote_preview?: boolean;
   // Underline misspelled words in the composer and offer corrections on
   // right-click. Replaces the webview's own spell check, which flags every
   // emote name and every login because it has never seen Twitch chat.
@@ -1441,6 +1455,7 @@ export interface AutoSwitchSettings {
   show_notification: boolean;   // Show toast when auto-switching
   auto_redirect_on_raid?: boolean; // Automatically follow raids to the target channel
   stay_in_offline_chat?: boolean;  // Do not auto-switch if stream goes offline, instead fallback to offline chat mode
+  priority_channels?: string[];    // Ordered Twitch logins preferred when mode === 'followed_streams' (SN-760)
 }
 
 // Compact View Presets
@@ -1820,6 +1835,9 @@ export interface FullscreenChatSettings {
   auto_hide?: boolean;
   // Which edge; 'auto' follows chat_placement (bottom docks to the right).
   side?: 'auto' | 'left' | 'right';
+  // Desktop: shift the fullscreen video aside so chat sits next to it instead
+  // of overlaying the picture (SN-764). Default false.
+  push_video?: boolean;
   // Phone only. In landscape the chat toggle either floats chat over the video
   // (sharing opacity, width and side with the desktop overlay) or gives it a
   // column beside the picture. Default 'overlay'.
@@ -1946,6 +1964,7 @@ export interface Settings {
   theme?: string; // Theme ID (e.g., 'winters-glass', 'dracula', 'nord')
   font?: string; // Interface font id (see FONT_OPTIONS in themes). Default 'satoshi'.
   font_custom?: string; // Typed family name used when font === 'custom'. Ignored otherwise.
+  app_language?: string | null; // UI language override (BCP-47 code). null/absent follows device language.
   error_reporting_enabled?: boolean; // Local diagnostic log verbosity; nothing is sent off-device (default: true)
   setup_complete?: boolean; // Whether the first-time setup wizard has been completed
   first_run_look_adopted?: boolean; // Backend-owned: set once the install moved onto the first-run chat look
@@ -1971,6 +1990,7 @@ export interface Settings {
   chat_overlay_order?: ChatOverlayOrder;
   show_channel_point_redemptions?: boolean; // Show no-input channel-point redemptions as chat rows (default on)
   collapse_gift_subs?: boolean; // Collapse mass gift-sub bombs into one announcement row with recipients (default on)
+  expand_gift_sub_recipients?: boolean; // Show every gifted recipient name in a collapsed gift-sub batch by default (default on)
   // How event rows (subs, gifts, bits, milestones) look and read. Frontend
   // managed; rides the Rust settings catch-all.
   chat_events?: ChatEventSettings;

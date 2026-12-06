@@ -827,18 +827,18 @@ html[data-theme-tone="light"] .sn-notif-trigger .sn-notif-face > svg {
 .sn-notif-tab {
   position: relative;
   display: inline-flex;
-  /* Equal fixed slots: a count appearing or growing never widens its tab or
-     pushes the others along (Brandon 2026-12-04). */
-  flex: 1 1 0;
+  /* Proportional slots so 5 tabs (All, Mentions, Highlights, Whispers, Streaks)
+     keep every label legible down to PANEL_MIN_WIDTH (320px) without clipping. */
+  flex: 1 1 auto;
   min-width: 0;
   align-items: center;
   justify-content: center;
   gap: 5px;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 6px;
   white-space: nowrap;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   line-height: 1;
   color: rgba(255, 255, 255, 0.55);
@@ -884,6 +884,12 @@ html[data-theme-tone="light"] .sn-notif-trigger .sn-notif-face > svg {
     inset 0 0 0 1px color-mix(in srgb, var(--color-unread) 60%, transparent),
     0 0 0 1.5px rgba(16, 16, 18, 0.96);
   pointer-events: none;
+}
+.sn-notif-tab-count--amber {
+  background: color-mix(in srgb, #f59e0b 32%, #121214);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, #f59e0b 65%, transparent),
+    0 0 0 1.5px rgba(16, 16, 18, 0.96);
 }
 
 /* The unread count: the closed trigger's capsule, glass tinted the unread red
@@ -2291,6 +2297,10 @@ html[data-motion="off"] .sn-bulb-rainbow stop {
 }
 .sn-composer-row[data-narrow] .sn-composer-points-count {
   display: none;
+}
+/* Tint the Send glyph while a moderator's restriction is active. */
+button[data-chat-restricted]:disabled > svg {
+  color: var(--color-error, #b34b52);
 }
 /* The placeholder stays on one line, cut with an ellipsis, at any width. */
 .sn-composer-input::placeholder {
@@ -6099,6 +6109,15 @@ html[data-fs-chat-available] .video-player-container .plyr--fullscreen-fallback 
 .video-player-container .plyr__time {
   color: var(--color-text-primary);
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* At the live edge .plyr__time--current is [hidden]: suppress Plyr's "/"
+   separator before the live uptime so it reads "11:04:38  LIVE" at the edge
+   and "10:54:16 / 11:04:38  LIVE" whenever scrubbed behind live (SN-789). */
+.video-player-container .plyr__time--current[hidden] + .sn-live-uptime::before {
+  content: none;
+  margin-right: 0;
 }
 
 /* LIVE button (VideoPlayer injects it after the time readout). Red = at the
@@ -6590,6 +6609,17 @@ html[data-sn-still-chat] [class*="sn-bttv-anim-"] {
   width: 100% !important;
   height: 100% !important;
   z-index: var(--sn-z-player-fs) !important;
+}
+
+/* Full screen chat "Keep beside video" (SN-764): shift the fullscreen video
+   container aside so chat sits next to the picture instead of covering it. */
+html[data-fs-chat-push="right"] .video-player-container .plyr--fullscreen-fallback {
+  right: var(--fs-chat-width, 340px) !important;
+  width: calc(100% - var(--fs-chat-width, 340px)) !important;
+}
+html[data-fs-chat-push="left"] .video-player-container .plyr--fullscreen-fallback {
+  left: var(--fs-chat-width, 340px) !important;
+  width: calc(100% - var(--fs-chat-width, 340px)) !important;
 }
 
 .video-player-container:has(.plyr--fullscreen-fallback) {
@@ -9350,6 +9380,9 @@ html[data-motion="reduced"] .sn-ffz-anim-leave {
   width: var(--fs-chat-width, 340px) !important;
   z-index: var(--sn-z-player-fs-chat) !important;
   background: transparent !important;
+}
+.chat-fullscreen-overlay[data-fs-push="true"] {
+  bottom: 0 !important;
 }
 .chat-fullscreen-overlay::before {
   content: '';

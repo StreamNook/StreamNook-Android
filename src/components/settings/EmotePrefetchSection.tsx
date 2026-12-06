@@ -44,12 +44,22 @@ const EmotePrefetchSection = () => {
       } catch (e) {
         Logger.warn('[EmotePrefetch] status failed:', e);
       }
-      unlistenProgress = await listen<PrefetchProgress>('emote-prefetch-progress', (e) => {
+      const uProgress = await listen<PrefetchProgress>('emote-prefetch-progress', (e) => {
         if (mounted) setProgress(e.payload);
       });
-      unlistenComplete = await listen<PrefetchProgress>('emote-prefetch-complete', (e) => {
+      if (!mounted) {
+        uProgress();
+        return;
+      }
+      unlistenProgress = uProgress;
+      const uComplete = await listen<PrefetchProgress>('emote-prefetch-complete', (e) => {
         if (mounted) setProgress(e.payload);
       });
+      if (!mounted) {
+        uComplete();
+        return;
+      }
+      unlistenComplete = uComplete;
     })();
     return () => {
       mounted = false;
@@ -82,7 +92,7 @@ const EmotePrefetchSection = () => {
 
   return (
     <SettingsSection
-      label="Emote Prefetch"
+      label="Preload Emotes"
       description="Download every emote from the channels you follow ahead of time, so the emote menu opens instantly in any of their chats."
     >
       <SettingsRow

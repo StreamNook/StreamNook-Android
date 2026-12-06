@@ -17,6 +17,7 @@ import { registerChatSearchController } from '../keybindings/chatSearchControlle
 import { Dropdown, type DropdownOption } from './ui/Dropdown';
 
 import { useTwitchChat, type ModerationContext } from '../hooks/useTwitchChat';
+import { useChatRestriction } from '../hooks/useChatRestriction';
 import { useChannelEmotes, ensureChannelEmotes, getChannelEmotes, emoteCacheKey, refreshChannelEmotes, useChannelChat, useChannelChatMeta, useChatConnectionStore, setChannelPaused, sliceLookupKey, injectSystemMessage, systemSourceFor, ensureChannelHistory } from '../stores/chatConnectionStore';
 import { useSpellcheck } from '../hooks/useSpellcheck';
 import { warmSpellcheck } from '../utils/spellcheck';
@@ -38,7 +39,14 @@ import { BlendSourcesButton } from './chat/BlendSourcesButton';
 import { historyKey as chatterHistoryKey } from '../utils/chatterIdentity';
 import { streamProvider } from '../utils/streamProvider';
 import type { ProviderId } from '../types/providers';
-import { CaretDown, ChatCircle, Chats, Funnel, Lightning, PaperPlaneTilt, PushPin, ShieldCheck, Timer, UsersThree } from 'phosphor-react';
+import { useT } from '../i18n';
+import { CaretDown, ChatCircle, Chats, Funnel, Lightning, PaperPlaneTilt, PushPin, Timer, UsersThree, X } from 'phosphor-react';
+import {
+  collectReplyThread,
+  extractComposerEmotes,
+  type ReplyClickContext,
+  type ReplyThreadView,
+} from '../utils/chatTriageHelpers';
 import { COMPOSER_STRIP, COMPOSER_STRIP_STYLE } from './ui/glazeButtons';
 import { ChatDockPanel, ChatDockSwitcher, ChatDockTabs } from './chat/ChatDock';
 import { useDockSwitcherFloor } from '../hooks/useChatDock';
@@ -89,6 +97,7 @@ import { WalletFace, WalletMenu, type WalletPoints } from './chat/ChannelWallet'
 import { walletHasAny } from '../utils/wallet';
 import ChannelToolsMenu, { type DropsTool } from './chat/ChannelToolsMenu';
 import { CheerBar } from './chat/CheerBar';
+import { TimeoutDetails } from './chat/TimeoutDetails';
 import { useCheerDraft } from '../stores/cheerPromptStore';
 import { channelToolSections } from '../utils/channelTools';
 import ResubNotificationBanner, { ResubNotification } from './ResubNotificationBanner';
@@ -330,7 +339,7 @@ interface ChatMessagesPanelProps {
   onResumeIntent: () => void;
   onScroll: (distanceToBottom: number, isUserScroll: boolean) => void;
   onUsernameClick: React.ComponentProps<typeof ChatMessageList>['onUsernameClick'];
-  onReplyClick: (parentMsgId: string) => void;
+  onReplyClick: (parentMsgId: string, context?: ReplyClickContext) => void;
   onMessageCopy?: (content: string) => void;
   onEmoteRightClick: (emoteName: string) => void;
   onUsernameRightClick: (messageId: string, username: string) => void;
@@ -731,6 +740,7 @@ const PausedNewCount = ({ sliceKeys, isPaused, carried }: { sliceKeys: string; i
 };
 
 const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp, onFilterIdChange, surfaceId: surfaceIdProp }: ChatWidgetProps = {}) => {
+  const t = useT();
   // Single source of truth for the source platform. Twitch (the default) runs the
   // entire native path below unchanged; a non-twitch provider reads the shared
   // `provider:channel` slice and every Twitch-only effect early-returns on it.
@@ -1240,6 +1250,9 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   // Multi-account "send as" picker. Only shown when 2+ accounts are linked, so a
   // single-account user sees no change. Load the registry once on mount.
   const linkedAccountCount = useSendAccountStore((s) => s.accounts.length);
+  const secondarySender = useSendAccountStore((s) =>
+    s.accounts.find((account) => account.user_id === s.sendAsId && !account.is_primary),
+  );
   const showSendAsPicker = linkedAccountCount >= 2;
   useEffect(() => {
     useSendAccountStore.getState().loadAccounts();
@@ -1469,8 +1482,10 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   // celebration, or the train itself, has ended. `burst` counts level-ups so
   // each one throws another handful into the same canvas.
   const [chatContainerEl, setChatContainerEl] = useState<HTMLElement | null>(null);
+  const hypeConfettiEnabled = useAppStore((s) => s.settings.chat_design?.hype_confetti ?? true);
   const [hypeConfetti, setHypeConfetti] = useState<{ burst: number; golden: boolean; colors: string[] } | null>(null);
   const throwHypeConfetti = useCallback((golden: boolean, colors: string[]) => {
+    if (useAppStore.getState().settings.chat_design?.hype_confetti === false) return;
     setHypeConfetti((prev) => ({ burst: (prev?.burst ?? 0) + 1, golden, colors }));
   }, []);
   const hypeConfettiDone = useCallback(() => setHypeConfetti(null), []);
@@ -1690,10 +1705,10 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   // Tab (+1) / Shift+Tab (-1) presses that landed meanwhile, applied on arrival.
   const tabLookupRef = useRef<{ value: string; cursor: number; steps: number } | null>(null);
 
-  // The emote list, opened by ":" plus two letters or by Tab. `anchor` is where
-  // the text it replaces starts (the colon, or where Tab was pressed).
+  // The emote list, opened by ":" plus two letters, plain-word typing, or Tab.
+  // `anchor` is where the text it replaces starts (the colon, word start, or Tab).
   interface EmoteListState {
-    source: 'colon' | 'tab';
+    source: 'colon' | 'tab' | 'type';
     anchor: number;
     /** What was typed since the anchor, as last asked for. */
     query: string;
@@ -1703,8 +1718,11 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     /** A reply for `query` has not arrived yet. */
     pending: boolean;
     selected: number;
+    /** True once the user moved selection with arrows (used by plain-word type suggest). */
+    navigated?: boolean;
   }
   const [emoteList, setEmoteList] = useState<EmoteListState | null>(null);
+  const [replyThread, setReplyThread] = useState<ReplyThreadView | null>(null);
   const [emoteListSeq] = useState(createRequestSeq);
   const emoteListId = useId();
 
@@ -1753,23 +1771,23 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
    * flickers; a reply to an older keystroke is dropped.
    */
   const openEmoteList = useCallback(
-    (source: 'colon' | 'tab', anchor: number, query: string) => {
+    (source: 'colon' | 'tab' | 'type', anchor: number, query: string) => {
       const n = emoteListSeq.next();
       setEmoteList((prev) =>
         prev && prev.anchor === anchor
-          ? { ...prev, source, query, pending: true }
-          : { source, anchor, query, rows: [], total: 0, ready: true, pending: true, selected: 0 },
+          ? { ...prev, source, query, pending: true, navigated: false }
+          : { source, anchor, query, rows: [], total: 0, ready: true, pending: true, selected: 0, navigated: false },
       );
       // The colon list is the emote fill menu the phones' strip shares.
       const ask =
         source === 'colon'
           ? matchEmoteFill(emoteMatchTarget, `:${query}`)
-          : matchEmotes(emoteMatchTarget, query, 'search', { limit: query ? 150 : 200 });
+          : matchEmotes(emoteMatchTarget, query, 'search', { limit: source === 'type' ? 80 : query ? 150 : 200 });
       void ask.then((res) => {
         if (!emoteListSeq.isCurrent(n)) return;
         setEmoteList((prev) =>
           prev && prev.anchor === anchor
-            ? { ...prev, rows: res.rows, total: res.total, ready: res.ready, pending: false, selected: 0 }
+            ? { ...prev, rows: res.rows, total: res.total, ready: res.ready, pending: false, selected: 0, navigated: false }
             : prev,
         );
       });
@@ -1952,6 +1970,19 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   // VOD chat replay is historical — you can't post into the past, so the
   // composer is read-only until the viewer toggles to live chat.
   const isReplayReadOnly = isVodReplay && chatMode === 'replay';
+  const twitchRoom = isTwitch && !isReplayReadOnly ? currentStream?.user_login : null;
+  const primaryRestriction = useChatRestriction(twitchRoom, currentUser?.user_id);
+  // Companion replies use the primary account in the source room. Ordinary
+  // messages use the account in Send As. A timeout belongs to that exact pair.
+  const replySource = replyingTo?.source;
+  const otherSendRoom = replySource
+    ? (replySource.provider === 'twitch' ? replySource.channel : null)
+    : secondarySender ? twitchRoom : null;
+  const otherRestriction = useChatRestriction(otherSendRoom, replySource ? currentUser?.user_id : secondarySender?.user_id);
+  const chatRestriction = (replySource || secondarySender) && !isWatchStreakMode && !isResubMode
+    ? otherRestriction
+    : primaryRestriction;
+  const restrictionNoticeId = useId();
   const canSendHere =
     !isReplayReadOnly &&
     (isTwitch ||
@@ -1963,8 +1994,10 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   // snapshot that goes stale), and locking out a real subscriber is worse than
   // letting the platform refuse the message, which is now surfaced with its
   // reason. The mode still shows in the message box.
-  const isInputDisabled =
-    !canSendHere || !isConnected || (isTwitch && isSubOnly && !canBypassSubOnly) || twitchSignInOwed;
+  const composerRestriction = chatRestriction?.message ?? (isTwitch && isSubOnly && !canBypassSubOnly
+    ? roomState?.modes?.reason ?? 'Only subscribers can chat.'
+    : null);
+  const isInputDisabled = !!composerRestriction || !canSendHere || !isConnected || twitchSignInOwed;
   // A reconnect blip disables the box and the browser drops its focus. When it
   // comes back, typing carries on there, unless the viewer has since put focus
   // somewhere else.
@@ -2000,12 +2033,12 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     subOnlyBlocked: isSubOnly && !canBypassSubOnly,
     inputDisabled: isInputDisabled,
     roomModes: roomState?.modes ?? null,
-  });
+  }, t);
   const { showEmoteButton, showPointsBalance, pointsBalanceInline, walletGains } = look;
   // The box's text cheers (Rust's live check): Send becomes the cheer.
   const composerCheer = useCheerDraft(isTwitch ? (channelOverride?.user_login ?? currentStream?.user_login) : null, messageInput);
-  const visiblePlaceholder = look.placeholder;
-  const visiblePlaceholderNarrow = look.placeholderNarrow;
+  const visiblePlaceholder = composerRestriction ? '' : look.placeholder;
+  const visiblePlaceholderNarrow = composerRestriction ? '' : look.placeholderNarrow;
   // The teaching placeholder (chat/ComposerDeck) rests on the plain prompt
   // once the box has held anything, however it got there (typed, picked,
   // Tab, history), until you leave the composer: an active chatter never sees
@@ -2016,7 +2049,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   if (engagedNow !== hintEngaged) setHintEngaged(engagedNow);
   const lowPower = useLowPower();
   // The menu's GIFs section shows on the same answer (Rust caches it).
-  const gifsOffered = useGifsOffered(isTwitch, currentStream?.user_id);
+  const gifsOffered = useGifsOffered(isTwitch && !primaryRestriction, currentStream?.user_id);
   const emoteOnlyRoom = !!roomState?.modes?.modes.some((m) => m.kind === 'emote_only');
   // A render that changes the prompt writes the full one onto the field; put
   // the short one back while the row is narrow (the row's width observer
@@ -2253,6 +2286,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     // parent (or shared its resub) into the new one.
     if (prev !== null) {
       setReplyingTo(null);
+      setReplyThread(null);
       setIsResubMode(false);
       setIsWatchStreakMode(false);
       setHistoryIndex(-1);
@@ -2815,31 +2849,72 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     return onOwnSubSettled(currentStream?.user_login, () => void fetchResubNotification());
   }, [isTwitch, currentStream?.user_login, resubDismissed]);
 
-  // Fetch watch streak milestone when entering a new channel. Skipped in
-  // popout mode: popouts are chat-only and shouldn't be
-  // surfacing watch-streak prompts (they require actually watching the
-  // stream to consume).
+  // Fetch watch streak milestone when entering a live Twitch channel. Skipped in
+  // popout mode and on offline/VOD/clip views: Twitch only allows sharing a
+  // milestone on a live broadcast, and stale offers from a previous stream get
+  // rejected with `service error` once the new broadcast's watch heartbeat ticks.
   useEffect(() => {
-    const fetchWatchStreak = async () => {
-      if (channelOverride) return;
-      if (!currentStream?.user_id || watchStreakDismissed) return;
+    let cancelled = false;
+    const isLiveTwitch = isTwitch && currentMediaType === 'live' && !channelOverride && !!currentStream?.user_id;
+    if (!isLiveTwitch || watchStreakDismissed) {
+      if (!isLiveTwitch) {
+        setWatchStreak(null);
+        setIsWatchStreakMode(false);
+      }
+      return;
+    }
 
+    const channelId = currentStream.user_id;
+    const fetchWatchStreak = async () => {
       try {
         const milestone = await invoke<WatchStreakMilestone | null>('get_watch_streak', {
-          channelId: currentStream.user_id,
+          channelId,
         });
+        if (cancelled) return;
         setWatchStreak(milestone);
+        if (!milestone) setIsWatchStreakMode(false);
         if (milestone) {
           Logger.debug('[ChatWidget] Watch streak available:', milestone.streak_count, 'streams, bonus:', milestone.copo_bonus);
         }
       } catch (err) {
         Logger.warn('[ChatWidget] Failed to fetch watch streak:', err);
-        setWatchStreak(null);
+        if (!cancelled) setWatchStreak(null);
       }
     };
 
-    fetchWatchStreak();
-  }, [currentStream?.user_id, watchStreakDismissed, channelOverride]);
+    void fetchWatchStreak();
+    return () => {
+      cancelled = true;
+    };
+  }, [isTwitch, currentMediaType, currentStream?.user_id, watchStreakDismissed, channelOverride]);
+
+  // While an unclaimed watch-streak banner is visible on a live Twitch channel,
+  // quietly re-check every 2 minutes so a milestone that expires or rolls over
+  // after a watch-heartbeat tick disappears on its own instead of failing later.
+  useEffect(() => {
+    if (!watchStreak || watchStreakDismissed || !isTwitch || currentMediaType !== 'live' || channelOverride || !currentStream?.user_id) {
+      return;
+    }
+    let cancelled = false;
+    const channelId = currentStream.user_id;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void invoke<WatchStreakMilestone | null>('get_watch_streak', { channelId })
+        .then((fresh) => {
+          if (cancelled) return;
+          setWatchStreak(fresh);
+          if (!fresh) {
+            setIsWatchStreakMode(false);
+            setStreakFeedback(null);
+          }
+        })
+        .catch(() => {});
+    }, 2 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [watchStreak?.milestone_id, watchStreakDismissed, isTwitch, currentMediaType, channelOverride, currentStream?.user_id]);
 
   // Fetch pinned chat messages for current channel. Pins change rarely; the
   // 5s cadence was over-aggressive. 30s + visibility-gating means a tray-
@@ -3309,13 +3384,23 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     return true;
   }, [getMessageId, setChatPaused, chatContainerEl]);
 
-  const handleReplyClick = useCallback((parentMsgId: string) => {
+  const handleReplyClick = useCallback((parentMsgId: string, context?: ReplyClickContext) => {
     Logger.debug('[ChatWidget] handleReplyClick called for parentMsgId:', parentMsgId);
+
+    const thread = collectReplyThread(messagesRef.current, parentMsgId, context);
+    if (thread.shouldOpenDrawer) {
+      setReplyThread(thread);
+      if (thread.root.inHistory) {
+        scrollToMessage(thread.root.id, { highlight: true, align: 'center' });
+      }
+      return;
+    }
 
     const success = scrollToMessage(parentMsgId, { highlight: true, align: 'center' });
 
     if (!success) {
-      useAppStore.getState().addToast('Original message is no longer in chat history', 'info');
+      // Fallback: open the thread viewer with the reconstructed parent instead of a dead toast.
+      setReplyThread(thread);
     }
   }, [scrollToMessage]);
 
@@ -3758,6 +3843,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   };
 
   const handleSendMessage = async (opts?: { keepInput?: boolean }) => {
+    if (composerRestriction) return;
     // A chat line that went out to this room starts its slow-mode wait. A
     // command, a failed send or a reply sent to another platform's room
     // leaves the wait alone.
@@ -3863,10 +3949,27 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
 
       // Handle watch streak mode - send watch streak share
       if (isWatchStreakMode && watchStreak && currentStream?.user_id) {
+        const streakChannelId = currentStream.user_id;
         setIsWatchStreakMode(false);
+        const handleStreakFailure = async () => {
+          // Re-check Twitch right away: if the milestone rolled over or expired
+          // (no longer CAN_SHARE), hide the stale banner instead of leaving a
+          // broken Share button on screen.
+          const fresh = await invoke<WatchStreakMilestone | null>('get_watch_streak', {
+            channelId: streakChannelId,
+          }).catch(() => watchStreak);
+          if (!fresh) {
+            setWatchStreak(null);
+            setStreakFeedback(null);
+          } else {
+            setWatchStreak(fresh);
+            setStreakFeedback('failed');
+          }
+          setMessageInput(messageToSend);
+        };
         try {
           const success = await invoke<boolean>('share_watch_streak', {
-            channelId: currentStream.user_id,
+            channelId: streakChannelId,
             milestoneId: watchStreak.milestone_id,
             message: messageToSend || null,
           });
@@ -3879,13 +3982,11 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
               setStreakFeedback(null);
             }, SHARE_SHOWN_MS);
           } else {
-            setStreakFeedback('failed');
-            setMessageInput(messageToSend);
+            await handleStreakFailure();
           }
         } catch (err) {
           Logger.warn('[ChatWidget] Watch streak share did not go through:', err);
-          setStreakFeedback('failed');
-          setMessageInput(messageToSend);
+          await handleStreakFailure();
         }
         return;
       }
@@ -3987,14 +4088,9 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
         // returned a strictly inferior subset (no tenure, no mod/VIP/etc), so
         // it's intentionally gone.
         // If a linked secondary account is selected in the picker, send as it.
-        const sendState = useSendAccountStore.getState();
-        const chosen = sendState.sendAsId
-          ? sendState.accounts.find((a) => a.user_id === sendState.sendAsId)
+        const senderAccount = secondarySender
+          ? { userId: secondarySender.user_id, login: secondarySender.login, displayName: secondarySender.display_name }
           : undefined;
-        const senderAccount =
-          chosen && !chosen.is_primary
-            ? { userId: chosen.user_id, login: chosen.login, displayName: chosen.display_name }
-            : undefined;
 
         if (replyTarget) {
           // Replying to a row from one of the streamer's other platforms. It
@@ -4061,21 +4157,35 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
       if (emoteList.rows.length > 0) {
         const move = (delta: number) =>
           setEmoteList((prev) =>
-            prev ? { ...prev, selected: wrapIndex(prev.selected, delta, prev.rows.length) } : prev,
+            prev
+              ? { ...prev, selected: wrapIndex(prev.selected, delta, prev.rows.length), navigated: true }
+              : prev,
           );
-        // Tab and the arrows walk the list; Enter inserts the highlighted row.
+        // Arrows (and Shift+Tab) walk the list; Tab inserts the highlighted row
+        // immediately (SN-764: single Tab to complete, matching @ and / menus).
+        // Enter inserts for explicit : / Tab lists or after arrowing in type-suggest.
         const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
         if (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey && plain)) {
           e.preventDefault();
           move(-1);
           return;
         }
-        if (e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey && plain)) {
+        if (e.key === 'ArrowDown') {
           e.preventDefault();
           move(1);
           return;
         }
-        if (e.key === 'Enter' && !e.shiftKey && plain) {
+        if (e.key === 'Tab' && !e.shiftKey && plain) {
+          e.preventDefault();
+          insertEmoteFromList(emoteList.rows[emoteList.selected] ?? emoteList.rows[0]);
+          return;
+        }
+        if (
+          e.key === 'Enter' &&
+          !e.shiftKey &&
+          plain &&
+          (emoteList.source !== 'type' || emoteList.navigated)
+        ) {
           e.preventDefault();
           insertEmoteFromList(emoteList.rows[emoteList.selected] ?? emoteList.rows[0]);
           return;
@@ -4287,11 +4397,24 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     }
   };
 
-  // Auto-resize textarea whenever messageInput changes
+  // Auto-resize textarea whenever messageInput or matched chat font size changes
+  const matchChatFontSize = !IS_MOBILE && (settings.chat_input?.match_chat_font_size ?? false);
+  const composerFontSizePx = matchChatFontSize
+    ? Math.max(11, Math.min(28, settings.chat_design?.font_size ?? 14))
+    : undefined;
+  const showComposerEmotePreview = !IS_MOBILE && (settings.chat_input?.show_emote_preview ?? true);
+  const composerEmotes = useMemo(
+    () => (showComposerEmotePreview ? extractComposerEmotes(messageInput, emotes) : []),
+    [showComposerEmotePreview, messageInput, emotes],
+  );
+
+  const [composerMultiline, setComposerMultiline] = useState(false);
+  const composerPaddingBottom = composerMultiline ? '20px' : '8px';
+
   useEffect(() => {
     const textarea = inputRef.current;
     if (!textarea) return;
-    
+
     // Temporarily set overflow hidden to get accurate scrollHeight
     textarea.style.overflow = 'hidden';
     textarea.style.height = 'auto'; // Reset to calculate new height
@@ -4300,13 +4423,20 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     // a line per word.
     const placeholder = textarea.value ? '' : textarea.placeholder;
     if (placeholder) textarea.placeholder = '';
-    const maxHeight = 120; // ~5 lines max
+    const fontPx = composerFontSizePx ?? 14;
+    const extraBottom = composerMultiline ? 12 : 0;
+    const singleLineCeiling = Math.ceil(fontPx * 1.4) + 22;
+    const nextMultiline = !!textarea.value && textarea.scrollHeight - extraBottom > singleLineCeiling;
+    const maxHeight = Math.max(120, fontPx * 6); // ~5-6 lines max
     const newHeight = Math.min(textarea.scrollHeight, maxHeight);
     if (placeholder) textarea.placeholder = placeholder;
     textarea.style.height = `${newHeight}px`;
     // Enable scrolling only if we hit max height
     textarea.style.overflow = newHeight >= maxHeight ? 'auto' : 'hidden';
-  }, [messageInput]);
+    if (nextMultiline !== composerMultiline) {
+      setComposerMultiline(nextMultiline);
+    }
+  }, [messageInput, composerFontSizePx, composerMultiline]);
 
   // Handle input changes and detect @ mentions
   // The composer's insert-at-caret, for uploads that finish after a render.
@@ -4417,7 +4547,8 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
 
     setMessageInput(value);
 
-    // Emote list: follow the word it was opened on, or open on a colon.
+    // Emote list: follow the word it was opened on, open on a colon, or
+    // (when enabled on desktop) suggest emotes while typing plain words (SN-764).
     const caret = e.target.selectionStart ?? value.length;
     if (emoteList?.source === 'tab') {
       const typed = value.slice(emoteList.anchor, caret);
@@ -4426,8 +4557,18 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     } else {
       const colonOn = settings.chat_input?.emote_colon_search_enabled ?? true;
       const trigger = colonOn ? emoteSearchTrigger(value, caret) : null;
-      if (trigger) openEmoteList('colon', trigger.anchor, trigger.query);
-      else if (emoteList) closeEmoteList();
+      if (trigger) {
+        openEmoteList('colon', trigger.anchor, trigger.query);
+      } else if (!IS_MOBILE && (settings.chat_input?.emote_suggest_on_type ?? false) && !value.startsWith('/')) {
+        const { start, text: typed } = wordBeforeCaret(value, caret);
+        if (typed.length >= 3 && /^[\p{L}\p{N}_]+$/u.test(typed)) {
+          openEmoteList('type', start, typed);
+        } else if (emoteList) {
+          closeEmoteList();
+        }
+      } else if (emoteList) {
+        closeEmoteList();
+      }
     }
 
     // Check for Command Autocomplete (slash commands)
@@ -4543,7 +4684,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     setShowMentionAutocomplete(false);
     setMentionQuery('');
     setMentionStartPosition(null);
-  }, [mentionMatches, isModerator, isBroadcaster, manages, settings.chat_commands?.user_commands, settings.reminders?.reminders, settings.chat_input?.emote_colon_search_enabled, emoteTabState, emoteList, openEmoteList, closeEmoteList]);
+  }, [mentionMatches, isModerator, isBroadcaster, manages, settings.chat_commands?.user_commands, settings.reminders?.reminders, settings.chat_input?.emote_colon_search_enabled, settings.chat_input?.emote_suggest_on_type, emoteTabState, emoteList, openEmoteList, closeEmoteList]);
 
   // The blur's delayed popup hides, cancelled when the box is focused again.
   const blurHideTimersRef = useRef<number[]>([]);
@@ -4931,7 +5072,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   }, [provider]);
 
   const handleMessageCopy = useCallback((content: string) => {
-    setMessageInput(content + ' ');
+    setMessageInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${content} ` : `${content} `));
     inputRef.current?.focus({ preventScroll: true });
   }, []);
 
@@ -5087,8 +5228,8 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     headerMenuItems.push({
       key: 'dock',
       icon: <PushPin size={15} weight={thisChatDocked ? 'fill' : 'regular'} />,
-      label: thisChatDocked ? 'Close this docked chat' : 'Dock this chat',
-      detail: thisChatDocked ? 'Remove it from your chat list' : 'Keep it open when you switch streams',
+      label: thisChatDocked ? t('chat-menu-undock') : t('chat-menu-dock'),
+      detail: thisChatDocked ? t('chat-menu-undock-desc') : t('chat-menu-dock-desc'),
       active: thisChatDocked,
       onSelect: () => {
         if (thisChatDocked) {
@@ -5114,8 +5255,8 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
     headerMenuItems.push({
       key: 'dock-list',
       icon: <Chats size={15} />,
-      label: dockChats.length > 0 ? 'Chat list' : 'Dock another chat',
-      detail: dockChats.length > 0 ? 'Switch between your open chats' : 'Keep other channels\' chats beside this stream',
+      label: dockChats.length > 0 ? t('chat-menu-dock-list') : t('chat-menu-dock-another'),
+      detail: dockChats.length > 0 ? t('chat-menu-dock-list-desc') : t('chat-menu-dock-another-desc'),
       onSelect: () => setDockPanelOpen(true),
     });
   }
@@ -5131,8 +5272,8 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
           <path d="M13 9v4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h4" />
         </svg>
       ),
-      label: popAll ? 'Pop out all chats' : 'Pop out chat',
-      detail: 'In a window of its own',
+      label: popAll ? t('chat-menu-popout-all') : t('ctx-popout-chat'),
+      detail: t('chat-menu-popout-desc'),
       onSelect: async () => {
         try {
           const { openMultiChatWindow } = await import('../utils/multichatWindow');
@@ -5178,8 +5319,8 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
           <path d="M6 14h7.5a.5.5 0 0 0 .5-.5V6" strokeDasharray="2 1.5" />
         </svg>
       ),
-      label: 'Float chat',
-      detail: 'See-through, over other apps (its own window, about 150 MB)',
+      label: t('chat-menu-float'),
+      detail: t('chat-menu-float-desc'),
       onSelect: async () => {
         try {
           const { openChatOverlayWindow } = await import('../utils/chatOverlayWindow');
@@ -5198,7 +5339,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
   if (showLoadingScreen) {
     return (
       <div className="h-full bg-glass-raised/0 backdrop-blur-md flex items-center justify-center p-4">
-        <p className="text-textSecondary">Connecting to chat...</p>
+        <p className="text-textSecondary">{t('chat-connecting')}</p>
       </div>
     );
   }
@@ -5223,7 +5364,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
             className="pointer-events-none absolute inset-0 z-[60] flex items-center justify-center rounded-[inherit] shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-accent)_55%,transparent)]"
             aria-hidden
           >
-            <span className="glass-panel rounded-full px-4 py-2 text-[13px] font-medium text-textPrimary">Drop to upload</span>
+            <span className="glass-panel rounded-full px-4 py-2 text-[13px] font-medium text-textPrimary">{t('chat-drop-upload')}</span>
           </div>
         )}
         {isMainSurface && !isMultiNookActive && <ChatDockPanel top={paneTop} />}
@@ -5339,7 +5480,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
 
         {/* Level-up confetti over the whole column; some lands on the
             composer's controls and is brushed off when the pointer passes over one. */}
-        {hypeConfetti && (
+        {hypeConfetti && hypeConfettiEnabled && (
           <ConfettiBurst
             burst={hypeConfetti.burst}
             golden={hypeConfetti.golden}
@@ -5461,16 +5602,16 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                       className={`chat-header-title min-w-0 truncate whitespace-nowrap ${isSharedChat && !sharedChatGroup ? 'iridescent-title' : ''}`}
                     >
                       {!isConnected
-                        ? 'Disconnected'
+                        ? t('chat-status-disconnected')
                         : channelOverride && !isMainSurface
-                          ? channelOverride.user_name || channelOverride.user_login || 'Stream chat'
+                          ? channelOverride.user_name || channelOverride.user_login || t('chat-status-stream')
                           : isSharedChat && !sharedChatGroup
-                            ? 'Shared stream chat'
+                            ? t('chat-status-shared')
                             : currentMediaType === 'offline_chat'
-                              ? 'Offline chat'
+                              ? t('chat-status-offline')
                               : blendActive
-                                ? 'Combined chat'
-                                : 'Stream chat'}
+                                ? t('chat-status-combined')
+                                : t('chat-status-stream')}
                     </motion.p>
                   )}
                 </AnimatePresence>
@@ -5534,52 +5675,24 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                   </Tooltip>
                 )}
                 <div className="chat-header-actions flex items-center gap-2 ml-auto shrink-0">
-                  {/* Compact Chat / Mod Room toggle: the active pill slides between
-                      the two with a spring (magnetic). Shown for moderators, using
-                      the optimistic eligibility so it appears instantly on revisit. */}
-                  {modRoomEligible && currentStream && (
+                  {/* Mod Room now lives in Tools > Moderation (SN-789) so the
+                      Chat header stays clean; while inside Mod Room (where the
+                      composer/Tools button is hidden), show a one-click Back to
+                      Chat button beside the Encrypted badge. */}
+                  {activeView === 'modroom' && currentStream && (
                     <div className="chrome-glaze chrome-glaze--flat chat-header-capsule pointer-events-auto order-last">
-                      {(
-                        [
-                          { key: 'chat', label: 'Chat', Icon: ChatCircle, active: activeView !== 'modroom' },
-                          { key: 'modroom', label: 'Mods', Icon: ShieldCheck, active: activeView === 'modroom' },
-                        ] as const
-                      ).map((seg) => (
-                        <button
-                          key={seg.key}
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setActiveView(seg.key);
-                          }}
-                          aria-label={seg.label}
-                          aria-pressed={seg.active}
-                          className={`chat-header-pill chat-header-seg transition-colors ${seg.active ? 'text-textPrimary' : 'text-textSecondary hover:text-textPrimary'}`}
-                        >
-                          {/* The narrowest header swaps the words for icons. */}
-                          <seg.Icon size={13} weight={seg.active ? 'fill' : 'regular'} className="chat-header-seg-icon relative z-10" aria-hidden />
-                          {seg.active && (
-                            <motion.span
-                              layoutId="modroom-toggle-pill"
-                              className="absolute inset-0 rounded-full bg-white/[0.13]"
-                              style={{ boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.09)' }}
-                              transition={{ type: 'spring', stiffness: 480, damping: 28 }}
-                            />
-                          )}
-                          <span className="chat-header-seg-label relative z-10">{seg.label}</span>
-                          {/* Unread chip: mentions turn it red so a ping is
-                              visible from the Chat view without opening the room. */}
-                          {seg.key === 'modroom' && !seg.active && modRoomUnread > 0 && (
-                            <span
-                              className={`relative z-10 ml-1 inline-flex min-w-[15px] items-center justify-center rounded-full px-1 text-[9px] font-bold leading-[15px] ${
-                                modRoomMentions > 0 ? 'bg-red-500/85 text-white' : 'bg-accent/25 text-accent'
-                              }`}
-                            >
-                              {modRoomUnread > 9 ? '9+' : modRoomUnread}
-                            </span>
-                          )}
-                        </button>
-                      ))}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveView('chat');
+                        }}
+                        aria-label="Back to chat"
+                        className="chat-header-pill chat-header-seg text-textPrimary hover:text-white transition-colors"
+                      >
+                        <ChatCircle size={13} weight="fill" className="relative z-10" aria-hidden />
+                        <span className="relative z-10">Chat</span>
+                      </button>
                     </div>
                   )}
                   {/* In the mod room: the premium encrypted badge takes the place of
@@ -5644,15 +5757,21 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                       </Tooltip>
                     </div>
                   )}
-                  {/* The live numbers read as one object: viewers and uptime in a
-                      single capsule, split by a hairline. */}
-                  {((viewerCount !== null && !streamerModeActive) || liveStartedAt) && (
+                  {/* The live numbers read as one object. In the main watch
+                      window the player bar now shows live uptime permanently
+                      (SN-789), so keep uptime in the chat header only for
+                      playerless panes (MultiChat, popout chat, Compact View). */}
+                  {(() => {
+                    const showHeaderUptime = Boolean(liveStartedAt) && (!isMainSurface || Boolean(channelOverride));
+                    const showHeaderViewers = viewerCount !== null && !streamerModeActive;
+                    if (!showHeaderViewers && !showHeaderUptime) return null;
+                    return (
                     <div
                       className={`chrome-glaze chrome-glaze--flat chat-header-stats ${
-                        viewerCount !== null && !streamerModeActive ? '' : 'chat-header-stats--uptime-only'
+                        showHeaderViewers ? '' : 'chat-header-stats--uptime-only'
                       }`}
                     >
-                      {viewerCount !== null && !streamerModeActive && (
+                      {showHeaderViewers && (
                         isTwitch && currentStream ? (
                           // The count opens the viewers list, as on twitch.tv.
                           <Tooltip content={activeView === 'viewers' ? 'Back to chat' : 'See who is watching'} side="bottom">
@@ -5679,10 +5798,10 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                           </Tooltip>
                         )
                       )}
-                      {viewerCount !== null && !streamerModeActive && liveStartedAt && (
+                      {showHeaderViewers && showHeaderUptime && (
                         <span className="chat-header-rule" aria-hidden />
                       )}
-                      {liveStartedAt && (
+                      {showHeaderUptime && (
                         <Tooltip content="Live for" side="bottom">
                           <span className="chat-header-stat chat-header-uptime cursor-default pointer-events-auto">
                             <Timer size={13} weight="bold" />
@@ -5692,7 +5811,8 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                         </Tooltip>
                       )}
                     </div>
-                  )}
+                    );
+                  })()}
                   {hasHeaderActions && (
                     <div className="chrome-glaze chrome-glaze--flat chat-header-cluster pointer-events-auto">
                   {/* Viewers list, grouped by role: the full roster where the
@@ -5888,7 +6008,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                 <div className="sn-chat-paused absolute bottom-3 left-1/2 transform -translate-x-1/2 z-50 pointer-events-auto">
                   <button onMouseDown={(e) => e.preventDefault()} onClick={handleResume} className="flex items-center gap-2 whitespace-nowrap px-4 py-2 chrome-glaze chrome-glaze--control chrome-glaze--frosted text-white text-sm font-medium shadow-lg">
                     <CaretDown size={16} weight="bold" aria-hidden />
-                    <span>Chat Paused<PausedNewCount sliceKeys={pausedCountKeys} isPaused={isPaused} carried={pauseCarry} /></span>
+                    <span>{t('chat-paused')}<PausedNewCount sliceKeys={pausedCountKeys} isPaused={isPaused} carried={pauseCarry} /></span>
                     <CaretDown size={16} weight="bold" aria-hidden />
                   </button>
                 </div>
@@ -5932,7 +6052,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                   for whatever the main player happened to be on — a different
                   channel, and on Kick a different platform entirely. */}
               <EmotePickerPanel
-                open={showEmotePicker}
+                open={showEmotePicker && !chatRestriction}
                 onClose={() => setShowEmotePicker(false)}
                 ignoreRef={emoteButtonRef}
                 emotes={emotes}
@@ -5942,6 +6062,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                 channelId={channelOverride?.user_id ?? currentStream?.user_id}
                 channelLogin={channelOverride?.user_login ?? currentStream?.user_login}
                 isLoadingEmotes={isLoadingEmotes}
+                gifs={!primaryRestriction}
                 onInsert={insertEmote}
                 images={provider !== 'tiktok'}
                 onPopOut={
@@ -5985,7 +6106,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
 
               {/* While the message cheers: what Send will spend, live, and a
                   way to take the cheer out. Send is the yes. */}
-              {isTwitch && (
+              {isTwitch && !primaryRestriction && (
                 <CheerBar
                   channelLogin={channelOverride?.user_login ?? currentStream?.user_login}
                   channelId={channelOverride?.user_id ?? currentStream?.user_id}
@@ -6140,6 +6261,68 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                   </span>
                 </div>
               )}
+              {replyThread && (
+                <div className="mb-2 rounded-lg border border-borderSubtle bg-glass-raised/95 backdrop-blur-md shadow-sm overflow-hidden">
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-borderSubtle/70 bg-surface-hover/40">
+                    <span className="text-[11px] font-semibold text-textSecondary">
+                      Reply thread · {1 + replyThread.replies.length} {replyThread.replies.length === 0 ? 'message' : 'messages'}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = replyThread.replies[replyThread.replies.length - 1] ?? replyThread.root;
+                          handleUsernameRightClick(target.id, target.username);
+                          setReplyThread(null);
+                        }}
+                        className="px-1.5 py-0.5 text-[11px] font-medium rounded bg-accent/15 text-accent hover:bg-accent/25 transition-colors"
+                      >
+                        Reply
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReplyThread(null)}
+                        aria-label="Close reply thread"
+                        className="p-0.5 rounded text-textSecondary hover:text-textPrimary hover:bg-surface-hover transition-colors"
+                      >
+                        <X size={13} weight="bold" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto scrollbar-thin divide-y divide-borderSubtle/40">
+                    <div
+                      onClick={() => {
+                        if (replyThread.root.inHistory) {
+                          scrollToMessage(replyThread.root.id, { highlight: true, align: 'center' });
+                        }
+                      }}
+                      className={`px-2.5 py-1.5 text-xs ${replyThread.root.inHistory ? 'cursor-pointer hover:bg-surface-hover/50' : ''}`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold" style={{ color: replyThread.root.color }}>
+                          {replyThread.root.displayName}
+                        </span>
+                        {!replyThread.root.inHistory && (
+                          <span className="text-[10px] text-textMuted">(scrolled out)</span>
+                        )}
+                      </div>
+                      <p className="text-textPrimary/90 break-words leading-snug mt-0.5">{replyThread.root.content}</p>
+                    </div>
+                    {replyThread.replies.map((entry) => (
+                      <div
+                        key={entry.id}
+                        onClick={() => scrollToMessage(entry.id, { highlight: true, align: 'center' })}
+                        className="px-2.5 py-1.5 pl-4 text-xs cursor-pointer hover:bg-surface-hover/50 transition-colors"
+                      >
+                        <span className="font-semibold mr-1.5" style={{ color: entry.color }}>
+                          {entry.displayName}
+                        </span>
+                        <span className="text-textPrimary/90 break-words leading-snug">{entry.content}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {replyingTo && !isResubMode && !isWatchStreakMode && (
                 <ReplyContextCard
                   username={replyingTo.username}
@@ -6147,6 +6330,23 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                   source={replyingTo.source}
                   onCancel={cancelReply}
                 />
+              )}
+              {composerEmotes.length > 0 && !composerHidden && (
+                <div
+                  aria-label="Typed emotes preview"
+                  className="mb-1.5 flex items-center gap-1.5 flex-wrap px-2 py-1 rounded-lg border border-borderSubtle/60 bg-glass-raised/85"
+                >
+                  {composerEmotes.map(({ emote, key }) => (
+                    <Tooltip key={key} content={emote.name} side="top">
+                      <img
+                        src={emote.localUrl || emote.url}
+                        alt={emote.name}
+                        className="h-5 w-auto max-w-[44px] object-contain"
+                        loading="lazy"
+                      />
+                    </Tooltip>
+                  ))}
+                </div>
               )}
 
               {/* VOD chat source toggle. Uses the app's standard segmented control
@@ -6168,6 +6368,12 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
 
               {/* In a narrow chat column the tools compress in place so the
                   field keeps a usable width (utils/composerNarrow.ts). */}
+              {!composerHidden && composerRestriction && (
+                <p id={restrictionNoticeId} className="mb-1.5 text-xs tabular-nums text-warning">
+                  {composerRestriction}
+                  {chatRestriction && <TimeoutDetails notice={chatRestriction} />}
+                </p>
+              )}
               {!composerHidden && (
               <div
                 ref={trackComposerWidth}
@@ -6208,7 +6414,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                     shows only when something applies here. currentStream is
                     synthesized from channelOverride in a MultiChat pane, so the
                     ids are this pane's channel, not the main window's. */}
-                {currentStream && toolSections.any && (
+                {currentStream && (toolSections.any || modRoomEligible) && (
                   <ChannelToolsMenu
                     broadcasterId={currentStream.user_id}
                     channelLogin={currentStream.user_login}
@@ -6224,6 +6430,17 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                     onOpenWindow={(page) => openManagerWindow(page)}
                     onOpenChange={setToolsMenuOpen}
                     drops={dropsTool}
+                    modRoom={
+                      modRoomEligible
+                        ? {
+                            eligible: true,
+                            active: false,
+                            unread: modRoomUnread,
+                            mentions: modRoomMentions,
+                            onOpen: () => setActiveView('modroom'),
+                          }
+                        : undefined
+                    }
                     roomState={roomState}
                   />
                 )}
@@ -6233,7 +6450,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                   {/* The emote button (the deck), inset left inside the input,
                       and the empty box's teaching hints over the field. */}
                   <ComposerDeck
-                    showButton={showEmoteButton}
+                    showButton={showEmoteButton && !chatRestriction}
                     open={showEmotePicker}
                     room={emoteMatchTarget.channel ? { provider, channel: emoteMatchTarget.channel } : null}
                     smiley={smiley.currentSmiley}
@@ -6250,6 +6467,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                       paddingTop: '9px',
                       paddingLeft: `calc(${composerPaddingLeft} + 1px)`,
                       paddingRight: 'calc(var(--sn-room-pad, 12px) + 1px)',
+                      ...(composerFontSizePx ? { fontSize: `${composerFontSizePx}px` } : {}),
                     }}
                     buttonRef={emoteButtonRef}
                     onClick={() => {
@@ -6327,11 +6545,12 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                       className="glass-input pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-sm leading-[1.4]"
                       style={{
                         paddingTop: '8px',
-                        paddingBottom: '8px',
+                        paddingBottom: composerPaddingBottom,
                         paddingLeft: composerPaddingLeft,
                         paddingRight: 'var(--sn-room-pad, 12px)',
                         color: 'var(--color-text-primary)',
                         wordSpacing: '0.4em',
+                        ...(composerFontSizePx ? { fontSize: `${composerFontSizePx}px` } : {}),
                       }}
                     >
                       {remindOverlay!.map((s, i) =>
@@ -6349,6 +6568,7 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                     value={messageInput}
                     onChange={handleInputChange}
                     onKeyDown={handleKeyPress}
+                    aria-describedby={composerRestriction ? restrictionNoticeId : undefined}
                     aria-autocomplete="list"
                     aria-expanded={!!emoteList && emoteList.rows.length > 0}
                     aria-controls={emoteList ? emoteListId : undefined}
@@ -6387,13 +6607,23 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                     data-placeholder-narrow={visiblePlaceholderNarrow}
                     data-hint-layer={hintGate.layer ? '' : undefined}
                     // glass-exempt: the input is clear on purpose; the highlight layer under it carries the surface.
-                    {...composerInputLook({
-                      remindOverlay: remindOverlayActive,
-                      watchStreak: isWatchStreakMode,
-                      commandValid: commandState.isValid,
-                      isCommand: commandState.isCommand,
-                      paddingLeft: composerPaddingLeft,
-                    })}
+                    {...(() => {
+                      const inputLook = composerInputLook({
+                        remindOverlay: remindOverlayActive,
+                        watchStreak: isWatchStreakMode,
+                        commandValid: commandState.isValid,
+                        isCommand: commandState.isCommand,
+                        paddingLeft: composerPaddingLeft,
+                      });
+                      return {
+                        ...inputLook,
+                        style: {
+                          ...inputLook.style,
+                          paddingBottom: composerPaddingBottom,
+                          ...(composerFontSizePx ? { fontSize: `${composerFontSizePx}px` } : {}),
+                        },
+                      };
+                    })()}
                     rows={1}
                     disabled={isInputDisabled}
                     onBlur={(e) => {
@@ -6434,9 +6664,10 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                       className="text-sm leading-[1.4]"
                       style={{
                         paddingTop: '8px',
-                        paddingBottom: '8px',
+                        paddingBottom: composerPaddingBottom,
                         paddingLeft: composerPaddingLeft,
                         paddingRight: 'var(--sn-room-pad, 12px)',
+                        ...(composerFontSizePx ? { fontSize: `${composerFontSizePx}px` } : {}),
                       }}
                     />
                   )}
@@ -6455,6 +6686,8 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                 >
                 <button
                   onClick={() => handleSendMessage()}
+                  data-chat-restricted={chatRestriction ? '' : undefined}
+                  aria-describedby={chatRestriction ? restrictionNoticeId : undefined}
                   aria-label={composerCheer ? `Cheer ${composerCheer.total.toLocaleString()} bits` : undefined}
                   disabled={(!messageInput.trim() && !isWatchStreakMode && !isResubMode) || isInputDisabled || (!!composerCheer && composerCheer.problems.length > 0)} 
                   className={sendButtonClass(isWatchStreakMode)}
@@ -6462,11 +6695,11 @@ const ChatWidget = ({ channelOverride, hypeTrainOverride, filterId: filterIdProp
                   {/* While a slow-mode wait runs, the seconds left stand in for
                       the arrow, in the same 36px button. fitSeconds keeps it to
                       three characters, which the button always fits. */}
-                  {slowRemaining > 0 && !isWatchStreakMode ? (
+                  {!chatRestriction && slowRemaining > 0 && !isWatchStreakMode ? (
                     <span className="sn-send-count text-[13px] font-semibold tabular-nums leading-none text-textPrimary" aria-label={`Send again in ${slowRemaining} seconds`}>
                       {fitSeconds(slowRemaining)}
                     </span>
-                  ) : composerCheer?.icon_url && !isWatchStreakMode ? (
+                  ) : !chatRestriction && composerCheer?.icon_url && !isWatchStreakMode ? (
                     // The message cheers: Send spends, so it wears the gem.
                     <img src={composerCheer.icon_url} alt="" className="h-5 w-5 object-contain" />
                   ) : (

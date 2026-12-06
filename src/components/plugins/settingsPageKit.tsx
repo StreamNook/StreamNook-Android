@@ -25,7 +25,7 @@ import { motion } from 'framer-motion';
 import { Award, ChevronDown, Play, Plus, TriangleAlert, X } from 'lucide-react';
 import { ACCENT_BUTTON, ACCENT_FILL, GLAZE_PILL } from '../ui/glazeButtons';
 import SectionNav from '../settings/SectionNav';
-import { ResetArrow, SegmentedSelect } from '../settings/_primitives';
+import { descKey, ResetArrow, SegmentedSelect, slugifyKey, usePrimitiveT, useRowName, useSectionName } from '../settings/_primitives';
 import { IS_MOBILE } from '../../utils/platform';
 import { Tooltip } from '../ui/Tooltip';
 import { progressPercent, readDisclosureOpen, writeDisclosureOpen } from './settingsKitPure';
@@ -200,6 +200,7 @@ const SubControlGroup = createContext<{
  *  share the line (a wrapping set of chips). */
 export function SubControl({
   title,
+  shownTitle,
   description,
   control,
   disabled = false,
@@ -208,6 +209,8 @@ export function SubControl({
   tone,
 }: {
   title: string;
+  /** Localized display title when different from the canonical search key `title`. */
+  shownTitle?: ReactNode;
   /** One plain sentence under the name, saying what the line does. */
   description?: string;
   control: ReactNode;
@@ -219,12 +222,30 @@ export function SubControl({
   /** `'warning'` draws the description as a warning, with a small triangle. */
   tone?: 'warning';
 }) {
+  const pt = usePrimitiveT();
+  const section = useSectionName();
+  const parentRow = useRowName();
+  const subSlug = slugifyKey(title);
+  const rowSlug = parentRow ? slugifyKey(parentRow) : '';
+  const secSlug = section ? slugifyKey(section) : '';
+  const fallbackTitle = pt(`settings-sub-${subSlug}`, pt(`settings-row-${subSlug}`, title));
+  const rowScopedTitle = rowSlug ? pt(`settings-sub-${rowSlug}-${subSlug}`, fallbackTitle) : fallbackTitle;
+  const displayTitle =
+    shownTitle ?? (secSlug && rowSlug ? pt(`settings-sub-${secSlug}-${rowSlug}-${subSlug}`, rowScopedTitle) : rowScopedTitle);
+  const displayDescription = description
+    ? (() => {
+        const contentFb = pt(descKey(description), description);
+        const fb = pt(`settings-sub-${subSlug}-desc`, pt(`settings-row-${subSlug}-desc`, contentFb));
+        const rs = rowSlug ? pt(`settings-sub-${rowSlug}-${subSlug}-desc`, fb) : fb;
+        return secSlug && rowSlug ? pt(`settings-sub-${secSlug}-${rowSlug}-${subSlug}-desc`, rs) : rs;
+      })()
+    : undefined;
   const name = (
     // A step under its row's name, as every nested line on both phones.
     <div className="min-w-0 text-[12.5px] font-medium text-textPrimary">
-      <span className={disabled ? 'opacity-50' : ''}>{title}</span>
+      <span className={disabled ? 'opacity-50' : ''}>{displayTitle}</span>
       {onReset && <ResetArrow onReset={onReset} />}
-      {description && <SubDescription tone={tone}>{description}</SubDescription>}
+      {displayDescription && <SubDescription tone={tone}>{displayDescription}</SubDescription>}
     </div>
   );
   if (stacked) {
@@ -239,7 +260,8 @@ export function SubControl({
     return (
       <PhoneSubControl
         title={title}
-        description={description}
+        shownTitle={displayTitle}
+        description={displayDescription}
         control={control}
         disabled={disabled}
         onReset={onReset}
@@ -278,6 +300,7 @@ function SubDescription({ tone, children }: { tone?: 'warning'; children: ReactN
  *  the name and remembered, so the layout cannot flip back and forth. */
 function PhoneSubControl({
   title,
+  shownTitle,
   description,
   control,
   disabled,
@@ -285,6 +308,7 @@ function PhoneSubControl({
   tone,
 }: {
   title: string;
+  shownTitle?: ReactNode;
   description?: string;
   control: ReactNode;
   disabled: boolean;
@@ -324,7 +348,7 @@ function PhoneSubControl({
     const ro = new ResizeObserver(fit);
     ro.observe(row);
     return () => ro.disconnect();
-  }, [isSegmented]);
+  }, [isSegmented, title, shownTitle]);
   const kind: SubControlKind | null = isSlider ? 'slider' : isSegmented ? 'segmented' : null;
   useLayoutEffect(() => {
     if (!report || !kind) return;
@@ -347,7 +371,7 @@ function PhoneSubControl({
     >
       <div ref={rowRef} className={stack ? 'space-y-2' : 'flex items-center gap-4'}>
         <div ref={nameRef} className="w-fit shrink-0 whitespace-nowrap text-[12.5px] font-medium text-textPrimary">
-          <span className={disabled ? 'opacity-50' : ''}>{title}</span>
+          <span className={disabled ? 'opacity-50' : ''}>{shownTitle ?? title}</span>
           {onReset && <ResetArrow onReset={onReset} />}
         </div>
         <div className={`${stack ? 'flex w-full' : 'flex min-w-0 flex-1 justify-end'} ${disabled ? 'opacity-60 [&_[role=switch]]:!bg-textPrimary/25' : ''}`}>

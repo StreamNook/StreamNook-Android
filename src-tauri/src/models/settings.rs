@@ -624,13 +624,21 @@ pub struct ChatDesignSettings {
     /// Live predictions open collapsed to their strip (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predictions_start_collapsed: Option<bool>,
+    /// Show confetti bursts when a Hype Train levels up (default true, SN-789).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hype_confetti: Option<bool>,
     /// Hype train confetti that landed on the message box fades away on its
     /// own (default false: it stays until it is brushed away).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confetti_auto_clear: Option<bool>,
-    /// Seconds a landed piece of confetti rests before it fades (3 to 15, default 5).
+    /// Seconds a landed piece of confetti rests before it fades (0 to 15, default 5;
+    /// 0 disables landing on the message box, SN-789).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confetti_clear_seconds: Option<u32>,
+    /// Keep-tinted mention/reply background fill shape: "wash" (default fade)
+    /// or "solid" (full dimmed row background, SN-789).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention_fill_style: Option<String>,
     /// Sound played when a live message mentions you: a built-in tone id or
     /// `file:<id>` from the custom sounds. Absent or empty means no sound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -912,8 +920,10 @@ impl Default for ChatDesignSettings {
             pinned_start_collapsed: None,
             polls_start_collapsed: None,
             predictions_start_collapsed: None,
+            hype_confetti: None,
             confetti_auto_clear: None,
             confetti_clear_seconds: None,
+            mention_fill_style: None,
             mention_sound: None,
             mention_sound_volume: None,
             mention_sound_replies: None,
@@ -1173,6 +1183,10 @@ pub struct AutoSwitchSettings {
     // setting was dropped on every save.
     #[serde(default)]
     pub stay_in_offline_chat: bool,
+    /// Ordered Twitch logins preferred when `mode == FollowedStreams` (SN-760).
+    /// The first live channel in this list wins; falls back to highest viewers.
+    #[serde(default)]
+    pub priority_channels: Vec<String>,
 }
 
 impl Default for AutoSwitchSettings {
@@ -1183,6 +1197,7 @@ impl Default for AutoSwitchSettings {
             show_notification: true,
             auto_redirect_on_raid: true, // Enabled by default
             stay_in_offline_chat: false,
+            priority_channels: Vec::new(),
         }
     }
 }
@@ -1385,6 +1400,10 @@ pub struct Settings {
     /// Ignored for any other font id.
     #[serde(default)]
     pub font_custom: Option<String>,
+    /// UI language override (BCP-47 code such as "fr", "es", "de", "pt-BR", "ja",
+    /// "en-US"). None follows the device language via sys-locale.
+    #[serde(default, deserialize_with = "deserialize_app_language")]
+    pub app_language: Option<String>,
     /// Global glassiness, 0-100. Persisted so the slider survives restarts;
     /// None falls back to the default (100) on the frontend.
     #[serde(default)]
@@ -1718,6 +1737,17 @@ pub struct ChatInputSettings {
     /// Image uploads: the emote menu's Images section, paste upload, and the
     /// host both send to (`services::image_upload`).
     pub image_uploader: ImageUploaderSettings,
+    /// Scale the chat input box font size to match `chat_design.font_size` (SN-764).
+    #[serde(default)]
+    pub match_chat_font_size: bool,
+    /// Show a compact live preview strip of recognized emotes typed in the
+    /// chat input box for instant visual confirmation (SN-764).
+    #[serde(default = "default_true")]
+    pub show_emote_preview: bool,
+    /// Open matching emote suggestions automatically while typing plain words
+    /// (3+ characters) on desktop, without requiring a leading `:` (SN-764).
+    #[serde(default)]
+    pub emote_suggest_on_type: bool,
     /// The composer keys this struct does not name (placeholder, buttons,
     /// spellcheck, tab completion, ...), kept verbatim.
     #[serde(flatten)]
@@ -1732,6 +1762,9 @@ impl Default for ChatInputSettings {
             room_modes_prompt_adopted: true,
             inbox_button_side: "left".into(),
             image_uploader: ImageUploaderSettings::default(),
+            match_chat_font_size: false,
+            show_emote_preview: true,
+            emote_suggest_on_type: false,
             extra: HashMap::new(),
         }
     }
@@ -2206,6 +2239,7 @@ impl Default for Settings {
             theme: default_theme(),
             font: None,
             font_custom: None,
+            app_language: None,
             glass_transparency: None,
             glass_blur: default_glass_blur(),
             setup_complete: false, // New users need to complete setup
@@ -4024,6 +4058,58 @@ mod backup_persistence_tests {
             !slot.contains_key("provider"),
             "an absent provider must not be written back as null"
         );
+    }
+
+    #[test]
+    fn app_language_deserializes_leniently_and_serializes_null_by_default() {
+        let defaults = serde_json::to_value(Settings::default()).expect("serialize defaults");
+        assert!(
+            defaults.get("app_language").is_some_and(|v| v.is_null()),
+            "default app_language must serialize as null so backups restore Auto"
+        );
+
+        let mut without = defaults.clone();
+        without.as_object_mut().unwrap().remove("app_language");
+        let parsed: Settings = serde_json::from_value(without).expect("missing app_language loads");
+        assert_eq!(parsed.app_language, None);
+
+        for raw in [
+            serde_json::json!(null),
+            serde_json::json!(""),
+            serde_json::json!("   "),
+            serde_json::json!("auto"),
+            serde_json::json!("AUTO"),
+            serde_json::json!(123),
+            serde_json::json!(true),
+        ] {
+            let mut v = defaults.clone();
+            v["app_language"] = raw.clone();
+            let s: Settings = serde_json::from_value(v).expect("lenient load");
+            assert_eq!(s.app_language, None, "raw={raw:?} must collapse to None");
+        }
+
+        let mut fr = defaults;
+        fr["app_language"] = serde_json::json!(" fr ");
+        let s: Settings = serde_json::from_value(fr).expect("valid language loads");
+        assert_eq!(s.app_language.as_deref(), Some("fr"));
+    }
+}
+
+fn deserialize_app_language<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    match raw {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        _ => Ok(None),
     }
 }
 

@@ -6,6 +6,7 @@ import { Tooltip, type TooltipChildProps } from './ui/Tooltip';
 import { parseMessage, type LinkCardShape, type MessageSegment } from '../services/twitchChat';
 import { queueEmoteForDisplayCaching, getCachedEmoteUrl, getEmoteLookup, inlineEmoteTier, rememberRowEmoteFile, sevenTvTierUrl, EmoteSet } from '../services/emoteService';
 import { isDiskCopyUrl } from '../utils/cacheFileUrl';
+import { IMG_DECODING } from '../utils/platform';
 import { getCachedEmojiUrl, parseEmojisSync } from '../services/emojiService';
 import { calculateHalfPadding } from '../utils/chatLayoutUtils';
 import { cheerBody, cheerTier, cheerUnit, leadCheerIndex } from '../utils/cheerRow';
@@ -34,7 +35,12 @@ import { openExternal } from '../utils/openExternal';
 import { useChatUserStore } from '../stores/chatUserStore';
 import { useShallow } from 'zustand/react/shallow';
 import { boundedSet } from '../utils/boundedMap';
-import { useGiftBombRecipients } from '../stores/giftBombStore';
+import {
+  DEFAULT_GIFT_RECIPIENT_CAP,
+  isSelfGiftRecipient,
+  selectVisibleGiftRecipients,
+  useGiftBombRecipients,
+} from '../stores/giftBombStore';
 import { useMessageRepeat } from '../stores/messageRepeatStore';
 import { ChannelPointsIcon } from './ChannelPointsIcon';
 import { useUserColor } from '../services/userColorCache';
@@ -153,7 +159,7 @@ const wrapWithEmoteEffects = (
   flags: number,
   key: string,
   pullBack: boolean,
-): React.ReactNode => {
+): React.ReactElement => {
   let out = node;
   const transforms: string[] = [];
   for (const [bit, value] of MODIFIER_TRANSFORMS) {
@@ -562,7 +568,8 @@ import { isThemeDark } from '../themes';
 
 import { Logger } from '../utils/logger';
 import { moderateWithToast, type ModRequest } from '../services/moderation';
-import { ArrowBendUpLeft, Copy, PushPin, PushPinSlash } from 'phosphor-react';
+import { ArrowBendUpLeft, ChatTeardropText, Copy, PushPin, PushPinSlash } from 'phosphor-react';
+import type { ReplyClickContext } from '../utils/chatTriageHelpers';
 import { ModSlider } from './chat/ModSlider';
 import { HoverModButtons } from './chat/HoverModButtons';
 import { ModLineButtons } from './chat/ModLineButtons';
@@ -601,7 +608,7 @@ interface ChatMessageProps {
      *  caller is unchanged. Without it the card would look a Kick id up on Helix. */
     provider?: ProviderId,
   ) => void;
-  onReplyClick?: (parentMsgId: string) => void;
+  onReplyClick?: (parentMsgId: string, context?: ReplyClickContext) => void;
   isHighlighted?: boolean;
   moderationContext?: { type: 'timeout' | 'ban' | 'deleted'; duration?: number; by?: string; reason?: string } | null; // Moderation context from CLEARMSG/CLEARCHAT, named by EventSub for moderators
   onEmoteRightClick?: (emoteName: string) => void;
@@ -863,6 +870,25 @@ const PINNED_CLAMP_STYLE: React.CSSProperties = {
 // Stable empty reference for the third-party badge read below, so the zustand
 // selector returns the same array identity for every non-member chatter (a
 // fresh [] each render would re-render every row on any store change).
+let cachedFollowedLiveRef: readonly { user_login: string }[] | null = null;
+let cachedFollowedOfflineRef: readonly { user_login: string }[] | null = null;
+let cachedFollowedSet = new Set<string>();
+function getFollowedLoginSet(): Set<string> {
+  const { followedStreams, offlineFollowedChannels } = useAppStore.getState();
+  if (followedStreams !== cachedFollowedLiveRef || offlineFollowedChannels !== cachedFollowedOfflineRef) {
+    cachedFollowedLiveRef = followedStreams;
+    cachedFollowedOfflineRef = offlineFollowedChannels;
+    const next = new Set<string>();
+    for (const s of followedStreams) {
+      if (s.user_login) next.add(s.user_login.toLowerCase());
+    }
+    for (const s of offlineFollowedChannels) {
+      if (s.user_login) next.add(s.user_login.toLowerCase());
+    }
+    cachedFollowedSet = next;
+  }
+  return cachedFollowedSet;
+}
 const EMPTY_THIRD_PARTY: ThirdPartyBadgeType[] = [];
 // A gift recipient's row shows their 7TV badge only.
 const NO_RECIPIENT_TWITCH_BADGES: ResolvedTwitchBadge[] = [];
@@ -1042,6 +1068,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
   const giftOriginId =
     parsed.tags.get('msg-param-origin-id') || parsed.tags.get('msg-param-community-gift-id') || undefined;
   const { expected: giftExpected, recipients: giftRecipients } = useGiftBombRecipients(giftOriginId);
+  const expandGiftSubRecipients = useAppStore((s) => s.settings.expand_gift_sub_recipients ?? true);
   const [giftRecipientsExpanded, setGiftRecipientsExpanded] = useState(false);
 
   // Repeat run: how many copies of this message the ingest path folded into it.
@@ -1482,15 +1509,22 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
     if (!phraseMatch?.sound_id) return;
     const sentTsRaw = parsed.tags.get('tmi-sent-ts');
     const sentTs = sentTsRaw ? parseInt(sentTsRaw, 10) : NaN;
+    const rawReceived =
+      typeof message === 'object' && message !== null
+        ? (message as unknown as { received_at_ms?: unknown }).received_at_ms
+        : undefined;
+    const receivedAtMs = typeof rawReceived === 'number' ? rawReceived : null;
     playSoundThrottled({
       key: phraseMatch.phrase_id,
       soundId: phraseMatch.sound_id,
       cooldownMs: phraseMatch.cooldown_ms,
+      fromBackfill: parsed.metadata?.from_backfill === true,
+      receivedAtMs,
       sentAtMs: Number.isFinite(sentTs) ? sentTs : null,
     });
     // phraseMatch is memoized on the message and the highlight settings, and
     // parsed.tags is fixed for the row, so this still fires once per match.
-  }, [phraseMatch, parsed.tags]);
+  }, [phraseMatch, parsed.tags, parsed.metadata?.from_backfill, message]);
 
   // Window-title flash. Fires on any highlight match (phrase/user/badge) when
   // the user has opted in globally AND the window is currently blurred.
@@ -1711,9 +1745,10 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
         srcSet,
         alt: segment.content,
         loading: 'lazy',
-        // Off-thread decode. Without this every emote in a busy chat decodes
-        // synchronously at paint, on the same main thread hls.js appends from.
-        decoding: 'async',
+        // Off-thread decode on Chromium/mobile; macOS WebKit uses 'sync'
+        // because decoding="async" on animated images leaks one GCD
+        // ImageFrameWorkQueue thread per emote and exhausts the 512-thread cap.
+        decoding: IMG_DECODING,
         className: `inline-block w-auto cursor-pointer ${inGrid ? '' : 'align-middle'} hover:scale-110 transition-transform ${isOverlay ? 'z-10 drop-shadow-[0_0_2px_rgba(0,0,0,0.5)] hover:drop-shadow-[0_0_4px_color-mix(in_srgb,var(--color-warning)_80%,transparent)]' : ''}`,
         style: {
           ...gridStyle,
@@ -1759,7 +1794,12 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
         },
         onContextMenu: (e) => {
           e.preventDefault();
-          if (onEmoteRightClick) onEmoteRightClick(segment.content);
+          if (onEmoteRightClick) {
+            const copyName = stack && stack.length > 1
+              ? stack.map((s) => s.content).join(' ')
+              : segment.content;
+            onEmoteRightClick(copyName);
+          }
         },
         onError: (e) => {
           const t = e.currentTarget;
@@ -1843,6 +1883,26 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
           placeholderStyle={{ ...gridStyle, ...(inGrid ? {} : EMOTE_SIDE_MARGINS) }}
         />
       );
+
+      // When this emote is part of a multi-member visual stack (base + zero-width
+      // overlay(s)), renderGroup wraps the whole stack in one combined Tooltip
+      // so hovering shows every emote in the combo instead of only the top layer.
+      if (inGrid && (stack?.length ?? 0) > 1) {
+        return (
+          <RetryingEmoteImg
+            key={key}
+            imgProps={imgProps}
+            kind={mods?.wideX ? 'wide' : mods?.growX ? 'growX' : 'plain'}
+            baseHeight={giant ? GIANT_EMOTE_HEIGHT : INLINE_EMOTE_HEIGHT}
+            retryId={is7TVEmote ? segment.emoteId : undefined}
+            name={segment.content}
+            tier={emoteTier}
+            wantStatic={wantStatic}
+            quiet={isOverlay}
+            placeholderStyle={gridStyle}
+          />
+        );
+      }
 
       // Big-preview tooltip mirroring the emote-picker's hover card. Compact
       // mode short-circuits to just the name (for users who find the
@@ -1960,7 +2020,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
     if (segment.type === 'emoji' && (segment.emojiUrl || segment.content)) {
       const emojiStyle = chatDesign?.emoji_style ?? 'apple';
       if (emojiStyle === 'system') {
-        return <span key={key} className={marginClass}>{segment.content}</span>;
+        return <span key={key} className={marginClass} style={gridStyle}>{segment.content}</span>;
       }
       // Apple keeps the Rust-baked url and the on-disk cache; the other sets
       // are drawn straight from their CDN by codepoint.
@@ -1968,35 +2028,42 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
         emojiStyle === 'apple' && segment.emojiUrl
           ? getCachedEmojiUrl(segment.content, segment.emojiUrl)
           : (vendorEmojiUrl(segment.content, emojiStyle) ?? segment.emojiUrl ?? '');
+      const emojiImg = (
+        <img
+          key={inGrid && (stack?.length ?? 0) > 1 ? key : undefined}
+          src={emojiSrc}
+          alt={segment.content}
+          className={`inline h-5 w-5 ${inGrid ? '' : 'align-middle'} ${marginClass}`}
+          style={gridStyle}
+          loading="lazy"
+          decoding={IMG_DECODING}
+          onError={(e) => {
+            const t = e.currentTarget;
+            // emoji-datasource-apple names some older text-default symbols
+            // (clock, dove, heart, umbrella, etc.) WITH the -fe0f variation
+            // selector in the filename, which our codepoint strips. Retry
+            // once with it appended before giving up, so the real image loads
+            // instead of leaving a blank.
+            if (!t.dataset.fe0f && t.src.endsWith('.png') && !t.src.includes('-fe0f')) {
+              t.dataset.fe0f = '1';
+              t.src = t.src.replace(/\.png$/, '-fe0f.png');
+              return;
+            }
+            // Truly unavailable: hide the broken image and drop in the native
+            // emoji glyph so the slot is never blank.
+            t.style.display = 'none';
+            if (t.nextSibling?.textContent !== segment.content) {
+              t.insertAdjacentText('afterend', segment.content);
+            }
+          }}
+        />
+      );
+      if (inGrid && (stack?.length ?? 0) > 1) {
+        return emojiImg;
+      }
       return (
         <Tooltip key={key} content={segment.content} side="top" delay={EMOTE_TOOLTIP_DELAY_MS}>
-          <img
-            src={emojiSrc}
-            alt={segment.content}
-            className={`inline h-5 w-5 ${inGrid ? '' : 'align-middle'} ${marginClass}`}
-            style={gridStyle}
-            loading="lazy"
-            decoding="async"
-            onError={(e) => {
-              const t = e.currentTarget;
-              // emoji-datasource-apple names some older text-default symbols
-              // (clock, dove, heart, umbrella, etc.) WITH the -fe0f variation
-              // selector in the filename, which our codepoint strips. Retry
-              // once with it appended before giving up, so the real image loads
-              // instead of leaving a blank.
-              if (!t.dataset.fe0f && t.src.endsWith('.png') && !t.src.includes('-fe0f')) {
-                t.dataset.fe0f = '1';
-                t.src = t.src.replace(/\.png$/, '-fe0f.png');
-                return;
-              }
-              // Truly unavailable: hide the broken image and drop in the native
-              // emoji glyph so the slot is never blank.
-              t.style.display = 'none';
-              if (t.nextSibling?.textContent !== segment.content) {
-                t.insertAdjacentText('afterend', segment.content);
-              }
-            }}
-          />
+          {emojiImg}
         </Tooltip>
       );
     }
@@ -2011,7 +2078,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
               alt={segment.content}
               className="inline-block h-7 w-auto align-middle"
               loading="lazy"
-              decoding="async"
+              decoding={IMG_DECODING}
               referrerPolicy="no-referrer"
               onError={(e) => {
                 e.currentTarget.style.display = 'none';
@@ -2061,7 +2128,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
             src={segment.gifUrl}
             alt={label}
             loading="lazy"
-            decoding="async"
+            decoding={IMG_DECODING}
             referrerPolicy="no-referrer"
             // text-top: the GIF's top sits on the name's line, so the name
             // stays on the first line instead of dropping to the GIF's middle
@@ -2270,9 +2337,10 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
       const stackMembers = group.filter(
         (seg, i) => !(i > 0 && memberContributes(seg) && ((seg.modifierFlags ?? 0) & MOD_HIDDEN) !== 0),
       );
+      const hasComboTooltip = stackMembers.length > 1;
       const gridSpan = (
         <span
-          key={effectBits ? undefined : `group-${index}`}
+          key={effectBits || hasComboTooltip ? undefined : `group-${index}`}
           className={`inline-grid items-center justify-items-center ${effectBits ? '' : 'align-middle'}`}
           style={effectBits ? undefined : EMOTE_SIDE_MARGINS}
         >
@@ -2301,7 +2369,152 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
           })}
         </span>
       );
-      const drawn = effectBits ? wrapWithEmoteEffects(gridSpan, effectBits, `group-${index}`, index > 0) : gridSpan;
+      const baseDrawn = effectBits ? wrapWithEmoteEffects(gridSpan, effectBits, hasComboTooltip ? `group-fx-${index}` : `group-${index}`, index > 0) : gridSpan;
+      let drawn: React.ReactNode = baseDrawn;
+      if (hasComboTooltip) {
+        const isCompactTooltip = !!chatDesign?.compact_emote_tooltips;
+        const hoverPreviewSize = chatDesign?.emote_hover_size ?? 96;
+        const emojiStyle = chatDesign?.emoji_style ?? 'apple';
+        const comboTooltipContent: React.ReactNode | string = isCompactTooltip
+          ? stackMembers.map((s) => s.content).join(' + ')
+          : (() => {
+              const memberMeta = stackMembers.map((seg) => {
+                if (seg.type === 'emoji') {
+                  const emojiSrc =
+                    emojiStyle === 'system'
+                      ? ''
+                      : emojiStyle === 'apple' && seg.emojiUrl
+                        ? getCachedEmojiUrl(seg.content, seg.emojiUrl)
+                        : (vendorEmojiUrl(seg.content, emojiStyle) ?? seg.emojiUrl ?? '');
+                  return { seg, is7TV: false, provider: undefined, cachedPreviewUrl: undefined, previewUrl: emojiSrc, inlineUrl: emojiSrc };
+                }
+                const emoteUrl = seg.emoteUrl ||
+                  (seg.emoteId ? `https://static-cdn.jtvnw.net/emoticons/v2/${seg.emoteId}/default/dark/2.0` : '');
+                const source = emoteRef(emoteUrl, seg.emoteId);
+                const is7TV = source === '7tv';
+                const cachedPreviewUrl = is7TV && seg.emoteId ? getCachedEmoteUrl(seg.emoteId, '7tv', '4x') : undefined;
+                const previewUrl = cachedPreviewUrl ?? (is7TV && seg.emoteId ? `https://cdn.7tv.app/emote/${seg.emoteId}/4x.avif` : emoteUrl);
+                return { seg, is7TV, provider: source ?? undefined, cachedPreviewUrl, previewUrl, inlineUrl: emoteUrl };
+              });
+              const anyCreditable = memberMeta.some((m) => m.seg.type === 'emote' && canCredit(m.is7TV ? '7tv' : (m.provider ?? '')));
+              const baseMeta = memberMeta[0];
+              const previewStack = (
+                <span className="inline-grid items-center justify-items-center">
+                  {memberMeta.map((m, mi) =>
+                    m.seg.type === 'emoji' && emojiStyle === 'system' ? (
+                      <span
+                        key={mi}
+                        style={{ gridArea: '1/1', fontSize: `${Math.round(hoverPreviewSize * 0.72)}px`, lineHeight: 1 }}
+                      >
+                        {m.seg.content}
+                      </span>
+                    ) : (
+                      <img
+                        key={mi}
+                        src={m.previewUrl}
+                        alt={m.seg.content}
+                        className="w-auto object-contain drop-shadow-md"
+                        style={{ gridArea: '1/1', height: hoverPreviewSize, maxWidth: hoverPreviewSize * 2 }}
+                        referrerPolicy="no-referrer"
+                        onLoad={() => {
+                          if (!m.cachedPreviewUrl && m.is7TV && m.seg.emoteId) {
+                            queueEmoteForDisplayCaching(m.seg.emoteId, '7tv', m.previewUrl, '4x');
+                          }
+                        }}
+                        onError={(e) => {
+                          const t = e.currentTarget;
+                          if (m.is7TV && m.seg.emoteId) {
+                            const ladder = ['4x', '3x', '2x', '1x'].flatMap((s) => [
+                              `https://cdn.7tv.app/emote/${m.seg.emoteId}/${s}.avif`,
+                              `https://cdn.7tv.app/emote/${m.seg.emoteId}/${s}.webp`,
+                            ]);
+                            let step = Number(t.dataset.fb || '0');
+                            while (step < ladder.length && ladder[step] === t.src) step++;
+                            if (step < ladder.length) {
+                              t.dataset.fb = String(step + 1);
+                              t.src = ladder[step];
+                              return;
+                            }
+                            if (m.inlineUrl && t.src !== m.inlineUrl) t.src = m.inlineUrl;
+                          }
+                        }}
+                      />
+                    ),
+                  )}
+                </span>
+              );
+              return (
+                <div className="flex flex-col items-center gap-1.5 py-0.5 max-w-[260px]">
+                  {effectBits ? wrapWithEmoteEffects(previewStack, effectBits, `combo-preview-${index}`, false) : previewStack}
+                  <div className="text-center flex flex-col items-center gap-0.5">
+                    <span className="font-bold text-[13px] leading-tight flex flex-wrap items-center justify-center gap-x-1">
+                      {stackMembers.map((s, si) => (
+                        <span key={si} className="inline-flex items-center gap-1">
+                          {si > 0 && <span className="font-normal text-white/45">+</span>}
+                          <span>{s.content}</span>
+                        </span>
+                      ))}
+                    </span>
+                    {baseMeta.seg.type === 'emote' && (
+                      <EmoteCreditLine
+                        provider={baseMeta.provider ?? ''}
+                        id={baseMeta.seg.emoteId}
+                        name={baseMeta.seg.content ?? ''}
+                        channelLogin={creditRoom?.login}
+                        channelId={creditRoom?.id}
+                      />
+                    )}
+                    <div className="mt-1 pt-1.5 border-t border-white/10 w-full flex justify-center">
+                      <div className="inline-flex flex-col items-start gap-1">
+                        {memberMeta.map((m, mi) => (
+                          <span key={mi} className="inline-flex items-center gap-1.5 text-[11px] leading-tight text-white/80">
+                            {m.inlineUrl && (
+                              <img
+                                src={m.inlineUrl}
+                                alt=""
+                                className="h-4 w-5 object-contain flex-shrink-0"
+                                referrerPolicy="no-referrer"
+                              />
+                            )}
+                            <span>{m.seg.content}</span>
+                            {m.seg.modifierFlags != null ? (
+                              <span className="text-[9px] font-bold tracking-wider uppercase text-warning mix-blend-screen">
+                                Modifier
+                              </span>
+                            ) : m.seg.isZeroWidth ? (
+                              <span className="text-[9px] font-bold tracking-wider uppercase text-warning mix-blend-screen">
+                                Zero-Width
+                              </span>
+                            ) : null}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    {modifierNames.length > 0 && (
+                      <span className="flex flex-wrap justify-center gap-1 mt-0.5">
+                        {modifierNames.map((n) => (
+                          <span
+                            key={n}
+                            className="text-[9px] font-bold tracking-wider uppercase text-warning mix-blend-screen drop-shadow-sm"
+                          >
+                            {n}
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                    <span className="text-[10px] text-white/50 mt-0.5">
+                      {anyCreditable ? 'Click for details · Right-click to copy' : 'Right-click to copy'}
+                    </span>
+                  </div>
+                </div>
+              );
+            })();
+        drawn = (
+          <Tooltip key={`group-${index}`} content={comboTooltipContent} side="top" delay={EMOTE_TOOLTIP_DELAY_MS} requirePointerMove>
+            {baseDrawn}
+          </Tooltip>
+        );
+      }
       const word = giant ? null : wordFor(group[0]);
       return word ? withEmoteWord(emoteWords, drawn, word, `word-${index}`) : drawn;
     }
@@ -2579,6 +2792,16 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
     builtInEventColor = builtInHighlights?.self_message?.color ?? '#facc15';
     builtInEventLabel = 'You';
   }
+  // Highlight messages from channels/users the viewer follows (SN-764).
+  // Evaluated after Rust-stamped built-ins so raid/first-time/returning still win
+  // while working identically on live Rust-stamped and fallback rows.
+  if (!builtInEventColor && !isOwnMessage && (builtInHighlights?.followed_users?.enabled ?? false)) {
+    const senderLogin = parsed.username?.toLowerCase();
+    if (senderLogin && getFollowedLoginSet().has(senderLogin)) {
+      builtInEventColor = builtInHighlights?.followed_users?.color ?? '#34d399';
+      builtInEventLabel = 'Followed';
+    }
+  }
   // /announce rows: Twitch sends msg-id=announcement with a colour name. Tint
   // the row in that colour and label it, like the web client's banner.
   if (!builtInEventColor && (msgId === 'announcement' || sourceMsgId === 'announcement')) {
@@ -2765,7 +2988,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
                   src={leadCheermote.cheermoteUrl}
                   alt={leadCheermote.content}
                   className="w-7 h-7 object-contain"
-                  decoding="async"
+                  decoding={IMG_DECODING}
                   referrerPolicy="no-referrer"
                   onError={(e) => {
                     // Fall back to the plain bits image once; if that fails
@@ -2786,7 +3009,7 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
                 src={bitsAnimUrl}
                 alt=""
                 className="w-7 h-7 object-contain"
-                decoding="async"
+                decoding={IMG_DECODING}
                 referrerPolicy="no-referrer"
                 onError={(e) => { e.currentTarget.style.display = 'none'; }}
               />
@@ -3312,30 +3535,60 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
               {sharedCardFaceEl}
               {parseSystemMessageWithClickableNames(displayMessage)}
             </p>
-            {(subMsgId === 'submysterygift' || subMsgId === 'anonsubmysterygift') && giftRecipients.length > 0 && (
-              <div className="text-textSecondary text-xs mt-1 leading-relaxed break-words">
-                <span className="mr-1">
-                  {giftExpected
-                    ? `${giftRecipients.length} of ${giftExpected} gifted to`
-                    : `Gifted to`}
-                </span>
-                {(giftRecipientsExpanded ? giftRecipients : giftRecipients.slice(0, 8)).map((r, i, arr) => (
-                  <span key={r.userId}>
-                    <UsernameWithCosmetics username={r.userName} userIdProp={r.userId} displayName={r.displayName} userOverrides={userOverrides} paintShadowMode={paintShadowMode} onUsernameClick={onUsernameClick} rank={badgeRank} />
-                    {i < arr.length - 1 ? <span>, </span> : null}
+            {(subMsgId === 'submysterygift' || subMsgId === 'anonsubmysterygift') && giftRecipients.length > 0 && (() => {
+              const showAllRecipients = expandGiftSubRecipients || giftRecipientsExpanded;
+              const { visible, hiddenCount } = selectVisibleGiftRecipients(giftRecipients, {
+                showAll: showAllRecipients,
+                cap: DEFAULT_GIFT_RECIPIENT_CAP,
+                viewer: currentUser,
+              });
+              return (
+                <div className="text-textSecondary text-xs mt-1 leading-relaxed break-words">
+                  <span className="mr-1">
+                    {giftExpected
+                      ? `${giftRecipients.length} of ${giftExpected} gifted to`
+                      : `Gifted to`}
                   </span>
-                ))}
-                {!giftRecipientsExpanded && giftRecipients.length > 8 && (
-                  <button
-                    type="button"
-                    onClick={() => setGiftRecipientsExpanded(true)}
-                    className="ml-1 text-accent hover:underline cursor-pointer"
-                  >
-                    +{giftRecipients.length - 8} more
-                  </button>
-                )}
-              </div>
-            )}
+                  {visible.map((r, i, arr) => {
+                    const isSelf = isSelfGiftRecipient(r, currentUser);
+                    return (
+                      <span key={r.userId}>
+                        {isSelf ? (
+                          <span
+                            data-gift-recipient-self=""
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-accent/20 ring-1 ring-inset ring-accent/55 font-semibold align-baseline"
+                          >
+                            <UsernameWithCosmetics username={r.userName} userIdProp={r.userId} displayName={r.displayName} userOverrides={userOverrides} paintShadowMode={paintShadowMode} onUsernameClick={onUsernameClick} rank={badgeRank} />
+                            <span className="text-[10px] font-bold uppercase tracking-wide text-accent-on-surface">You</span>
+                          </span>
+                        ) : (
+                          <UsernameWithCosmetics username={r.userName} userIdProp={r.userId} displayName={r.displayName} userOverrides={userOverrides} paintShadowMode={paintShadowMode} onUsernameClick={onUsernameClick} rank={badgeRank} />
+                        )}
+                        {i < arr.length - 1 ? <span>, </span> : null}
+                      </span>
+                    );
+                  })}
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setGiftRecipientsExpanded(true)}
+                      className="ml-1 text-accent-on-surface hover:underline cursor-pointer"
+                    >
+                      +{hiddenCount} more
+                    </button>
+                  )}
+                  {!expandGiftSubRecipients && giftRecipientsExpanded && giftRecipients.length > DEFAULT_GIFT_RECIPIENT_CAP && (
+                    <button
+                      type="button"
+                      onClick={() => setGiftRecipientsExpanded(false)}
+                      className="ml-1.5 text-textMuted hover:text-textPrimary hover:underline cursor-pointer"
+                    >
+                      Show less
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             {parsed.content && (
               <p className="text-textSecondary mt-1 leading-relaxed break-words">
                 {renderContent(contentWithEmotes)}
@@ -3537,36 +3790,41 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
   const tintAlphaHex = Math.round((tintOpacityPct / 100) * 255)
     .toString(16)
     .padStart(2, '0');
-  const showHighlightBg = displayStyle === 'standard';
+  const showHighlightBg = displayStyle === 'standard' || displayStyle === 'solid';
   const showHighlightBorder = displayStyle !== 'none';
+  const mentionFillStyle: 'wash' | 'solid' =
+    chatDesign?.mention_fill_style === 'solid' || displayStyle === 'solid' ? 'solid' : 'wash';
   // Keep tinted: a mention or reply to you holds its color while on screen,
-  // and so does a phrase/user/badge match whose rule asks for it. The rule's
-  // own choice wins over the Highlight Appearance display style.
+  // and so does a phrase/user/badge match whose rule asks for it (or whenever
+  // Highlight Appearance is set to Full fill, SN-789).
   const mentionHoldBg =
     (isMentioned || isReplyToMe) && chatDesign?.mention_hold === true && borderLeftColor
-      ? mentionHoldBackground(borderLeftColor, tintOpacityPct)
-      : phraseMatch?.hold && !isMentioned && !isReplyToMe
-        ? mentionHoldBackground(phraseMatch.color, tintOpacityPct)
+      ? mentionHoldBackground(borderLeftColor, tintOpacityPct, mentionFillStyle)
+      : phraseMatch && (phraseMatch.hold || displayStyle === 'solid') && !isMentioned && !isReplyToMe
+        ? mentionHoldBackground(phraseMatch.color, tintOpacityPct, displayStyle === 'solid' ? 'solid' : 'wash')
         : undefined;
 
   // Compose built-in event tint styles inline. The configurable color drives
-  // a gradient (alpha controlled by tintOpacityPct). Phrase/mention/reply
-  // flash still take precedence on the left border (their borderLeftColor
-  // overrides below).
+  // either a uniform dimmed fill (SN-789) or a left-to-right wash (alpha
+  // controlled by tintOpacityPct). Phrase/mention/reply flash still take
+  // precedence on the left border (their borderLeftColor overrides below).
   // First-time rows can wear a ring instead of the wash, and a one-shot glint.
   const ftRule = builtInHighlights?.first_time_chatter;
   const ftRing = builtInKind === 'first_time' && ftRule?.style === 'ring' && !!builtInEventColor;
+  const ftSolid = builtInKind === 'first_time' && ftRule?.style === 'solid';
   const ftAnim = builtInKind === 'first_time' && ftRule?.animation && ftRule.animation !== 'none' ? ftRule.animation : null;
   const ftClass = `${ftRing ? ` sn-ft-ring${ftRule?.fill ? ' sn-ft-fill' : ''}` : ''}${
     ftAnim ? ` ${ftRing ? 'sn-ft-anim-ring' : 'sn-ft-anim-bar'} sn-ft-t-${ftAnim}${ftRule?.animate_repeat ? ' sn-ft-loop' : ''}` : ''
   }`;
   const builtInEventBg =
     builtInEventColor && showHighlightBg && !ftRing
-      ? `linear-gradient(to right, ${builtInEventColor}${tintAlphaHex}, ${builtInEventColor}${Math.round(
-          (tintOpacityPct / 100) * 128,
-        )
-          .toString(16)
-          .padStart(2, '0')}, transparent)`
+      ? ftSolid || displayStyle === 'solid'
+        ? mentionHoldBackground(builtInEventColor, tintOpacityPct, 'solid')
+        : `linear-gradient(to right, ${builtInEventColor}${tintAlphaHex}, ${builtInEventColor}${Math.round(
+            (tintOpacityPct / 100) * 128,
+          )
+            .toString(16)
+            .padStart(2, '0')}, transparent)`
       : undefined;
   // The row draws its own left border (a mention, a reply to the viewer, a
   // highlight phrase, an announcement or another built-in event). The partner
@@ -3751,7 +4009,16 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
             // phone's row gestures leave alone (the repo's convention, see the
             // mod-drag handles below and StyledChatName); inert on desktop.
             data-no-drag="true"
-            onClick={() => onReplyClick?.(parsed.replyInfo!.parentMsgId)}
+            onClick={() =>
+              onReplyClick?.(parsed.replyInfo!.parentMsgId, {
+                threadParentMsgId: parsed.tags.get('reply-thread-parent-msg-id') || undefined,
+                parentDisplayName:
+                  parsed.replyInfo!.parentShownName || parsed.replyInfo!.parentDisplayName,
+                parentMsgBody: parsed.replyInfo!.parentMsgBody,
+                parentUserId: parsed.replyInfo!.parentUserId || undefined,
+                clickedMsgId: parsed.tags.get('id') || undefined,
+              })
+            }
           >
             <div
               className="flex items-center gap-1.5 text-textSecondary"
@@ -3763,19 +4030,58 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
               <span className="font-semibold"><bdi>{getDisplayedName(overrideKey(parsed.replyInfo.parentUserId, parsed.provider ?? 'twitch'), parsed.replyInfo.parentShownName || parsed.replyInfo.parentDisplayName, userOverrides)}</bdi></span>
               <span className="truncate flex-1">
                 <bdi>{replyPreviewSegments
-                  ? replyPreviewSegments.map((seg, i) =>
-                      (seg.type === 'emote' || seg.type === 'emoji') && (seg.emoteUrl || seg.emojiUrl) ? (
+                  ? groupSegments(replyPreviewSegments).map((item, i) => {
+                      if (Array.isArray(item)) {
+                        const aggFlags = item
+                          .slice(1)
+                          .reduce((acc, seg) => (memberContributes(seg) ? acc | (seg.modifierFlags ?? 0) : acc), 0);
+                        const effectBits = aggFlags & ~MOD_NON_EFFECT_BITS;
+                        const gridSpan = (
+                          <span
+                            key={effectBits ? undefined : `rp-g-${i}`}
+                            className={`inline-grid items-center justify-items-center ${effectBits ? '' : 'align-middle mx-px'}`}
+                          >
+                            {item.map((seg, innerIndex) => {
+                              const hiddenModifier =
+                                innerIndex > 0 &&
+                                memberContributes(seg) &&
+                                ((seg.modifierFlags ?? 0) & MOD_HIDDEN) !== 0;
+                              if (hiddenModifier) return null;
+                              if ((seg.type === 'emote' || seg.type === 'emoji') && (seg.emoteUrl || seg.emojiUrl)) {
+                                return (
+                                  <img
+                                    key={`rp-${i}-${innerIndex}`}
+                                    src={seg.emoteUrl || seg.emojiUrl}
+                                    alt={seg.content}
+                                    className="inline-block"
+                                    style={{ height: '1.35em', gridArea: '1/1' }}
+                                  />
+                                );
+                              }
+                              return (
+                                <span key={`rp-${i}-${innerIndex}`} style={{ gridArea: '1/1' }}>
+                                  {seg.content}
+                                </span>
+                              );
+                            })}
+                          </span>
+                        );
+                        return effectBits
+                          ? wrapWithEmoteEffects(gridSpan, effectBits, `rp-g-${i}`, i > 0)
+                          : gridSpan;
+                      }
+                      return (item.type === 'emote' || item.type === 'emoji') && (item.emoteUrl || item.emojiUrl) ? (
                         <img
                           key={`rp-${i}`}
-                          src={seg.emoteUrl || seg.emojiUrl}
-                          alt={seg.content}
+                          src={item.emoteUrl || item.emojiUrl}
+                          alt={item.content}
                           className="inline-block align-middle mx-px"
                           style={{ height: '1.35em' }}
                         />
                       ) : (
-                        seg.content
-                      ),
-                    )
+                        item.content
+                      );
+                    })
                   : parsed.replyInfo.parentMsgBody}</bdi>
               </span>
             </div>
@@ -3898,9 +4204,10 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
                 {/* No hover tooltip: a right click anywhere on the message
                     replies, as the row's Reply button says (SN-264). */}
                 <span
-                    style={{ ...(actionTextStyle === usernameStyle ? null : usernameStyle), fontWeight: 700 }}
-                    // Whole or ellipsized, never split mid-word (as StyledChatName).
-                    className="cursor-pointer hover:underline inline-block max-w-full whitespace-nowrap [overflow:clip] text-ellipsis align-baseline"
+                    // Keep overflow visible on the outer inline-flex so macOS WebKit
+                    // aligns to the text baseline instead of the bottom margin edge
+                    // (matching StyledChatName).
+                    className="group/chatname cursor-pointer inline-flex items-baseline max-w-full align-baseline"
                     onClick={(e) => {
                       const userId = clickUserId;
                       const displayName = parsed.displayName || parsed.tags.get('display-name') || parsed.username;
@@ -3924,16 +4231,23 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
                       }
                     }}
                   >
-                    {renderedName}
+                    <span
+                      style={{ ...(actionTextStyle === usernameStyle ? null : usernameStyle), fontWeight: 700 }}
+                      className="min-w-0 whitespace-nowrap [overflow:clip] text-ellipsis group-hover/chatname:underline"
+                    >
+                      {renderedName}
+                    </span>
                     {broadcasterType === 'partner' && (
-                      <svg
-                        className="w-3.5 h-3.5 inline-block flex-shrink-0 ml-1"
-                        viewBox="0 0 16 16"
-                        fill="#9146FF"
-                        style={{ verticalAlign: 'middle' }}
-                      >
-                        <path fillRule="evenodd" d="M12.5 3.5 8 2 3.5 3.5 2 8l1.5 4.5L8 14l4.5-1.5L14 8l-1.5-4.5ZM7 11l4.5-4.5L10 5 7 8 5.5 6.5 4 8l3 3Z" clipRule="evenodd"></path>
-                      </svg>
+                      <span className="inline-flex shrink-0 self-center">
+                        <svg
+                          className="w-3.5 h-3.5 inline-block flex-shrink-0 ml-1"
+                          viewBox="0 0 16 16"
+                          fill="#9146FF"
+                          style={{ verticalAlign: 'middle' }}
+                        >
+                          <path fillRule="evenodd" d="M12.5 3.5 8 2 3.5 3.5 2 8l1.5 4.5L8 14l4.5-1.5L14 8l-1.5-4.5ZM7 11l4.5-4.5L10 5 7 8 5.5 6.5 4 8l3 3Z" clipRule="evenodd"></path>
+                        </svg>
+                      </span>
                     )}
                 </span>
                 {' '}{replyMentionNode}{giantPluck ? giantPluck.inline : renderContent(contentWithEmotes)}
@@ -4127,10 +4441,27 @@ const ChatMessage = memo(function ChatMessageInner({ message, pinned, onUsername
             </Tooltip>
           )}
           {onMessageCopy && (
-            <Tooltip content="Copy message" side="top" requirePointerMove>
+            <Tooltip content="Copy to chatbox (keeps clipboard)" side="top" requirePointerMove>
               <button
-                aria-label="Copy message"
+                aria-label="Copy to chatbox"
                 onClick={(e) => { e.preventDefault(); onMessageCopy(parsed.content); }}
+                className="p-1 rounded-md text-textSecondary hover:text-textPrimary hover:bg-surface-hover transition-colors"
+              >
+                <ChatTeardropText size={14} weight="bold" />
+              </button>
+            </Tooltip>
+          )}
+          {onMessageCopy && (
+            <Tooltip content="Copy to clipboard" side="top" requirePointerMove>
+              <button
+                aria-label="Copy to clipboard"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void navigator.clipboard?.writeText(parsed.content).then(
+                    () => useAppStore.getState().addToast('Copied message to clipboard', 'info'),
+                    () => useAppStore.getState().addToast('Could not access clipboard', 'error'),
+                  );
+                }}
                 className="p-1 rounded-md text-textSecondary hover:text-textPrimary hover:bg-surface-hover transition-colors"
               >
                 <Copy size={14} weight="bold" />

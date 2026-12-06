@@ -38,9 +38,12 @@ export interface OverlayPaint {
  *  in-app, Supabase/identity on the hosted page). The rare CS2 'cologne-chrome'
  *  atmosphere is intentionally omitted from the overlay. */
 export interface OverlayAtmosphere {
+  kind?: string;
   baseColor: string;
   baseLayers?: string;
   image?: string;
+  /** CSS background-position for image washes (defaults to 'center'). */
+  imagePosition?: string;
   layers?: string;
   layers2?: string;
   /** 1px gradient edge down the left of the row ('none' = no edge). */

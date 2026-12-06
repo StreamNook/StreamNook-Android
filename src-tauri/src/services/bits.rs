@@ -544,6 +544,9 @@ pub async fn check_for(
     match session {
         None => list.push("Sign in to Twitch again to cheer.".to_string()),
         Some((web_id, _)) => {
+            if let Some(reason) = crate::services::chat_restriction::refusal(key, &web_id) {
+                list.push(reason.to_string());
+            }
             let main = crate::services::account_store::AccountStore::primary().map(|a| a.user_id);
             if main.as_deref().is_some_and(|m| !web_id.is_empty() && m != web_id) {
                 list.push(

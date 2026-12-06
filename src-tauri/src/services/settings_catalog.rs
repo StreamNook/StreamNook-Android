@@ -812,4 +812,22 @@ mod tests {
         assert_eq!(hit[0].title, "Keep screen on");
         assert_eq!(hit[0].section, "Chats Tab");
     }
+
+    #[test]
+    fn app_language_is_searchable_on_android_and_ios() {
+        for query in ["App language", "langue"] {
+            for ios in [false, true] {
+                let hit = search_on(query, 3, ios, &nothing);
+                assert_eq!(
+                    hit.first().map(|r| r.title.as_str()),
+                    Some("App language"),
+                    "query {query} (ios={ios})"
+                );
+                assert_eq!(
+                    (hit[0].page.as_str(), hit[0].section.as_str()),
+                    ("theme", "Language")
+                );
+            }
+        }
+    }
 }

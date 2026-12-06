@@ -1,28 +1,13 @@
-import { useAppStore, SettingsTab } from '../stores/AppStore';
+import { useAppStore } from '../stores/AppStore';
 import { IS_MOBILE } from '../utils/platform';
 import SectionNav from './settings/SectionNav';
 import {
   X,
   ChevronLeft,
-  Layout,
-  PlayCircle,
-  MessageSquare,
-  Palette,
-  Plug,
-  Bell,
-  Workflow,
-  Database,
-  Command,
-  Keyboard,
-  HardDrive,
-  HelpCircle,
   ScrollText,
-  Shield,
-  MonitorPlay,
   User,
   Search,
   LogOut,
-  type LucideIcon,
 } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -30,67 +15,63 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useScrimClose } from './settings/scrimClose';
 // Panels are lazy: exactly one renders at a time, so the whole settings tree
 // (the heaviest source directory in the app) stays out of the dialog's chunk
-// and each tab loads on first visit. The tab bar itself stays instant.
+// and each tab loads on first visit (or prefetches on hover/idle while open).
 import { lazy, Suspense } from 'react';
-const InterfaceSettings = lazy(() => import('./settings/InterfaceSettings'));
-const PlayerSettings = lazy(() => import('./settings/PlayerSettings'));
-const ChatSettings = lazy(() => import('./settings/ChatSettings'));
-const ModerationSettings = lazy(() => import('./settings/ModerationSettings'));
-const OverlaySettings = lazy(() => import('./settings/OverlaySettings'));
-const ThemeSettings = lazy(() => import('./settings/ThemeSettings'));
-const IntegrationsSettings = lazy(() => import('./settings/IntegrationsSettings'));
-const CacheSettings = lazy(() => import('./settings/CacheSettings'));
-const NotificationsSettings = lazy(() => import('./settings/NotificationsSettings'));
-const AutomationsSettings = lazy(() => import('./settings/AutomationsSettings'));
-const SupportSettings = lazy(() => import('./settings/SupportSettings'));
-const CommandPaletteSettings = lazy(() => import('./settings/CommandPaletteSettings'));
-const KeybindingsSettings = lazy(() => import('./settings/KeybindingsSettings'));
-const BackupSettings = lazy(() => import('./settings/BackupSettings'));
-const ProfileSettings = lazy(() => import('./settings/ProfileSettings'));
-const SettingsSearchResults = lazy(() => import('./settings/SettingsSearchResults'));
+import {
+  prefetchOverlay,
+  prefetchSettingsPage,
+  prefetchSettingsSearch,
+  settingsPanelLoaders,
+} from '../utils/menuPrefetch';
+const InterfaceSettings = lazy(settingsPanelLoaders.Interface);
+const PlayerSettings = lazy(settingsPanelLoaders.Player);
+const ChatSettings = lazy(settingsPanelLoaders.Chat);
+const ModerationSettings = lazy(settingsPanelLoaders.Moderation);
+const OverlaySettings = lazy(settingsPanelLoaders.Overlay);
+const ThemeSettings = lazy(settingsPanelLoaders.Theme);
+const IntegrationsSettings = lazy(settingsPanelLoaders.Integrations);
+const NotificationsSettings = lazy(settingsPanelLoaders.Notifications);
+const AutomationsSettings = lazy(settingsPanelLoaders.Automations);
+const SupportSettings = lazy(settingsPanelLoaders.Support);
+const ShortcutsSettings = lazy(settingsPanelLoaders.Shortcuts);
+const StorageSettings = lazy(settingsPanelLoaders.Storage);
+const ProfileSettings = lazy(settingsPanelLoaders.Profile);
+const SettingsSearchResults = lazy(settingsPanelLoaders.Search);
 import type { SettingsIndexEntry } from './settings/searchIndex';
 import { findSettingTarget, flashSettingRow, revealHiddenTarget } from './settings/settingsNavigation';
+import {
+  PROFILE_META,
+  SETTINGS_GROUPS,
+  chatSubpageOf,
+  pageMeta,
+  resolveSettingsTarget,
+  type SettingsPageId,
+} from './settings/settingsTree';
 import { useSettingsWide } from './settings/settingsWide';
 import { DISCORD_EDITOR_SECTION, requestDiscordEditor } from './settings/discord/discordEditorRequest';
 import { features } from '../features';
 import { Tooltip } from './ui/Tooltip';
 import { requestChangelog } from '../utils/changelogEvents';
 import { SevenTvAvatar } from './SevenTvAvatar';
+import { useT } from '../i18n';
 
-type TabMeta = {
-  id: SettingsTab;
-  label: string;
-  icon: LucideIcon;
-  tint: string;
-  description: string;
-};
-
-const TABS: TabMeta[] = [
-  { id: 'Player',          label: 'Player',          icon: PlayCircle,    tint: 'rgba(120, 155, 200, 0.22)', description: 'Streamlink, video player, and auto-switch' },
-  { id: 'Chat',            label: 'Chat',            icon: MessageSquare, tint: 'rgba(150, 160, 210, 0.22)', description: 'Chat design, behavior, and pop-out' },
-  { id: 'Moderation',      label: 'Moderation',      icon: Shield,        tint: 'rgba(210, 140, 140, 0.22)', description: 'Mod actions, logs, and mass actions' },
-  { id: 'Overlay',         label: 'Stream Overlay',  icon: MonitorPlay,   tint: 'rgba(130, 185, 210, 0.22)', description: 'Design a chat overlay for OBS and StreamElements' },
-  { id: 'Interface',       label: 'Interface',       icon: Layout,        tint: 'rgba(140, 195, 170, 0.22)', description: 'Sidebar, compact mode, and chrome' },
-  { id: 'Theme',           label: 'Theme',           icon: Palette,       tint: 'rgba(220, 145, 175, 0.20)', description: 'Color theme and theme editor' },
-  { id: 'Integrations',    label: 'Integrations',    icon: Plug,          tint: 'rgba(180, 150, 210, 0.22)', description: 'Connected apps and services' },
-  { id: 'Notifications',   label: 'Notifications',   icon: Bell,          tint: 'rgba(220, 180, 120, 0.20)', description: 'Toasts, sounds, and update prompts' },
-  { id: 'Automations',     label: 'Automations',     icon: Workflow,      tint: 'rgba(150, 195, 150, 0.22)', description: 'Rules that reply, alert and moderate for you' },
-  { id: 'Cache',           label: 'Cache',           icon: Database,      tint: 'rgba(150, 170, 185, 0.22)', description: 'Emote, badge, and metadata caches' },
-  { id: 'Command Palette', label: 'Command Palette', icon: Command,       tint: 'rgba(140, 200, 180, 0.22)', description: 'The Ctrl+K palette and snippets' },
-  { id: 'Keybindings',     label: 'Keybindings',     icon: Keyboard,      tint: 'rgba(190, 160, 205, 0.22)', description: 'Customizable keyboard shortcuts' },
-  { id: 'Backup',          label: 'Backup',          icon: HardDrive,     tint: 'rgba(150, 175, 185, 0.22)', description: 'Back up, restore, and open your settings file' },
-  { id: 'Support',         label: 'Support',         icon: HelpCircle,    tint: 'rgba(215, 165, 140, 0.22)', description: 'Logs, diagnostics, and feedback' },
-];
-
-// Profile is special — surfaced as the avatar pill at the top of the sidebar,
-// not as a regular tab row. Hero treatment still uses the standard tile recipe
-// so the right pane reads consistently with every other tab.
-const PROFILE_META: TabMeta = {
-  id: 'Profile',
-  label: 'Profile',
-  icon: User,
-  tint: 'rgba(140, 195, 205, 0.22)',
-  description: 'Account, identity, and 7TV cosmetics',
+const SETTINGS_PAGE_KEY: Record<SettingsPageId, string> = {
+  Profile: 'settings-page-profile',
+  Player: 'settings-page-player',
+  Interface: 'settings-page-interface',
+  Theme: 'settings-page-theme',
+  'Chat:Layout': 'settings-page-chat-layout',
+  'Chat:Events': 'settings-page-chat-events',
+  'Chat:Highlights': 'settings-page-chat-highlights',
+  'Chat:Input': 'settings-page-chat-input',
+  Moderation: 'settings-page-moderation',
+  Overlay: 'settings-page-overlay',
+  Automations: 'settings-page-automations',
+  Notifications: 'settings-page-notifications',
+  Shortcuts: 'settings-page-shortcuts',
+  Integrations: 'settings-page-integrations',
+  Storage: 'settings-page-storage',
+  Support: 'settings-page-support',
 };
 
 // Canonical bevel recipes live in globals.css as --bevel-tile / --bevel-hero.
@@ -98,6 +79,7 @@ const TILE_BEVEL = 'var(--bevel-tile)';
 const HERO_BEVEL = 'var(--bevel-hero)';
 
 const SettingsDialog = () => {
+  const t = useT();
   // Actions without a subscription (stable for the store's lifetime); state
   // through a shallow-compared selector so unrelated store writes (toasts,
   // viewer counts) stop re-rendering the dialog.
@@ -107,6 +89,7 @@ const SettingsDialog = () => {
     settingsInitialTab,
     settingsInitialSection,
     settingsInitialRow,
+    settingsNavSeq,
     isAuthenticated,
     currentUser,
     settings,
@@ -116,12 +99,13 @@ const SettingsDialog = () => {
       settingsInitialTab: s.settingsInitialTab,
       settingsInitialSection: s.settingsInitialSection,
       settingsInitialRow: s.settingsInitialRow,
+      settingsNavSeq: s.settingsNavSeq,
       isAuthenticated: s.isAuthenticated,
       currentUser: s.currentUser,
       settings: s.settings,
     })),
   );
-  const [activeTab, setActiveTab] = useState<SettingsTab>('Player');
+  const [activePage, setActivePage] = useState<SettingsPageId>('Player');
   // Mobile drill-down: false shows the tab list full-screen, true shows the
   // selected tab's content with a back button. Desktop ignores this and keeps
   // both panes side by side.
@@ -129,16 +113,17 @@ const SettingsDialog = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [signOutConfirm, setSignOutConfirm] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
+  const cancelScrollRef = useRef<(() => void) | null>(null);
+  const lastHandledSeqRef = useRef<number>(0);
   // Closes only for a press that began and ended on the backdrop: a badge row
   // dragged out of the dialog and dropped there leaves Settings open.
   const scrim = useScrimClose(closeSettings);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const tabs = TABS;
-  const activeMeta =
-    activeTab === 'Profile' ? PROFILE_META : tabs.find((t) => t.id === activeTab) ?? tabs[0];
+  const activeMeta = pageMeta(activePage);
   const HeroIcon = activeMeta.icon;
-  const profileActive = activeTab === 'Profile';
+  const profileActive = activePage === 'Profile';
+  const activeChatPage = chatSubpageOf(activePage);
   const searching = searchQuery.trim().length > 0;
   // Default to the compact centered window. Users can opt into a full-page
   // layout that fills the entire app via Interface › Settings Window, giving
@@ -150,15 +135,6 @@ const SettingsDialog = () => {
   // preview column); it then draws its own section rail beside the preview.
   const tabWide = useSettingsWide();
 
-  useEffect(() => {
-    if (settingsInitialTab) {
-      queueMicrotask(() => setActiveTab(settingsInitialTab));
-    }
-  }, [settingsInitialTab]);
-
-  // When opened with a target section (e.g. via a right-click shortcut), scroll
-  // to it once the tab's content is rendered. Double rAF defers past the
-  // scroll-to-top effect below so this lands last. Mirrors handleResultSelect.
   // Deep-link scroll. Panels mount lazily, so the target section may not exist
   // yet on the first frames; poll by rAF (2s cap) until it does, then apply the
   // same pinned-header (data-settings-sticky) compensation as before. Sync
@@ -169,16 +145,21 @@ const SettingsDialog = () => {
   // landed on Links, below the @name style row it named). When the scroll
   // stops, the row is measured again and the scroll corrected, a few times at
   // most, and never once the reader scrolls or presses a key themselves.
-  const settleOn = (container: HTMLElement, el: HTMLElement, offBy: () => number) => {
+  const settleOn = (container: HTMLElement, el: HTMLElement, offBy: () => number): (() => void) => {
     let corrections = 0;
+    let stopped = false;
     const deadline = performance.now() + 3000;
     const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      window.clearTimeout(fallbackTimer);
       container.removeEventListener('scrollend', onSettled);
       container.removeEventListener('wheel', stop);
       container.removeEventListener('pointerdown', stop);
       container.removeEventListener('keydown', stop);
     };
     function onSettled() {
+      if (stopped) return;
       const off = offBy();
       if (!el.isConnected || Math.abs(off) <= 6 || corrections >= 3 || performance.now() > deadline) {
         stop();
@@ -194,21 +175,40 @@ const SettingsDialog = () => {
     // A target already in place scrolls nowhere, so no scrollend comes; and a
     // page that grows after the scroll stopped sends none either. Look once
     // more a second in (mid-scroll, a correction just re-aims the same scroll).
-    window.setTimeout(() => {
+    const fallbackTimer = window.setTimeout(() => {
       if (corrections === 0) onSettled();
     }, 1000);
+    return stop;
+  };
+
+  const cancelActiveScroll = () => {
+    cancelScrollRef.current?.();
+    cancelScrollRef.current = null;
   };
 
   const scrollToSection = (sectionId: string, entry?: SettingsIndexEntry) => {
+    cancelActiveScroll();
+    let cancelled = false;
+    let rafId: number | null = null;
+    let stopSettle: (() => void) | null = null;
     const start = performance.now();
+
+    const cancel = () => {
+      cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      stopSettle?.();
+    };
+    cancelScrollRef.current = cancel;
+
     const attempt = () => {
+      if (cancelled) return;
       // A search hit names a row: land on the row itself and flash it, since a
       // section can run to dozens of rows. A plain deep link names a section.
       const el = entry ? findSettingTarget(contentRef.current, entry) : document.getElementById(sectionId);
       // In a section the overlay builder's tabs keep closed: open it, measure
       // on the next frame.
       if (el && revealHiddenTarget(el)) {
-        if (performance.now() - start < 2000) requestAnimationFrame(attempt);
+        if (performance.now() - start < 2000) rafId = requestAnimationFrame(attempt);
         return;
       }
       if (el && contentRef.current) {
@@ -220,66 +220,102 @@ const SettingsDialog = () => {
           return el.getBoundingClientRect().top - container.getBoundingClientRect().top - 8 - stickyOffset;
         };
         container.scrollBy({ top: offBy(), behavior: 'smooth' });
-        settleOn(container, el, offBy);
+        stopSettle = settleOn(container, el, offBy);
         return;
       }
-      if (performance.now() - start < 2000) requestAnimationFrame(attempt);
+      if (performance.now() - start < 2000) rafId = requestAnimationFrame(attempt);
     };
-    requestAnimationFrame(() => requestAnimationFrame(attempt));
+    rafId = requestAnimationFrame(() => {
+      if (!cancelled) rafId = requestAnimationFrame(attempt);
+    });
   };
 
-  useEffect(() => {
-    if (!isSettingsOpen || !settingsInitialSection) return;
-    scrollToSection(settingsInitialSection);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSettingsOpen, settingsInitialSection, activeTab]);
-
-  useEffect(() => {
-    if (!isSettingsOpen) {
-      queueMicrotask(() => {
-        setActiveTab('Player');
-        setSearchQuery('');
-        setSignOutConfirm(false);
-      });
-    }
-  }, [isSettingsOpen]);
-
-  useEffect(() => {
+  const selectPage = (page: SettingsPageId) => {
+    cancelActiveScroll();
+    setSearchQuery('');
+    setActivePage(page);
     if (contentRef.current) {
       contentRef.current.scrollTo({ top: 0 });
     }
-  }, [activeTab, searching]);
-
-  const selectTab = (tab: SettingsTab) => {
-    setSearchQuery('');
-    setActiveTab(tab);
   };
 
   const handleResultSelect = (entry: SettingsIndexEntry) => {
+    cancelActiveScroll();
     setSearchQuery('');
-    setActiveTab(entry.tab as SettingsTab);
+    const target = resolveSettingsTarget(entry.tab, entry.section, entry.sectionId);
+    setActivePage(target.page);
     if (entry.sectionId === DISCORD_EDITOR_SECTION && features.discordRpc) {
       // Its rows live in the Discord Status editor, opened over the tab.
       requestDiscordEditor(entry.title);
       return;
     }
-    scrollToSection(entry.sectionId ?? '', entry);
+    scrollToSection(target.scrollSectionId ?? '', entry);
   };
 
-  // A link in the update notes names a row: land on it the way a search hit
-  // does. The index loads with the search results, so it is fetched here too.
+  // Unified deep-link handler keyed off the monotonic settingsNavSeq counter:
+  // runs once per openSettings(...) call, handles repeat deep links while open,
+  // never hijacks later manual sidebar clicks, and scrolls back to top when a
+  // merged tab's top half (Keybindings or Cache) is requested while already open.
   useEffect(() => {
-    if (!isSettingsOpen || !settingsInitialRow) return;
+    if (!isSettingsOpen) {
+      cancelActiveScroll();
+      queueMicrotask(() => {
+        setActivePage('Player');
+        setMobileDrilledIn(false);
+        setSearchQuery('');
+        setSignOutConfirm(false);
+      });
+      return;
+    }
+    if (settingsNavSeq === lastHandledSeqRef.current) return;
+    lastHandledSeqRef.current = settingsNavSeq;
+
     let live = true;
-    void import('./settings/searchIndex').then(({ findSettingsEntry }) => {
-      const entry = findSettingsEntry(settingsInitialRow, settingsInitialTab);
-      if (live && entry) handleResultSelect(entry);
+    const isRowDeepLink = Boolean(settingsInitialRow && !settingsInitialRow.startsWith('rule:'));
+
+    queueMicrotask(() => {
+      if (!live) return;
+      setSearchQuery('');
+      if (isRowDeepLink && settingsInitialRow) {
+        // A link in the update notes names a row: land on it the way a search hit
+        // does. Skip fallback section scrolling so two settleOn loops never fight.
+        void import('./settings/searchIndex').then(({ findSettingsEntry }) => {
+          const entry = findSettingsEntry(settingsInitialRow, settingsInitialTab);
+          if (live && entry) {
+            handleResultSelect(entry);
+          } else if (live) {
+            const fallback = resolveSettingsTarget(settingsInitialTab, undefined, settingsInitialSection);
+            setActivePage(fallback.page);
+            if (fallback.scrollSectionId) scrollToSection(fallback.scrollSectionId);
+          }
+        });
+        return;
+      }
+
+      const resolved = resolveSettingsTarget(settingsInitialTab, undefined, settingsInitialSection);
+      setActivePage(resolved.page);
+      if (IS_MOBILE && settingsInitialTab) setMobileDrilledIn(true);
+      if (resolved.scrollSectionId) {
+        scrollToSection(resolved.scrollSectionId);
+      } else {
+        cancelActiveScroll();
+        contentRef.current?.scrollTo({ top: 0 });
+      }
     });
+
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSettingsOpen, settingsInitialRow, settingsInitialTab]);
+  }, [isSettingsOpen, settingsNavSeq]);
+
+  useEffect(() => () => cancelActiveScroll(), []);
+
+  useEffect(() => {
+    if (contentRef.current) {
+      contentRef.current.scrollTo({ top: 0 });
+    }
+  }, [activePage, searching]);
 
   return (
     <AnimatePresence>
@@ -309,7 +345,7 @@ const SettingsDialog = () => {
                 // Opt-in full-page (Interface › Settings Window) fills the window
                 // edge to edge for every tab.
                 ? 'w-full h-full'
-                : activeTab === 'Overlay' || tabWide
+                : activePage === 'Overlay' || activeChatPage !== null || tabWide
                   // The Overlay builder is a design studio: fill nearly the whole
                   // window (so the live preview + all controls fit at once, no
                   // scrolling) with only a thin uniform margin. NO max cap — it
@@ -341,7 +377,7 @@ const SettingsDialog = () => {
             }}
           >
             <aside
-              className={`flex flex-col border-r border-white/[0.06] py-3 ${
+              className={`flex flex-col border-r border-borderSubtle py-3 ${
                 IS_MOBILE
                   // Drill-down step 1: the tab list owns the whole screen. Once a
                   // tab is picked it steps aside for the content pane.
@@ -358,11 +394,16 @@ const SettingsDialog = () => {
                 <div className="glaze-inset glaze-chip flex items-center gap-1 bg-white/[0.10] p-1.5">
                   <button
                     type="button"
-                    onClick={() => selectTab('Profile')}
+                    onMouseEnter={() => prefetchSettingsPage('Profile')}
+                    onFocus={() => prefetchSettingsPage('Profile')}
+                    onClick={() => {
+                      selectPage('Profile');
+                      if (IS_MOBILE) setMobileDrilledIn(true);
+                    }}
                     className={`flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-2 text-left transition-colors ${
                       profileActive && !searching
-                        ? 'bg-white/[0.06] text-textPrimary'
-                        : 'text-textSecondary hover:bg-white/[0.03] hover:text-textPrimary'
+                        ? 'bg-textPrimary/[0.08] text-textPrimary'
+                        : 'text-textSecondary hover:bg-textPrimary/[0.05] hover:text-textPrimary'
                     }`}
                   >
                     {isAuthenticated && currentUser?.profile_image_url ? (
@@ -408,12 +449,12 @@ const SettingsDialog = () => {
                       <div className="truncate text-[13px] font-medium text-textPrimary">
                         {isAuthenticated && currentUser
                           ? currentUser.display_name || currentUser.login
-                          : 'Not signed in'}
+                          : t('settings-not-signed-in')}
                       </div>
                       <div className="truncate text-[11px] text-textMuted">
                         {isAuthenticated && currentUser
                           ? `@${currentUser.login}`
-                          : 'Sign in with Twitch'}
+                          : t('setup-sign-in-twitch')}
                       </div>
                     </div>
                   </button>
@@ -431,7 +472,7 @@ const SettingsDialog = () => {
                           onClick={() => setSignOutConfirm(false)}
                           className="rounded-md px-2 py-1 text-[11px] text-textMuted transition-colors hover:bg-white/[0.05] hover:text-textPrimary"
                         >
-                          Cancel
+                          {t('common-cancel')}
                         </button>
                         <button
                           type="button"
@@ -442,15 +483,15 @@ const SettingsDialog = () => {
                           }}
                           className="rounded-md px-2 py-1 text-[11px] font-medium text-red-400 transition-colors hover:bg-red-500/10"
                         >
-                          Sign out
+                          {t('settings-sign-out')}
                         </button>
                       </div>
                     ) : (
-                      <Tooltip content="Sign out" side="bottom">
+                      <Tooltip content={t('settings-sign-out')} side="bottom">
                         <button
                           type="button"
                           onClick={() => setSignOutConfirm(true)}
-                          aria-label="Sign out"
+                          aria-label={t('settings-sign-out')}
                           className="flex-shrink-0 rounded-md p-1.5 text-textMuted transition-colors hover:bg-red-500/10 hover:text-red-400"
                         >
                           <LogOut size={15} />
@@ -459,7 +500,7 @@ const SettingsDialog = () => {
                     ))}
                 </div>
               </div>
-              <div className="my-3 mx-4 border-b border-white/[0.06]" />
+              <div className="my-3 mx-4 border-b border-borderSubtle" />
               <div className="px-3 pb-3">
                 <div className="relative">
                   <Search
@@ -471,9 +512,10 @@ const SettingsDialog = () => {
                     ref={searchInputRef}
                     type="text"
                     value={searchQuery}
+                    onFocus={() => prefetchSettingsSearch()}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search settings"
-                    className="w-full rounded-md border border-white/[0.06] bg-white/[0.03] py-1.5 pl-7 pr-7 text-[12px] text-textPrimary placeholder:text-textMuted focus:border-white/[0.12] focus:bg-white/[0.05] focus:outline-none"
+                    placeholder={t('settings-search-placeholder')}
+                    className="w-full rounded-md border border-textPrimary/[0.10] bg-textPrimary/[0.04] py-1.5 pl-7 pr-7 text-[12px] text-textPrimary placeholder:text-textMuted focus:border-textPrimary/[0.20] focus:bg-textPrimary/[0.06] focus:outline-none"
                   />
                   {searching && (
                     <button
@@ -481,75 +523,93 @@ const SettingsDialog = () => {
                         setSearchQuery('');
                         searchInputRef.current?.focus();
                       }}
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-textMuted hover:bg-white/[0.06] hover:text-textPrimary"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-textMuted hover:bg-textPrimary/[0.08] hover:text-textPrimary"
                     >
                       <X size={12} />
                     </button>
                   )}
                 </div>
                 {!IS_MOBILE && (
-                <p className="mt-1.5 px-0.5 text-[10.5px] leading-4 text-textMuted">
+                <p className="mt-1.5 whitespace-nowrap px-0.5 text-[10.5px] leading-4 text-textMuted">
                   <kbd className="sn-keycap sn-keycap--xs">Ctrl</kbd>{' '}
-                  <kbd className="sn-keycap sn-keycap--xs">K</kbd> searches all of this from
-                  anywhere
+                  <kbd className="sn-keycap sn-keycap--xs">K</kbd> {t('settings-search-hint')}
                 </p>
                 )}
               </div>
-              <div className="px-4 pb-3">
-                <span className="text-[11px] uppercase tracking-[0.12em] text-textMuted">
-                  Settings
-                </span>
-              </div>
-              <nav className="scrollbar-thin flex-1 space-y-0.5 overflow-y-auto px-2">
-                {tabs.map((tab) => {
-                  const Icon = tab.icon;
-                  const isActive = activeTab === tab.id && !searching;
-                  return (
-                    <button
-                      key={tab.id}
-                      onClick={() => {
-                        selectTab(tab.id);
-                        if (IS_MOBILE) setMobileDrilledIn(true);
-                      }}
-                      className={`flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-colors ${
-                        isActive
-                          ? 'bg-white/[0.06] text-textPrimary'
-                          : 'text-textSecondary hover:bg-white/[0.03] hover:text-textPrimary'
-                      }`}
-                    >
-                      <span
-                        className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md"
-                        style={{
-                          background: tab.tint,
-                          boxShadow: TILE_BEVEL,
-                          border: '1px solid transparent',
-                        }}
-                      >
-                        <Icon size={14} strokeWidth={2.25} className="text-textPrimary" />
+              <nav
+                aria-label="Settings sections"
+                className="scrollbar-thin flex-1 overflow-y-auto px-2 pb-2"
+              >
+                {SETTINGS_GROUPS.map((group) => (
+                  <div key={group.id} className="pt-3.5 first:pt-1">
+                    <div className="px-2 pb-1.5">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-[0.11em] text-textMuted/80">
+                        {t.or(`settings-group-${group.id}`, group.label)}
                       </span>
-                      <span className="text-[13px] font-medium">{tab.label}</span>
-                    </button>
-                  );
-                })}
-                {/* Not a tab: the changelog is one popup, the same one that opens
-                    after an update, so it opens over Settings rather than
-                    being a second copy of it in here. */}
-                <button
-                  onClick={() => requestChangelog()}
-                  className="flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left text-textSecondary transition-colors hover:bg-white/[0.03] hover:text-textPrimary"
-                >
-                  <span
-                    className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md"
-                    style={{
-                      background: 'rgba(225, 195, 130, 0.20)',
-                      boxShadow: TILE_BEVEL,
-                      border: '1px solid transparent',
-                    }}
-                  >
-                    <ScrollText size={14} strokeWidth={2.25} className="text-textPrimary" />
-                  </span>
-                  <span className="text-[13px] font-medium">Changelog</span>
-                </button>
+                    </div>
+                    <div className="space-y-0.5">
+                      {group.pages.map((page) => {
+                        const Icon = page.icon;
+                        const isActive = activePage === page.id && !searching;
+                        return (
+                          <button
+                            key={page.id}
+                            type="button"
+                            onMouseEnter={() => prefetchSettingsPage(page.id)}
+                            onFocus={() => prefetchSettingsPage(page.id)}
+                            onClick={() => {
+                              selectPage(page.id);
+                              if (IS_MOBILE) setMobileDrilledIn(true);
+                            }}
+                            className={`flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-colors ${
+                              isActive
+                                ? 'bg-textPrimary/[0.09] text-textPrimary shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-text-primary)_8%,transparent)]'
+                                : 'text-textSecondary hover:bg-textPrimary/[0.05] hover:text-textPrimary'
+                            }`}
+                          >
+                            <span
+                              className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md"
+                              style={{
+                                background: page.tint,
+                                boxShadow: TILE_BEVEL,
+                                border: '1px solid transparent',
+                              }}
+                            >
+                              <Icon size={14} strokeWidth={2.25} className="text-textPrimary" />
+                            </span>
+                            <span className="truncate text-[13px] font-medium">
+                              {t.or(SETTINGS_PAGE_KEY[page.id], page.label)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {/* Not a tab: the changelog is one popup, the same one that opens
+                          after an update, so it opens over Settings rather than
+                          being a second copy of it in here. */}
+                      {group.id === 'app' && (
+                        <button
+                          type="button"
+                          onMouseEnter={() => prefetchOverlay('changelog')}
+                          onFocus={() => prefetchOverlay('changelog')}
+                          onClick={() => requestChangelog()}
+                          className="flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left text-textSecondary transition-colors hover:bg-textPrimary/[0.05] hover:text-textPrimary"
+                        >
+                          <span
+                            className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md"
+                            style={{
+                              background: 'rgba(225, 195, 130, 0.20)',
+                              boxShadow: TILE_BEVEL,
+                              border: '1px solid transparent',
+                            }}
+                          >
+                            <ScrollText size={14} strokeWidth={2.25} className="text-textPrimary" />
+                          </span>
+                          <span className="truncate text-[13px] font-medium">{t('settings-changelog')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </nav>
             </aside>
 
@@ -573,10 +633,10 @@ const SettingsDialog = () => {
                     data-sn-touch
                   >
                     <ChevronLeft size={18} />
-                    Settings
+                    {t('nav-settings')}
                   </button>
                 )}
-                <Tooltip content="Close" delay={200} side="bottom">
+                <Tooltip content={t('common-close')} delay={200} side="bottom">
                   <button
                     onClick={closeSettings}
                     className="rounded p-1.5 text-textMuted transition-colors hover:bg-white/[0.06] hover:text-textPrimary"
@@ -603,10 +663,23 @@ const SettingsDialog = () => {
                 </span>
                 <div className="min-w-0">
                   <h2 className="text-[15px] font-semibold leading-tight text-textPrimary">
-                    {searching ? 'Search' : activeMeta.label}
+                    {searching ? (
+                      t('settings-search-title')
+                    ) : (
+                      <>
+                        {activeMeta.parentLabel && (
+                          <span className="font-normal text-textMuted">
+                            {activeMeta.parentLabel === 'Chat' ? t('settings-page-chat') : activeMeta.parentLabel} /{' '}
+                          </span>
+                        )}
+                        {t.or(SETTINGS_PAGE_KEY[activeMeta.id], activeMeta.label)}
+                      </>
+                    )}
                   </h2>
                   <p className="mt-0.5 truncate text-[11px] text-textMuted">
-                    {searching ? `Results for "${searchQuery}"` : activeMeta.description}
+                    {searching
+                      ? t('settings-search-results-for', { query: searchQuery })
+                      : t.or(`${SETTINGS_PAGE_KEY[activeMeta.id]}-desc`, activeMeta.description)}
                   </p>
                 </div>
                 {/* Portal target for tab-specific actions. Tabs that want
@@ -644,21 +717,19 @@ const SettingsDialog = () => {
                   />
                 ) : (
                   <>
-                    {activeTab === 'Profile' && <ProfileSettings />}
-                    {activeTab === 'Interface' && <InterfaceSettings />}
-                    {activeTab === 'Player' && <PlayerSettings />}
-                    {activeTab === 'Chat' && <ChatSettings />}
-                    {activeTab === 'Moderation' && <ModerationSettings />}
-                    {activeTab === 'Overlay' && <OverlaySettings />}
-                    {activeTab === 'Theme' && <ThemeSettings />}
-                    {activeTab === 'Integrations' && <IntegrationsSettings />}
-                    {activeTab === 'Notifications' && <NotificationsSettings />}
-                    {activeTab === 'Automations' && <AutomationsSettings />}
-                    {activeTab === 'Cache' && <CacheSettings />}
-                    {activeTab === 'Command Palette' && <CommandPaletteSettings />}
-                    {activeTab === 'Keybindings' && <KeybindingsSettings />}
-                    {activeTab === 'Backup' && <BackupSettings />}
-                    {activeTab === 'Support' && <SupportSettings />}
+                    {activePage === 'Profile' && <ProfileSettings />}
+                    {activePage === 'Interface' && <InterfaceSettings />}
+                    {activePage === 'Player' && <PlayerSettings />}
+                    {activeChatPage !== null && <ChatSettings page={activeChatPage} />}
+                    {activePage === 'Moderation' && <ModerationSettings />}
+                    {activePage === 'Overlay' && <OverlaySettings />}
+                    {activePage === 'Theme' && <ThemeSettings />}
+                    {activePage === 'Integrations' && <IntegrationsSettings />}
+                    {activePage === 'Notifications' && <NotificationsSettings />}
+                    {activePage === 'Automations' && <AutomationsSettings />}
+                    {activePage === 'Shortcuts' && <ShortcutsSettings />}
+                    {activePage === 'Storage' && <StorageSettings />}
+                    {activePage === 'Support' && <SupportSettings />}
                   </>
                 )}
                 </Suspense>
@@ -668,7 +739,7 @@ const SettingsDialog = () => {
                 {/* The overlay builder draws its own rail beside its controls. */}
                 {/* Profile > Customize draws its own beside its chat preview. Chat
                     keeps this one: its sections run longer than the column has room. */}
-                <SectionNav containerRef={contentRef} tabKey={activeTab} hidden={searching || activeTab === 'Overlay' || (activeTab === 'Profile' && tabWide)} />
+                <SectionNav containerRef={contentRef} tabKey={activePage} hidden={searching || activePage === 'Overlay' || (activePage === 'Profile' && tabWide)} />
                </div>
               </motion.div>
             </section>

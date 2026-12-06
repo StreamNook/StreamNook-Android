@@ -1,4 +1,4 @@
-import { createContext, createElement, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, createElement, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { CircleHelp, RotateCcw, type LucideIcon } from 'lucide-react';
 import { Tooltip } from '../ui/Tooltip';
 import { Toggle } from '../ui/Toggle';
@@ -15,9 +15,128 @@ import {
 import { useGroupRowFrame } from '../../mobile/ui/groupSurface';
 import { phoneSettingGlyph } from './phoneGlyphs';
 
-/** The section a phone row sits in, so a short row name that repeats across
- *  sections ("Style", "Spacing") finds its own glyph. */
+type PrimitiveTranslateFn = (id: string, fallback: string) => string;
+type PrimitiveTranslatorBridge = {
+  subscribe: (listener: () => void) => () => void;
+  getTranslate: () => PrimitiveTranslateFn;
+};
+const DEFAULT_TRANSLATE: PrimitiveTranslateFn = (_id, fallback) => fallback;
+const NOOP_SUBSCRIBE = () => () => {};
+// Persist the registered bridge across Vite HMR reloads of `_primitives.tsx`
+// without importing app-only modules (kept verbatim for `streamnook.app` sync).
+const PRIMITIVE_I18N_BRIDGE_KEY = Symbol.for('streamnook.settingsPrimitivesI18n');
+const globalBridgeHost = globalThis as unknown as Record<symbol, PrimitiveTranslatorBridge | undefined>;
+function getPrimitiveBridge(): PrimitiveTranslatorBridge {
+  let bridge = globalBridgeHost[PRIMITIVE_I18N_BRIDGE_KEY];
+  if (!bridge) {
+    bridge = {
+      subscribe: NOOP_SUBSCRIBE,
+      getTranslate: () => DEFAULT_TRANSLATE,
+    };
+    globalBridgeHost[PRIMITIVE_I18N_BRIDGE_KEY] = bridge;
+  }
+  return bridge;
+}
+
+/** Registers the app's live localization store without importing app-only
+ *  modules into `_primitives.tsx`, which is synced verbatim to `streamnook.app`. */
+export function setPrimitiveTranslator(
+  subscribe: (listener: () => void) => () => void,
+  getTranslate: () => PrimitiveTranslateFn,
+): void {
+  const bridge = getPrimitiveBridge();
+  bridge.subscribe = subscribe;
+  bridge.getTranslate = getTranslate;
+}
+
+export function usePrimitiveT(): PrimitiveTranslateFn {
+  return useSyncExternalStore(
+    (listener) => getPrimitiveBridge().subscribe(listener),
+    () => getPrimitiveBridge().getTranslate(),
+    () => getPrimitiveBridge().getTranslate(),
+  );
+}
+
+/** Convert a canonical English UI label into a stable Fluent key slug. */
+export function slugifyKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+const UTF8_ENCODER = new TextEncoder();
+
+/** Stable content-addressed Fluent key for dynamic/conditional English Settings
+ *  descriptions and help tooltips (mirrors `extract_phase2b.py`). */
+export function descKey(raw: string): string {
+  const normalized = raw.replace(/\s+/g, ' ').trim();
+  const words = slugifyKey(normalized).split('-').filter(Boolean).slice(0, 5);
+  const prefix = words.join('-') || 'text';
+  const bytes = UTF8_ENCODER.encode(normalized);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `settings-desc-${prefix}-${(h & 0xffff).toString(16).padStart(4, '0')}`;
+}
+
+/** Split slider/value row titles like `"Start volume: 80%"` into their base
+ *  translatable label (`"Start volume"`) and live value suffix (`": 80%"`). */
+function splitValueTitle(title: string): { base: string; suffix: string } {
+  const idx = title.indexOf(': ');
+  if (idx <= 0) return { base: title, suffix: '' };
+  return { base: title.slice(0, idx), suffix: title.slice(idx) };
+}
+
+function translateRowCopy(
+  pt: PrimitiveTranslateFn,
+  secSlug: string,
+  rowSlug: string,
+  suffix: 'desc' | 'help',
+  raw: string,
+): string {
+  const contentFallback = pt(descKey(raw), raw);
+  if (!rowSlug) return contentFallback;
+  const unscoped = pt(`settings-row-${rowSlug}-${suffix}`, contentFallback);
+  return secSlug ? pt(`settings-row-${secSlug}-${rowSlug}-${suffix}`, unscoped) : unscoped;
+}
+
+function translateRowTitle(
+  pt: PrimitiveTranslateFn,
+  secSlug: string,
+  titleStr: string,
+): { rowSlug: string; displayTitle: string } {
+  const { base, suffix } = splitValueTitle(titleStr);
+  const baseSlug = slugifyKey(base);
+  const fullSlug = suffix ? slugifyKey(titleStr) : baseSlug;
+  const resolve = (slug: string, fallback: string) =>
+    secSlug
+      ? pt(`settings-row-${secSlug}-${slug}`, pt(`settings-row-${slug}`, fallback))
+      : pt(`settings-row-${slug}`, fallback);
+  if (suffix) {
+    // Try full literal key first (in case a static title contains ": "), then prefix + live value.
+    const fullHit = resolve(fullSlug, '');
+    if (fullHit) return { rowSlug: fullSlug, displayTitle: fullHit };
+    return { rowSlug: baseSlug, displayTitle: `${resolve(baseSlug, base)}${suffix}` };
+  }
+  return { rowSlug: baseSlug, displayTitle: resolve(baseSlug, titleStr) };
+}
+
+/** The section a row sits in, so a short row name that repeats across
+ *  sections ("Style", "Spacing") finds its own glyph and scoped translation. */
 const SectionNameContext = createContext<string | undefined>(undefined);
+const RowNameContext = createContext<string | undefined>(undefined);
+
+export function useSectionName(): string | undefined {
+  return useContext(SectionNameContext);
+}
+
+export function useRowName(): string | undefined {
+  return useContext(RowNameContext);
+}
 
 interface SettingsSectionProps {
   label: string;
@@ -73,18 +192,29 @@ const PhoneSettingsSection = ({
   count,
   actions,
 }: SettingsSectionProps) => {
+  const pt = usePrimitiveT();
+  const secSlug = slugifyKey(label);
+  const displayLabel = shownLabel ?? pt(`settings-section-${secSlug}`, label);
+  const displayDescription = description
+    ? pt(`settings-section-${secSlug}-desc`, pt(descKey(description), description))
+    : undefined;
   const accessory = accessoryProp ?? actions;
   return (
-  <section id={id ?? sectionIdFromLabel(label)} data-settings-section={label} className={className}>
+  <section
+    id={id ?? sectionIdFromLabel(label)}
+    data-settings-section={label}
+    data-settings-nav-label={displayLabel}
+    className={className}
+  >
     {/* An accessory sits on the heading's line, centered on it. */}
     <div className={accessory ? 'flex items-center justify-between gap-3 pr-2' : undefined}>
       <GroupLabel
         as="h3"
         className={`px-4 ${accessory ? '' : 'pb-2'} ${logo || count !== undefined ? 'flex items-center gap-1.5' : ''}`}
-        aria-label={shownLabel ? label : undefined}
+        aria-label={logo && displayLabel ? label : undefined}
       >
         {logo}
-        {shownLabel ?? label}
+        {displayLabel}
         {count !== undefined && <SectionCount count={count} />}
       </GroupLabel>
       {accessory}
@@ -93,7 +223,7 @@ const PhoneSettingsSection = ({
     <SectionNameContext.Provider value={label}>
       {bare ? <div className="space-y-3">{children}</div> : <GroupCard>{children}</GroupCard>}
     </SectionNameContext.Provider>
-    {description && <GroupFooter className="px-4 pt-2">{description}</GroupFooter>}
+    {displayDescription && <GroupFooter className="px-4 pt-2">{displayDescription}</GroupFooter>}
   </section>
   );
 };
@@ -114,13 +244,25 @@ const DesktopSettingsSection = ({
   actions,
   glaze = false,
   icon,
-}: SettingsSectionProps) => (
-  <section id={id ?? sectionIdFromLabel(label)} data-settings-section={label} className={className}>
+}: SettingsSectionProps) => {
+  const pt = usePrimitiveT();
+  const secSlug = slugifyKey(label);
+  const displayLabel = shownLabel ?? pt(`settings-section-${secSlug}`, label);
+  const displayDescription = description
+    ? pt(`settings-section-${secSlug}-desc`, pt(descKey(description), description))
+    : undefined;
+  return (
+  <section
+    id={id ?? sectionIdFromLabel(label)}
+    data-settings-section={label}
+    data-settings-nav-label={displayLabel}
+    className={className}
+  >
     <div className="px-1 pb-2.5">
       <div className={actions ? 'flex min-h-8 items-center justify-between gap-3' : undefined}>
         <h3
           className={`text-[12px] font-semibold uppercase tracking-[0.14em] text-textPrimary ${logo || icon || count !== undefined ? 'flex items-center gap-1.5' : ''}`}
-          aria-label={shownLabel ? label : undefined}
+          aria-label={logo && displayLabel ? label : undefined}
         >
           {icon && (
             <span className="-ml-px mr-0.5 inline-flex text-accent-on-surface" aria-hidden>
@@ -128,44 +270,53 @@ const DesktopSettingsSection = ({
             </span>
           )}
           {logo}
-          {shownLabel ?? label}
+          {displayLabel}
           {count !== undefined && <SectionCount count={count} />}
         </h3>
         {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
       </div>
-      {description && (
+      {displayDescription && (
         <p className="mt-1 text-[12px] leading-relaxed text-textMuted">
-          {description}
+          {displayDescription}
         </p>
       )}
     </div>
-    {bare ? (
-      <div className="space-y-3">{children}</div>
-    ) : (
-      <div className={glaze ? 'chrome-glaze settings-glaze px-4' : 'settings-card px-4'}>{children}</div>
-    )}
+    <SectionNameContext.Provider value={label}>
+      {bare ? (
+        <div className="space-y-3">{children}</div>
+      ) : (
+        <div className={glaze ? 'chrome-glaze settings-glaze px-4' : 'settings-card px-4'}>{children}</div>
+      )}
+    </SectionNameContext.Provider>
   </section>
-);
+  );
+};
 
 /** The arrow beside a changed setting's title that puts its default back.
  *  Shared by SettingsRow and the nested SubControl lines. */
-export const ResetArrow = ({ onReset }: { onReset: () => void }) => (
-  <Tooltip content="Reset to default">
-    <button
-      type="button"
-      onClick={onReset}
-      aria-label="Reset to default"
-      // Touch has no hover tooltip and needs a bigger target than the glyph.
-      className={`inline-flex align-middle text-textMuted hover:text-textPrimary transition-colors ${IS_MOBILE ? '-my-1.5 p-1.5' : 'ml-1.5'}`}
-    >
-      {/* A step up on the phone, beside its 15px row names. */}
-      <RotateCcw size={IS_MOBILE ? 13 : 11} />
-    </button>
-  </Tooltip>
-);
+export const ResetArrow = ({ onReset }: { onReset: () => void }) => {
+  const pt = usePrimitiveT();
+  const label = pt('settings-reset-default', 'Reset to default');
+  return (
+    <Tooltip content={label}>
+      <button
+        type="button"
+        onClick={onReset}
+        aria-label={label}
+        // Touch has no hover tooltip and needs a bigger target than the glyph.
+        className={`inline-flex align-middle text-textMuted hover:text-textPrimary transition-colors ${IS_MOBILE ? '-my-1.5 p-1.5' : 'ml-1.5'}`}
+      >
+        {/* A step up on the phone, beside its 15px row names. */}
+        <RotateCcw size={IS_MOBILE ? 13 : 11} />
+      </button>
+    </Tooltip>
+  );
+};
 
 interface SettingsRowProps {
   title: ReactNode;
+  /** Localized display title when different from the canonical search key `title`. */
+  shownTitle?: ReactNode;
   /** A brand mark leading the title, for a row about one service. Kept apart
    *  from `title` so the title stays the plain string search lands on. */
   logo?: ReactNode;
@@ -198,6 +349,7 @@ export const SettingsRow = (props: SettingsRowProps) =>
  *  glyph so the hairlines start where the text does. */
 const PhoneSettingsRow = ({
   title,
+  shownTitle,
   logo,
   titleBadge,
   description,
@@ -208,8 +360,21 @@ const PhoneSettingsRow = ({
   onReset,
   icon,
 }: SettingsRowProps) => {
+  const pt = usePrimitiveT();
   const section = useContext(SectionNameContext);
   const frame = useGroupRowFrame();
+  const titleStr = typeof title === 'string' ? title : null;
+  const secSlug = section ? slugifyKey(section) : '';
+  const resolvedTitle = titleStr ? translateRowTitle(pt, secSlug, titleStr) : null;
+  const rowSlug = resolvedTitle?.rowSlug ?? '';
+  const displayTitle = shownTitle ?? (resolvedTitle ? resolvedTitle.displayTitle : title);
+  const displayDescription = description
+    ? translateRowCopy(pt, secSlug, rowSlug, 'desc', description)
+    : description;
+  const displayHelp =
+    typeof help === 'string'
+      ? translateRowCopy(pt, secSlug, rowSlug, 'help', help)
+      : help;
   // Touch has no hover, so a tap opens the explanation in place, under the
   // description, and a second tap closes it.
   const [helpOpen, setHelpOpen] = useState(false);
@@ -231,8 +396,9 @@ const PhoneSettingsRow = ({
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(grid);
+    if (controlRef.current) ro.observe(controlRef.current);
     return () => ro.disconnect();
-  }, [hasControl]);
+  }, [hasControl, controlUnder, shownTitle]);
   const controlBeside = hasControl && !controlUnder;
   return (
     <div
@@ -261,13 +427,13 @@ const PhoneSettingsRow = ({
               {logo}
             </span>
           )}
-          {title}
+          {displayTitle}
           {titleBadge && <span className="ml-1.5 align-middle">{titleBadge}</span>}
-          {help && (
+          {displayHelp && (
             <button
               type="button"
               aria-expanded={helpOpen}
-              aria-label="More about this setting"
+              aria-label={pt('settings-more-info', 'More about this setting')}
               onClick={() => setHelpOpen((v) => !v)}
               className={`ml-1.5 inline-flex align-middle transition-colors ${helpOpen ? 'text-accent' : 'text-textMuted'}`}
             >
@@ -281,16 +447,20 @@ const PhoneSettingsRow = ({
             <span ref={controlRef} className="inline-flex">{control}</span>
           </div>
         )}
-        {description && (
-          <p className="col-start-2 mt-0.5 text-[12px] leading-4 text-textSecondary">{description}</p>
+        {displayDescription && (
+          <p className="col-start-2 mt-0.5 text-[12px] leading-4 text-textSecondary">{displayDescription}</p>
         )}
-        {help && helpOpen && <p className="col-start-2 mt-1 text-[12px] leading-4 text-textMuted">{help}</p>}
+        {displayHelp && helpOpen && <p className="col-start-2 mt-1 text-[12px] leading-4 text-textMuted">{displayHelp}</p>}
         {hasControl && controlUnder && (
           <div className="col-start-2 mt-2 flex min-w-0 justify-end">
             <span ref={controlRef} className="inline-flex max-w-full flex-wrap justify-end gap-2">{control}</span>
           </div>
         )}
-        {children && <div className={`col-start-2 mt-3 ${controlBeside ? 'col-span-2' : ''}`}>{children}</div>}
+        {children && (
+          <div className={`col-start-2 mt-3 ${controlBeside ? 'col-span-2' : ''}`}>
+            <RowNameContext.Provider value={titleStr ?? undefined}>{children}</RowNameContext.Provider>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -298,6 +468,7 @@ const PhoneSettingsRow = ({
 
 const DesktopSettingsRow = ({
   title,
+  shownTitle,
   logo,
   titleBadge,
   description,
@@ -307,6 +478,20 @@ const DesktopSettingsRow = ({
   disabled = false,
   onReset,
 }: SettingsRowProps) => {
+  const pt = usePrimitiveT();
+  const section = useContext(SectionNameContext);
+  const titleStr = typeof title === 'string' ? title : null;
+  const secSlug = section ? slugifyKey(section) : '';
+  const resolvedTitle = titleStr ? translateRowTitle(pt, secSlug, titleStr) : null;
+  const rowSlug = resolvedTitle?.rowSlug ?? '';
+  const displayTitle = shownTitle ?? (resolvedTitle ? resolvedTitle.displayTitle : title);
+  const displayDescription = description
+    ? translateRowCopy(pt, secSlug, rowSlug, 'desc', description)
+    : description;
+  const displayHelp =
+    typeof help === 'string'
+      ? translateRowCopy(pt, secSlug, rowSlug, 'help', help)
+      : help;
   // Touch has no hover, so the shared Tooltip renders nothing on the phone
   // and the help glyph was decoration. A tap opens the explanation in place,
   // under the description, and a second tap closes it.
@@ -330,23 +515,23 @@ const DesktopSettingsRow = ({
               {logo}
             </span>
           )}
-          {title}
+          {displayTitle}
           {titleBadge && <span className="ml-1.5 align-middle">{titleBadge}</span>}
-          {help && IS_MOBILE ? (
+          {displayHelp && IS_MOBILE ? (
             <button
               type="button"
               aria-expanded={helpOpen}
-              aria-label="More about this setting"
+              aria-label={pt('settings-more-info', 'More about this setting')}
               onClick={() => setHelpOpen((v) => !v)}
               className={`ml-1.5 inline-flex align-middle transition-colors ${helpOpen ? 'text-accent' : 'text-textMuted'}`}
             >
               <CircleHelp size={12} />
             </button>
-          ) : help ? (
-            <Tooltip content={<span className="block max-w-[34ch] text-left leading-relaxed">{help}</span>}>
+          ) : displayHelp ? (
+            <Tooltip content={<span className="block max-w-[34ch] text-left leading-relaxed">{displayHelp}</span>}>
               <span
                 tabIndex={0}
-                aria-label="More about this setting"
+                aria-label={pt('settings-more-info', 'More about this setting')}
                 className="ml-1.5 inline-flex align-middle text-textMuted hover:text-textSecondary transition-colors cursor-help"
               >
                 <CircleHelp size={12} />
@@ -355,18 +540,22 @@ const DesktopSettingsRow = ({
           ) : null}
           {onReset && <ResetArrow onReset={onReset} />}
         </div>
-        {description && (
+        {displayDescription && (
           <p className="mt-0.5 text-[12px] leading-relaxed text-textSecondary">
-            {description}
+            {displayDescription}
           </p>
         )}
       </div>
       {control && <div className="flex-shrink-0">{control}</div>}
     </div>
-    {help && IS_MOBILE && helpOpen && (
-      <p className="mt-1 text-[12px] leading-relaxed text-textMuted">{help}</p>
+    {displayHelp && IS_MOBILE && helpOpen && (
+      <p className="mt-1 text-[12px] leading-relaxed text-textMuted">{displayHelp}</p>
     )}
-    {children && <div className="mt-3">{children}</div>}
+    {children && (
+      <div className="mt-3">
+        <RowNameContext.Provider value={titleStr ?? undefined}>{children}</RowNameContext.Provider>
+      </div>
+    )}
   </div>
   );
 };
@@ -410,6 +599,7 @@ export const SegmentedSelect = <T extends string>({
   fullWidth = false,
   onPreview,
 }: SegmentedSelectProps<T>) => {
+  const pt = usePrimitiveT();
   const trackRef = useRef<HTMLDivElement>(null);
   const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const measuredOnce = useRef(false);
@@ -421,8 +611,7 @@ export const SegmentedSelect = <T extends string>({
   });
 
   // Position the thumb over the active segment; re-measure on selection change,
-  // option change, and any reflow (font load, container resize). The very first
-  // placement is instant so it never slides in from the corner on mount.
+  // option change, locale switch, and any reflow (font load, container resize).
   useLayoutEffect(() => {
     const measure = () => {
       const el = btnRefs.current[value];
@@ -435,7 +624,7 @@ export const SegmentedSelect = <T extends string>({
     const ro = new ResizeObserver(measure);
     if (trackRef.current) ro.observe(trackRef.current);
     return () => ro.disconnect();
-  }, [value, options]);
+  }, [value, options, pt]);
 
   const reduceMotion =
     typeof window !== 'undefined' &&
@@ -446,7 +635,7 @@ export const SegmentedSelect = <T extends string>({
       ref={trackRef}
       onMouseLeave={onPreview ? () => onPreview(null) : undefined}
       onBlur={onPreview ? () => onPreview(null) : undefined}
-      className={`${fullWidth ? 'flex w-full' : 'inline-flex'} relative gap-0.5 p-0.5 rounded-lg`}
+      className={`${fullWidth ? 'flex w-full' : 'inline-flex max-w-full'} relative gap-0.5 p-0.5 rounded-lg overflow-hidden`}
       style={{
         background: 'rgba(151,177,185,0.06)',
         boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.32), inset 0 0 0 1px rgba(151,177,185,0.12)',
@@ -480,11 +669,11 @@ export const SegmentedSelect = <T extends string>({
             onClick={() => onChange(opt.value)}
             onMouseEnter={onPreview ? () => onPreview(opt.value) : undefined}
             onFocus={onPreview ? () => onPreview(opt.value) : undefined}
-            className={`${fullWidth ? 'flex-1 px-2' : 'px-3'} relative z-[1] whitespace-nowrap py-1 text-[13px] font-medium rounded-md transition-colors ${
+            className={`${fullWidth ? 'flex-1 px-2' : 'px-3'} relative z-[1] min-w-0 truncate whitespace-nowrap py-1 text-[13px] font-medium rounded-md transition-colors ${
               isActive ? 'text-textPrimary' : 'text-textMuted hover:text-textSecondary'
             }`}
           >
-            {opt.label}
+            {pt(`settings-opt-${slugifyKey(opt.label)}`, opt.label)}
           </button>
         );
       })}
@@ -509,26 +698,30 @@ export function SwitchList({
   onToggle: (id: string) => void;
   disabled?: boolean;
 }) {
+  const pt = usePrimitiveT();
   return (
     // data-switch-list lets a host lay a long list across columns line by line.
     <div data-switch-list="" className={`flex w-full flex-col ${disabled ? 'pointer-events-none opacity-50' : ''}`}>
-      {items.map((item) => (
+      {items.map((item) => {
+        const displayLabel = pt(`settings-opt-${slugifyKey(item.label)}`, item.label);
+        return (
         <div
           key={item.id}
           className={`flex items-center justify-between gap-3 ${IS_MOBILE ? 'min-h-[44px]' : 'min-h-[34px]'} ${item.disabled && !disabled ? 'opacity-50' : ''}`}
         >
           <span className="flex min-w-0 items-center gap-2 text-[13px] text-textPrimary">
             {item.mark}
-            <span className="truncate">{item.label}</span>
+            <span className="truncate">{displayLabel}</span>
           </span>
           <Toggle
             enabled={isOn(item.id)}
             onChange={() => onToggle(item.id)}
-            ariaLabel={item.label}
+            ariaLabel={displayLabel}
             disabled={disabled || item.disabled}
           />
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
