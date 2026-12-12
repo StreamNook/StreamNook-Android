@@ -970,13 +970,19 @@ async fn start_stream_inner(
         )
         .await;
 
-        // A phone can't host a resolution plugin (it would be a spawned native
-        // process), so ad-free playback occupies the same seam in-core. It obeys
-        // the same contract: it declines the entitled case and any failure, and
-        // declining means the core resolution serves.
+        // Android UI playback plugins supply the media playlist to the local
+        // player. Leave the baseline route direct when such a plugin is enabled.
+        // Other mobile sessions can still use the in-core ad-free path.
         #[cfg(mobile)]
         let resolved = match resolved {
             Some(r) => Some(r),
+            None if cfg!(target_os = "android")
+                && core.as_ref().is_ok_and(|r| !r.status.entitled)
+                && state.plugin_host.ui_playback_grants(None).await.is_some() =>
+            {
+                crate::services::ad_bypass::serve_direct();
+                None
+            }
             None => {
                 let video = { state.settings.lock().unwrap().video_player.clone() };
                 crate::services::ad_bypass::resolve_master(

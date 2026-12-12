@@ -314,6 +314,11 @@ fn stand_down() {
     pivot::disarm();
 }
 
+pub(crate) fn serve_direct() {
+    ENABLED.store(false, Ordering::Relaxed);
+    stand_down();
+}
+
 /// A vertical view start (SN-40) plays the portrait ladder straight from
 /// Twitch, skipping `resolve_master`, so the relay session the previous
 /// landscape start armed stands down here: no relay in use (`ACTIVE` false,
@@ -324,8 +329,7 @@ fn stand_down() {
 /// stripped all-ad window freezing the picture. The next landscape start sets
 /// all three again from the settings.
 pub fn decline_for_vertical() {
-    ENABLED.store(false, Ordering::Relaxed);
-    stand_down();
+    serve_direct();
     info!("[AdBypass] vertical view plays straight from Twitch; the relay and ad stripping stand down");
 }
 

@@ -496,6 +496,18 @@ impl PluginHost {
             .collect()
     }
 
+    #[cfg(mobile)]
+    pub async fn ui_playback_grants(&self, plugin_id: Option<&str>) -> Option<registry::GrantedCaps> {
+        let registry = self.inner.registry.lock().await;
+        registry.plugins.iter().find(|plugin| {
+            plugin.enabled
+                && plugin.kind == "ui"
+                && plugin_id.is_none_or(|id| plugin.id == id)
+                && plugin.granted.actions.iter().any(|action| action == "playback.resolve")
+                && plugin.granted.provides.iter().any(|feature| feature == "playback.resolve")
+        }).map(|plugin| plugin.granted.clone())
+    }
+
     pub async fn sources(&self) -> Vec<SourceInfo> {
         let registry = self.inner.registry.lock().await;
         registry

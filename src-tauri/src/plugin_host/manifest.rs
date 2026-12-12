@@ -214,6 +214,9 @@ impl PluginManifest {
 
         // runtime
         match self.runtime.kind.as_str() {
+            "process" if cfg!(target_os = "android") => {
+                bail!("Android plugins must use the in-app UI runtime")
+            }
             "process" => {}
             // An in-app interface module (UI_PLUGINS.md). No process is
             // spawned, so transport/args do not apply and the wire-protocol

@@ -43,6 +43,9 @@ import { resyncOnResume } from './pausePolicy';
 import { unpauseBehaviorOf } from '../../utils/pausePark';
 import { takeViewerPause } from './viewerPause';
 import { isMainParked } from '../appPresence';
+import { resolveMobilePlayback } from '../../plugins-ui/mobilePlayback';
+import { IS_ANDROID } from '../../utils/platform';
+import { pluginPlaylistLoader } from './pluginPlaylistLoader';
 
 // The earning gate (drops progress, channel points, watch time) is Rust's
 // (services/earning_gate.rs): the player only says what its video does. A
@@ -234,6 +237,12 @@ export function useMobileHlsEngine(videoRef: React.RefObject<HTMLVideoElement | 
     // live machinery below (the edge snap, the latency governor, the parts
     // route) applies to it.
     const vodStart = useAppStore.getState().vodPlayback;
+    const start = useAppStore.getState();
+    const channel = start.currentStream?.user_login;
+    const plugin = IS_ANDROID && !vodStart && start.currentMediaType === 'live' && !start.streamPortrait &&
+      streamProvider(start.currentStream) === 'twitch' && !start.adSource?.entitled && channel
+      ? resolveMobilePlayback({ channel, quality: start.activeQuality || start.settings.quality })
+      : null;
 
     const build = (ll: boolean) => {
       lowLatency = ll;
@@ -252,6 +261,7 @@ export function useMobileHlsEngine(videoRef: React.RefObject<HTMLVideoElement | 
       const isTwitch = streamProvider(playing) === 'twitch';
 
       const hls = new Hls({
+        ...(plugin ? { pLoader: pluginPlaylistLoader(streamUrl, plugin) } : {}),
         enableWorker: true,
         lowLatencyMode: ll,
         startFragPrefetch: false,
@@ -721,7 +731,7 @@ export function useMobileHlsEngine(videoRef: React.RefObject<HTMLVideoElement | 
       // governor is meant to own.
       let isLowLatencyChannel = false;
       // A VOD is never on the parts route.
-      if (!vodStart) {
+      if (!vodStart && !plugin) {
         try {
           isLowLatencyChannel = await invoke<boolean>('get_stream_low_latency');
         } catch {
@@ -747,6 +757,7 @@ export function useMobileHlsEngine(videoRef: React.RefObject<HTMLVideoElement | 
       reportState('teardown');
       if (seq === seqRef.current) setActiveVideo(null);
       destroy();
+      plugin?.close();
     };
     // videoRef identity is stable (a ref); streamUrl drives the lifecycle.
     // Settings are read through a ref on purpose, so changing one does not

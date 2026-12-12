@@ -107,9 +107,29 @@ export interface PluginWindowOptions {
   minHeight?: number;
 }
 
+/** A selected, non-entitled Twitch live rendition on the Android player. */
+export interface MobilePlaybackRequest {
+  channel: string;
+  quality: string;
+}
+
+export interface MobilePlaybackSource {
+  /** A complete media playlist with absolute segment URLs, or null while waiting. */
+  playlist: (signal: AbortSignal) => Promise<string | null>;
+  close: () => void;
+}
+
+export type MobilePlaybackResolver = (request: MobilePlaybackRequest) => MobilePlaybackSource | null;
+
 /** Everything a ui plugin can reach. Frozen, built per plugin. */
 export interface PluginApi {
   pluginId: string;
+
+  /** Android UI plugins declaring the playback.resolve hook can serve local playback. */
+  playback?: {
+    registerResolver: (resolver: MobilePlaybackResolver) => void;
+    fetchTwitchPlaylist: (url: string) => Promise<{ status: number; text: string }>;
+  };
 
   /** The host's copies of shared libraries. Plugin builds alias their bare
    *  imports to these so contributed components run on the host React tree. */

@@ -3,8 +3,10 @@
 // The surface is documented in docs/plugins/UI_PLUGINS.md.
 
 import { emit, listen } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
 import { Tooltip } from '../components/ui/Tooltip';
 import { Logger } from '../utils/logger';
+import { IS_ANDROID } from '../utils/platform';
 import {
   registerPluginCommand,
   unregisterPluginCommands,
@@ -22,7 +24,8 @@ import { HOST_LIBS } from './hostLibs';
 import { UI_KIT } from '../components/plugins/uiKit';
 import { insertIntoChatInput, useHasChatTarget } from './chatBridge';
 import { openPluginWindow } from './windows';
-import type { PluginApi, PluginKeybinding } from './types';
+import { registerMobilePlayback } from './mobilePlayback';
+import type { MobilePlaybackResolver, PluginApi, PluginKeybinding } from './types';
 
 const KEYBIND_CATEGORIES: KeybindCategory[] = [
   'Application',
@@ -39,11 +42,19 @@ function toKeybindCategory(category: string | undefined): KeybindCategory {
     : 'Application';
 }
 
-export function buildPluginApi(pluginId: string): { api: PluginApi; dispose: () => void } {
+export function buildPluginApi(pluginId: string, canResolvePlayback = false): { api: PluginApi; dispose: () => void } {
   const disposers: (() => void)[] = [];
 
   const api: PluginApi = Object.freeze({
     pluginId,
+    ...(IS_ANDROID && canResolvePlayback ? {
+      playback: Object.freeze({
+        registerResolver: (resolver: MobilePlaybackResolver) => {
+          disposers.push(registerMobilePlayback(pluginId, resolver));
+        },
+        fetchTwitchPlaylist: (url: string) => invoke<{ status: number; text: string }>('plugins_fetch_twitch_playlist', { pluginId, url }),
+      }),
+    } : {}),
     libs: HOST_LIBS,
     components: Object.freeze({ Tooltip, ...UI_KIT }),
     ui: Object.freeze({

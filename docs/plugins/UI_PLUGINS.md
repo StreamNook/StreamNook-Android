@@ -212,3 +212,34 @@ A UI plugin runs inside the app's interface with the same reach as the app's own
 ## Versioning
 
 The module contract and `api` surface above are version 1 of the UI runtime. Additive changes (new `api` members, new slots, new optional fields) do not bump it; removing or changing existing members does. Plugins should feature-detect optional members (`if (api.ui.registerSlot)`).
+
+## Android playback plugins
+
+An enabled Android `ui` plugin that declares `playback.resolve` in both
+`contributes.actions` and `contributes.provides` receives `api.playback`.
+Call `api.playback.registerResolver` from `activate`. It receives the live
+Twitch channel and selected quality and can return a session or decline.
+
+```js
+api.playback?.registerResolver(({ channel, quality }) => {
+  const source = openPlaylistSource(channel, quality);
+  if (!source) return null;
+  return {
+    playlist: (signal) => source.read(signal),
+    close: () => source.close(),
+  };
+});
+```
+
+The player calls `playlist` with an abort signal. Return an HLS media playlist
+with absolute media URLs, or `null` when media is unavailable. Keep playlist
+numbering consistent between polls. The host closes the session on navigation
+or plugin unload. This interface applies to local, non-entitled Twitch live
+playback in landscape view. Desktop `process` plugins continue using the
+`playback.resolve` wire protocol.
+
+Plugins with `capabilities.network = "external"` can call
+`api.playback.fetchTwitchPlaylist(url)` for Twitch live master and media
+playlists. The command returns `{ status, text }` and uses the app's HTTP
+client with redirects disabled and no viewer credentials. The player fetches
+media segments directly from Twitch's CDN.

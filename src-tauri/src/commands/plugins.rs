@@ -249,6 +249,72 @@ pub async fn plugins_ui_bundle(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(mobile)]
+#[derive(serde::Serialize)]
+pub struct TwitchPlaylistResponse {
+    pub status: u16,
+    pub text: String,
+}
+
+/// Fetch Twitch live playlists through the app's HTTP client. The WebView
+/// origin is unavailable to Usher and rejected by the media playlist CDN.
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn plugins_fetch_twitch_playlist(
+    plugin_id: String,
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<TwitchPlaylistResponse, String> {
+    use std::time::Duration;
+
+    const MAX_PLAYLIST: usize = 512 * 1024;
+    if !state.plugin_host.ui_playback_grants(Some(&plugin_id)).await
+        .is_some_and(|granted| granted.network == "external")
+    {
+        return Err("Playback plugin has no external network grant".into());
+    }
+    let url = reqwest::Url::parse(&url).map_err(|_| "Invalid Twitch playlist URL")?;
+    let host = url.host_str().unwrap_or_default();
+    let channel = url.path().strip_prefix("/api/v2/channel/hls/")
+        .or_else(|| url.path().strip_prefix("/api/channel/hls/"))
+        .and_then(|path| path.strip_suffix(".m3u8"));
+    let is_master = host == "usher.ttvnw.net" && channel.is_some_and(|name| {
+        (1..=25).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    });
+    let is_media = (host.ends_with(".playlist.ttvnw.net") || host.ends_with(".hls.ttvnw.net"))
+        && url.path().strip_prefix("/v1/playlist/")
+            .and_then(|path| path.strip_suffix(".m3u8"))
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+    if url.scheme() != "https" || url.port().is_some()
+        || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
+        || !(is_master || is_media)
+    {
+        return Err("Only Twitch live playlist URLs are supported".into());
+    }
+
+    let mut response = crate::services::http::client_no_redirect()
+        .get(url)
+        .timeout(Duration::from_millis(2500))
+        .header("User-Agent", crate::services::auth_proxy::USER_AGENT)
+        .send().await.map_err(|_| "Twitch playlist request failed")?;
+    let status = response.status().as_u16();
+    if !response.status().is_success() {
+        return Ok(TwitchPlaylistResponse { status, text: String::new() });
+    }
+    if response.content_length().is_some_and(|size| size > MAX_PLAYLIST as u64) {
+        return Err("Twitch response exceeded the playlist limit".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Twitch playlist read failed")? {
+        if bytes.len() + chunk.len() > MAX_PLAYLIST {
+            return Err("Twitch response exceeded the playlist limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "Twitch playlist was not UTF-8")?;
+    Ok(TwitchPlaylistResponse { status, text })
+}
+
 #[tauri::command]
 pub async fn plugins_report_stream_event(
     kind: String,

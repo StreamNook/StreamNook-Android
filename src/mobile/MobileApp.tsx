@@ -36,6 +36,9 @@ import { ChatsScreen } from './screens/ChatsScreen';
 import { KeptSurface } from './KeptSurface';
 import { useChatsLifecycle } from './chat/useChatsLifecycle';
 import { SettingsScreen } from './screens/SettingsScreen';
+import PluginUiHost from '../plugins-ui/PluginUiHost';
+import PluginOverlayOutlet from '../plugins-ui/PluginOverlayOutlet';
+import PluginUpdatesChecker from '../components/plugins/PluginUpdatesChecker';
 import { CategoryStreamsScreen } from './screens/CategoryStreamsScreen';
 import { TagScreen } from './screens/TagScreen';
 import { RewardsScreen } from './screens/RewardsScreen';
@@ -316,6 +319,9 @@ const MobileApp: React.FC = () => {
 
       {/* Always mounted: device-code login fallback + toasts. */}
       <DeviceLoginOverlay />
+      <PluginUiHost />
+      <PluginUpdatesChecker />
+      <PluginOverlayOutlet />
       <ToastManager />
     </div>
   );

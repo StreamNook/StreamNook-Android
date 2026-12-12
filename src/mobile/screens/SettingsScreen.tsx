@@ -12,6 +12,7 @@ import {
   MessageSquare,
   Palette,
   PlayCircle,
+  Puzzle,
   ShieldCheck,
   ShieldHalf,
   SlidersHorizontal,
@@ -37,6 +38,7 @@ export const MOBILE_SETTINGS_I18N_KEY: Record<string, string> = {
   Support: 'support',
   'Changed settings': 'changed',
   Backup: 'backup',
+  Plugins: 'plugins',
   "What's New": 'whats-new',
 };
 
@@ -64,6 +66,7 @@ const PANELS: Record<string, React.LazyExoticComponent<React.ComponentType>> = {
   Support: lazy(() => import('../../components/settings/SupportSettings')),
   'Changed settings': lazy(() => import('./ChangedSettings')),
   Backup: lazy(() => import('./SettingsBackup')),
+  Plugins: lazy(() => import('../../components/settings/PluginsSettings')),
   // Mobile gets its own What's New: the desktop panel lists GitHub releases
   // from the 8.x DESKTOP line, so it described changes that never shipped to
   // the phone. This reads the Android update manifest instead.
@@ -114,6 +117,7 @@ export const SETTINGS_ROWS: {
     description: 'Everything you set differently from a fresh install',
   },
   { id: 'Backup', label: 'Backup', icon: History, description: 'Daily copies, restore, and a file you can keep' },
+  { id: 'Plugins', label: 'Plugins', icon: Puzzle, description: 'Install and manage plugins' },
   { id: "What's New", label: "What's New", icon: Sparkles, description: 'Recent releases' },
 ];
 
