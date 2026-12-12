@@ -10,6 +10,7 @@ import { Logger } from '../utils/logger';
 import { buildPluginApi } from './api';
 import { installHostLibs } from './hostLibs';
 import type { PluginApi, PluginUiModule } from './types';
+import type { GrantedCaps } from '../types/plugins';
 
 interface PluginInfoLite {
   id: string;
@@ -17,6 +18,7 @@ interface PluginInfoLite {
   kind?: string;
   has_ui?: boolean;
   enabled: boolean;
+  granted?: GrantedCaps;
 }
 
 interface LoadedUiPlugin {
@@ -38,9 +40,12 @@ async function importBundle(pluginId: string): Promise<PluginUiModule> {
   }
 }
 
-async function load(pluginId: string): Promise<LoadedUiPlugin> {
+async function load(plugin: PluginInfoLite): Promise<LoadedUiPlugin> {
+  const pluginId = plugin.id;
   const module = await importBundle(pluginId);
-  const { api, dispose: disposeApi } = buildPluginApi(pluginId);
+  const canResolvePlayback = plugin.kind === 'ui' && plugin.granted?.actions?.includes('playback.resolve') === true &&
+    plugin.granted?.provides?.includes('playback.resolve') === true;
+  const { api, dispose: disposeApi } = buildPluginApi(pluginId, canResolvePlayback);
   let cleanup: void | (() => void);
   try {
     cleanup = module.activate?.(api);
@@ -82,8 +87,8 @@ export async function syncUiPlugins(onError?: (message: string) => void): Promis
     const all = await invoke<PluginInfoLite[]>('plugins_list');
     // Load any enabled plugin that contributes a UI module: pure ui plugins
     // and hybrid process plugins (a sidecar with a ui_entry) alike.
-    const want = new Set(
-      all.filter((p) => p.enabled && (p.has_ui ?? p.kind === 'ui')).map((p) => p.id),
+    const want = new Map(
+      all.filter((p) => p.enabled && (p.has_ui ?? p.kind === 'ui')).map((p) => [p.id, p]),
     );
     for (const [id, handle] of [...loaded]) {
       if (!want.has(id)) {
@@ -91,10 +96,10 @@ export async function syncUiPlugins(onError?: (message: string) => void): Promis
         loaded.delete(id);
       }
     }
-    for (const id of want) {
+    for (const [id, plugin] of want) {
       if (!loaded.has(id)) {
         try {
-          loaded.set(id, await load(id));
+          loaded.set(id, await load(plugin));
         } catch (err) {
           Logger.error(`[PluginUi] failed to load ${id}:`, err);
           onError?.(`Plugin "${all.find((p) => p.id === id)?.name ?? id}" failed to load`);
