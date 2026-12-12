@@ -249,6 +249,58 @@ pub async fn plugins_ui_bundle(
         .map_err(|e| e.to_string())
 }
 
+/// Usher's master response is unavailable to a WebView on another origin.
+/// Fetch only public Twitch live masters through the in-app HTTP client.
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn plugins_fetch_twitch_master(
+    plugin_id: String,
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    use std::time::Duration;
+
+    const MAX_PLAYLIST: usize = 512 * 1024;
+    if !state.plugin_host.ui_playback_grants(Some(&plugin_id)).await
+        .is_some_and(|granted| granted.network == "external")
+    {
+        return Err("Playback plugin has no external network grant".into());
+    }
+    let url = reqwest::Url::parse(&url).map_err(|_| "Invalid Twitch playlist URL")?;
+    let channel = url.path().strip_prefix("/api/v2/channel/hls/")
+        .or_else(|| url.path().strip_prefix("/api/channel/hls/"))
+        .and_then(|path| path.strip_suffix(".m3u8"));
+    if url.scheme() != "https" || url.host_str() != Some("usher.ttvnw.net") || url.port().is_some()
+        || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
+        || !channel.is_some_and(|name| {
+            (1..=25).contains(&name.len())
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+    {
+        return Err("Only Twitch live master playlist URLs are supported".into());
+    }
+
+    let mut response = crate::services::http::client_no_redirect()
+        .get(url)
+        .timeout(Duration::from_millis(2500))
+        .header("User-Agent", crate::services::auth_proxy::USER_AGENT)
+        .send().await.map_err(|_| "Twitch master request failed")?;
+    if !response.status().is_success() {
+        return Err(format!("Twitch master returned HTTP {}", response.status().as_u16()));
+    }
+    if response.content_length().is_some_and(|size| size > MAX_PLAYLIST as u64) {
+        return Err("Twitch master exceeded the playlist limit".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Twitch master read failed")? {
+        if bytes.len() + chunk.len() > MAX_PLAYLIST {
+            return Err("Twitch master exceeded the playlist limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| "Twitch master was not UTF-8".into())
+}
+
 #[tauri::command]
 pub async fn plugins_report_stream_event(
     kind: String,

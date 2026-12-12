@@ -3,6 +3,7 @@
 // The surface is documented in docs/plugins/UI_PLUGINS.md.
 
 import { emit, listen } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
 import { Tooltip } from '../components/ui/Tooltip';
 import { Logger } from '../utils/logger';
 import { IS_ANDROID } from '../utils/platform';
@@ -51,6 +52,7 @@ export function buildPluginApi(pluginId: string, canResolvePlayback = false): { 
         registerResolver: (resolver: MobilePlaybackResolver) => {
           disposers.push(registerMobilePlayback(pluginId, resolver));
         },
+        fetchTwitchMaster: (url: string) => invoke<string>('plugins_fetch_twitch_master', { pluginId, url }),
       }),
     } : {}),
     libs: HOST_LIBS,

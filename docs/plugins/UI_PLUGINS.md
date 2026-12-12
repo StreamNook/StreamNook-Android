@@ -237,3 +237,9 @@ numbering consistent between polls. The host closes the session on navigation
 or plugin unload. This interface applies to local, non-entitled Twitch live
 playback in landscape view. Desktop `process` plugins continue using the
 `playback.resolve` wire protocol.
+
+Plugins with `capabilities.network = "external"` can call
+`api.playback.fetchTwitchMaster(url)` for `https://usher.ttvnw.net` live master
+playlists. The command uses the app's HTTP client with redirects disabled and
+sends no viewer credentials. Media playlists and segments can be requested
+directly from Twitch's CDN by the plugin and the player.

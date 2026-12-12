@@ -40,6 +40,7 @@ allow = [
   "tv_set_enabled",
   "tv_control",
   "speak_android",
+  "plugins_fetch_twitch_master",
   "open_drops_sheet",
   "sheet_redirected",
   "sheet_closed",
