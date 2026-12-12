@@ -3360,7 +3360,7 @@ pub fn run() {
             plugins_report_stream_event,
             plugins_ui_bundle,
             #[cfg(mobile)]
-            plugins_fetch_twitch_master,
+            plugins_fetch_twitch_playlist,
             // Localization
             get_locale_bundle,
         ])

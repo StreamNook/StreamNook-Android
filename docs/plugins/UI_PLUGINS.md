@@ -239,7 +239,7 @@ playback in landscape view. Desktop `process` plugins continue using the
 `playback.resolve` wire protocol.
 
 Plugins with `capabilities.network = "external"` can call
-`api.playback.fetchTwitchMaster(url)` for `https://usher.ttvnw.net` live master
-playlists. The command uses the app's HTTP client with redirects disabled and
-sends no viewer credentials. Media playlists and segments can be requested
-directly from Twitch's CDN by the plugin and the player.
+`api.playback.fetchTwitchPlaylist(url)` for Twitch live master and media
+playlists. The command returns `{ status, text }` and uses the app's HTTP
+client with redirects disabled and no viewer credentials. The player fetches
+media segments directly from Twitch's CDN.

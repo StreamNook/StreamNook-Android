@@ -52,7 +52,7 @@ export function buildPluginApi(pluginId: string, canResolvePlayback = false): { 
         registerResolver: (resolver: MobilePlaybackResolver) => {
           disposers.push(registerMobilePlayback(pluginId, resolver));
         },
-        fetchTwitchMaster: (url: string) => invoke<string>('plugins_fetch_twitch_master', { pluginId, url }),
+        fetchTwitchPlaylist: (url: string) => invoke<{ status: number; text: string }>('plugins_fetch_twitch_playlist', { pluginId, url }),
       }),
     } : {}),
     libs: HOST_LIBS,

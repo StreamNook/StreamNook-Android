@@ -128,7 +128,7 @@ export interface PluginApi {
   /** Android UI plugins declaring the playback.resolve hook can serve local playback. */
   playback?: {
     registerResolver: (resolver: MobilePlaybackResolver) => void;
-    fetchTwitchMaster: (url: string) => Promise<string>;
+    fetchTwitchPlaylist: (url: string) => Promise<{ status: number; text: string }>;
   };
 
   /** The host's copies of shared libraries. Plugin builds alias their bare
