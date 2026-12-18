@@ -6,15 +6,14 @@ import { watchChannel, unwatchChannel } from '../stores/channelStateStore';
 import { chatKey, dockView, startChatDock, useChatDockStore, type ChatChannel, type DockedChat } from '../stores/chatDockStore';
 import { streamProvider } from '../utils/streamProvider';
 import { Logger } from '../utils/logger';
+import { useT } from '../i18n';
 
-/** The stream the main window is watching, as a chat. */
 export function useLiveChatChannel(): ChatChannel | null {
   const login = useAppStore((s) => s.currentStream?.user_login ?? null);
   const provider = useAppStore((s) => (s.currentStream ? streamProvider(s.currentStream) : null));
   return useMemo(() => (login && provider ? { provider, login } : null), [login, provider]);
 }
 
-/** The dock, the chat on screen, and the watched stream as a chat. */
 export function useDockView() {
   const chats = useChatDockStore((s) => s.chats);
   const active = useChatDockStore((s) => s.active);
@@ -33,11 +32,11 @@ export function nameFloor(name: string): string {
   return `min(3.5rem, ${name.length + 0.5}ch)`;
 }
 
-/** The name the capsule shows: the docked chat on screen, or the stream's. */
 export function useCapsuleName(): string {
+  const t = useT();
   const { shown } = useDockView();
   const stream = useAppStore((s) => s.currentStream);
-  return shown ? shown.display_name || shown.login : stream?.user_name || stream?.user_login || 'Stream chat';
+  return shown ? shown.display_name || shown.login : stream?.user_name || stream?.user_login || t('use-chat-dock-stream-chat');
 }
 
 /**
@@ -50,7 +49,6 @@ export function useDockSwitcherFloor(): string {
   return `calc(${nameFloor(useCapsuleName())} + 4.75rem)`;
 }
 
-/** A docked Twitch chat's row reads its live line from Rust's channel state. */
 const watchesLive = (c: DockedChat) => c.provider === 'twitch' && !!c.channel_id;
 
 /**
@@ -70,8 +68,6 @@ export function useChatDockHold(): void {
   useEffect(() => startChatDock(), []);
   const { held, shown, others, live } = useDockView();
 
-  // Diff the held set against what this hook holds, so adding the twentieth
-  // chat touches one channel, not twenty.
   const holding = useRef(new Map<string, DockedChat>());
   const wanted = held ? others : [];
   const wantedSig = wanted.map((c) => `${chatKey(c)}|${c.channel_id}`).join('\n');
@@ -109,7 +105,6 @@ export function useChatDockHold(): void {
   const recording = useAppStore(
     (s) => s.currentMediaType === 'video' || s.currentMediaType === 'clip' || s.currentMediaType === 'offline_chat',
   );
-  // A VOD's chat is a replay, not a room to hold.
   const liveProvider = live?.provider ?? 'twitch';
   // The watched stream's chat is held for as long as the dock is in play, not
   // only while a docked chat covers it. React runs every effect cleanup before
@@ -126,9 +121,6 @@ export function useChatDockHold(): void {
       void releaseChannel(heldLogin, liveProvider, { background: true }).catch(() => {});
     };
   }, [heldLogin, liveId, liveProvider]);
-  // Its full channel-state watch (the bonus-chest check) is this hook's job
-  // only while a docked chat is on screen; otherwise the stream's own chat
-  // watches it.
   const watchedLogin = shown && live && !recording && liveProvider === 'twitch' && liveId ? live.login : null;
   useEffect(() => {
     if (!watchedLogin) return;

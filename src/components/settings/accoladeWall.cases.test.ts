@@ -1,11 +1,13 @@
 // Runs every public case in utils/accolades.cases.json through the wall and
 // compares the whole output, item by item and key by key. Rust and the
-// streamnook.app member page run the same file, so a rule changed on one side
-// only fails here, there or on the site. The own cases in the file are Rust's:
-// your own wall is built there (own_accolades), not here.
+// streamnook.app member page run the same file. The own cases in the file are
+// Rust's: your own wall is built there (own_accolades), not here.
 import { describe, expect, it } from 'vitest';
 import cases from '../../utils/accolades.cases.json';
-import { buildAccoladeWall, type AccoladeWall, type WallInput } from './accoladeWall';
+import { buildAccoladeWall as buildWall, type AccoladeWall, type WallInput } from './accoladeWall';
+import { formatNow } from '../../i18n/format';
+
+const buildAccoladeWall = (input: WallInput): AccoladeWall => buildWall(input, formatNow());
 
 interface Case {
   name: string;

@@ -20,6 +20,8 @@ import { useOwnBadgeHidden } from '../../hooks/useOwnStreamNookBadge';
 import { badgeTierId } from '../../utils/badgeOrder';
 import { useBadgeOrder } from '../../hooks/useBadgeOrder';
 import { orderHeroBadges } from './badgeGroupOrder';
+import { useT } from '../../i18n';
+import { useFormat } from '../../i18n/format';
 
 export function MemberProfileHero({
   userId,
@@ -34,6 +36,8 @@ export function MemberProfileHero({
   close: () => void;
   onDragStart?: (e: ReactPointerEvent) => void;
 }) {
+  const t = useT();
+  const fmt = useFormat();
   // The cheap look and Motion Off hold the paint aura still. A running framer
   // loop stops only when both `animate` and `transition` change.
   const lowPower = useLowPower();
@@ -66,14 +70,11 @@ export function MemberProfileHero({
   const plate = useProfileLink({ memberId: userId, login: info?.login, loadFinished: !loading, expectMember: true });
   return (
     <>
-    {/* Hero band — identity + rank over the atmosphere (most present here).
-        Doubles as the drag handle. */}
     <div
       onPointerDown={onDragStart}
       style={{ borderBottomColor: headerBorder }}
       className="relative z-[2] flex-shrink-0 cursor-grab border-b border-white/[0.06] shadow-[0_12px_24px_-12px_rgba(0,0,0,0.85)] active:cursor-grabbing"
     >
-      {/* Readability scrim so the identity reads over a busy backdrop. */}
       <div
         className="pointer-events-none absolute inset-0 z-[1]"
         style={{
@@ -99,11 +100,9 @@ export function MemberProfileHero({
           transition={holdStill ? { duration: 0 } : { duration: 7, repeat: Infinity, ease: 'easeInOut' }}
         />
       )}
-      {/* Top + bottom specular hairlines (catch light, seam into content). */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-[2] h-px bg-gradient-to-r from-transparent via-white/20 to-transparent" />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[2] h-px bg-gradient-to-r from-transparent via-white/[0.12] to-transparent" />
 
-      {/* Identity — seated and vertically centered in the hero. */}
       <div className="relative z-10 flex items-center gap-3 p-4">
         <div className="flex min-w-0 flex-1 items-center gap-3.5">
           <span className="flex h-16 w-16 flex-shrink-0 items-center justify-center overflow-hidden rounded-full bg-white/[0.04] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.18),0_4px_12px_rgba(0,0,0,0.5)] ring-1 ring-inset ring-white/15">
@@ -122,14 +121,12 @@ export function MemberProfileHero({
             )}
           </span>
           <div className="min-w-0 flex-1">
-            {/* Name, then the 7TV paint it wears (as on the chat user card),
-                then the Preview pill. */}
             <div className="flex min-w-0 items-center gap-2">
               <span
                 className="truncate text-xl font-bold leading-tight text-textPrimary"
                 style={namePaint ?? undefined}
               >
-                {info?.displayName ?? 'StreamNook member'}
+                {info?.displayName ?? t('member-profile-hero-fallback-name')}
               </span>
               {activePaint && (
                 <span className="inline-flex flex-shrink-0" onPointerDown={(e) => e.stopPropagation()}>
@@ -138,7 +135,7 @@ export function MemberProfileHero({
               )}
               {preview && (
                 <span className="flex-shrink-0 rounded-full border border-accent/30 bg-accent/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-accent">
-                  Preview
+                  {t('common-preview')}
                 </span>
               )}
             </div>
@@ -147,7 +144,7 @@ export function MemberProfileHero({
                 dangling under the name. */}
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
               {info?.login && (
-                <span className="text-[13px] leading-none text-textMuted">@{info.login}</span>
+                <span className="text-[13px] leading-none text-textMuted">@{info.login.replace(/^@+/, '')}</span>
               )}
               {(() => {
                 const { seventv, twitch, thirdParty, bttvPro } = wornBadges;
@@ -219,22 +216,17 @@ export function MemberProfileHero({
                   </div>
                 );
               })()}
-              {/* The StreamNook atmosphere behind this profile and their 7TV
-                  profile (the paint chip sits beside the name above). */}
               {(effectiveTheme?.atmosphere || seventvUserId) && (
                 <div className="flex flex-wrap items-center gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
                   {effectiveTheme?.atmosphere && <AtmosphereChip atmosphere={effectiveTheme.atmosphere} side="bottom" />}
                   {seventvUserId && <SevenTvProfileButton seventvUserId={seventvUserId} side="bottom" />}
                 </div>
               )}
-              {/* Profile views — a subtle public counter. Hideable via the
-                  'views' visibility toggle (honored here so the live preview
-                  reflects what others see). */}
               {profileViews != null && !isStatHidden(effectiveHiddenSections, 'views') && (
-                <Tooltip content="Profile views" side="bottom">
+                <Tooltip content={t('member-profile-hero-views')} side="bottom">
                   <span className="flex items-center gap-1 text-[11px] leading-none text-textMuted">
                     <Eye size={13} className="opacity-80" />
-                    {profileViews.toLocaleString()}
+                    {fmt.number(profileViews)}
                   </span>
                 </Tooltip>
               )}
@@ -254,8 +246,8 @@ export function MemberProfileHero({
           return (
             <div className="flex flex-shrink-0 flex-col items-end pt-0.5 text-right">
               <div className="flex items-baseline gap-1.5">
-                <span className="text-[11px] font-light leading-none text-white/35">Nº</span>
-                <span className={tier.numberClassName}>{memberNumber.toLocaleString()}</span>
+                <span className="text-[11px] font-light leading-none text-white/35">{t('member-profile-hero-number-sign')}</span>
+                <span className={tier.numberClassName}>{fmt.number(memberNumber)}</span>
               </div>
               <div className={`mb-2 mt-2.5 h-px w-12 ${tier.hairlineClassName}`} />
               {tier.label && <div className={tier.labelClassName}>{tier.label}</div>}
@@ -272,7 +264,7 @@ export function MemberProfileHero({
             rank number. stopPropagation so it never starts a drag. */}
         <button
           onClick={close}
-          aria-label="Close"
+          aria-label={t('common-close')}
           onPointerDown={(e) => e.stopPropagation()}
           className="-mr-1 -mt-1 flex-shrink-0 self-start rounded p-1.5 text-textMuted transition-colors hover:bg-white/[0.10] hover:text-textPrimary"
         >

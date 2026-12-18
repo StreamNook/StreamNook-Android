@@ -1,5 +1,4 @@
 // The live-alerts bell beside a Follow button.
-//
 // Shown only for a channel you follow or favorited, once Rust answers that
 // the channel has an identity it can mute. It sits to the LEFT of Follow:
 // the rows it joins are anchored on the right, so its arrival never moves
@@ -10,6 +9,7 @@ import { Bell as LucideBell, BellOff as LucideBellOff } from 'lucide-react';
 import { Tooltip } from './ui/Tooltip';
 import { useIsFavorite } from '../utils/favoriteDoor';
 import { useLiveAlert } from '../hooks/useLiveAlert';
+import { useT } from '../i18n';
 import type { ProviderId } from '../types/providers';
 
 interface LiveAlertBellProps {
@@ -19,9 +19,7 @@ interface LiveAlertBellProps {
   userName?: string | null;
   /** The Follow button's own state; null while it is still checking. */
   isFollowing: boolean | null;
-  /** The Follow button's class, so the bell matches its size and surface. */
   buttonClassName: string;
-  /** Icon size classes, as the Follow button's icon. */
   iconClassName: string;
   tooltipSide?: 'top' | 'bottom';
   /** The icon family of the controls beside it: phosphor beside the player's
@@ -47,11 +45,12 @@ function LiveAlertBellButton({
   tooltipSide = 'bottom',
   iconSet = 'phosphor',
 }: LiveAlertBellProps) {
+  const t = useT();
   const { on, busy, setOn } = useLiveAlert({ provider, userId, userLogin });
   if (on === null) return null;
   const name = userName || userLogin || '';
   return (
-    <Tooltip content={on ? `Live alerts on for ${name}` : `Live alerts off for ${name}`} side={tooltipSide}>
+    <Tooltip content={on ? t('live-alert-bell-on', { name }) : t('live-alert-bell-off', { name })} side={tooltipSide}>
       <button
         type="button"
         onClick={(e) => {
@@ -60,7 +59,7 @@ function LiveAlertBellButton({
         }}
         disabled={busy}
         aria-pressed={on}
-        aria-label={on ? `Turn off live alerts for ${name}` : `Turn on live alerts for ${name}`}
+        aria-label={on ? t('live-alert-bell-turn-off', { name }) : t('live-alert-bell-turn-on', { name })}
         className={`${buttonClassName} ${busy ? 'opacity-60 cursor-wait' : ''}`}
       >
         {iconSet === 'lucide' ? (

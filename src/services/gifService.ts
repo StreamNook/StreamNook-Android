@@ -4,12 +4,11 @@
 // eligibility comes from Twitch's private `gifPickerConfig`, the GIPHY search
 // key it returns NEVER crosses IPC, and sending goes through Twitch's own
 // `sendGifMessage` mutation because neither Helix nor IRC can post a GIF.
-// This file only types the boundary.
 
 import { invoke } from '@tauri-apps/api/core';
+import type { TranslateFn } from '../i18n';
 
 export interface GifPickerStatus {
-  /** The broadcaster allows GIFs in this channel. */
   is_enabled: boolean;
   /** This account may send them here (Twitch's server-side Tier 2/3 gate). */
   is_allowlisted: boolean;
@@ -21,7 +20,6 @@ export interface GifPickerStatus {
 export interface GifItem {
   id: string;
   title: string;
-  /** Small looping preview for the grid, not the full asset. */
   preview_url: string;
   /** Full asset URL. Sent to Twitch verbatim; never rewrite it. */
   url: string;
@@ -58,16 +56,11 @@ export function sendGifMessage(
   });
 }
 
-/** Plain-language reason a send was refused, for the picker's inline notice. */
-export function gifSendMessage(outcome: SendGifOutcome): string {
+export function gifSendMessage(outcome: SendGifOutcome, t: TranslateFn): string {
   if (outcome.sent) return '';
   const wait = outcome.seconds_until_can_send;
-  if (outcome.error === 'TEMPORARILY_UNAVAILABLE') {
-    return "GIFs didn't go through. Try again in a moment.";
-  }
-  if (outcome.error === 'IntegrityCheckFailed') {
-    return "Twitch's security check didn't pass, so the GIF wasn't sent. Try again in a moment.";
-  }
-  if (wait > 0) return `Slow down a moment, you can send another GIF in ${wait}s.`;
-  return 'That GIF could not be sent.';
+  if (outcome.error === 'TEMPORARILY_UNAVAILABLE') return t('emote-menu-gifs-send-unavailable');
+  if (outcome.error === 'IntegrityCheckFailed') return t('emote-menu-gifs-send-integrity');
+  if (wait > 0) return t('emote-menu-gifs-send-cooldown', { seconds: wait });
+  return t('emote-menu-gifs-send-failed');
 }

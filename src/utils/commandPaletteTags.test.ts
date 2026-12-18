@@ -1,10 +1,9 @@
 // @vitest-environment node
-// SN-298: the command palette's Tags section. Rust (search_stream_tags, limit
-// 3) names the tags; each becomes a "Streams tagged" row that opens the Tag
-// page, and Rust's typed offer is the one row when it names none.
+// SN-298: the command palette's Tags section.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { t } from '../i18n';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), openTagPage: vi.fn() }));
 
@@ -58,9 +57,8 @@ beforeEach(() => {
 
 describe('searchStreamTags', () => {
   it('maps each tag Rust names to a Tags row that opens the Tag page', async () => {
-    // Fails without searchStreamTags: the palette has no Tags section.
     mocks.invoke.mockResolvedValue(answer(['Speedrun', 'Speedrunner'], 'speedr'));
-    const items = await searchStreamTags('  speedr ');
+    const items = await searchStreamTags('  speedr ', t);
     expect(mocks.invoke).toHaveBeenCalledWith(COMMAND, { query: 'speedr', limit: 3 });
     expect(items.map((i) => [i.id, i.section, i.title, i.subtitle])).toEqual([
       ['tag.open.Speedrun', 'Tags', 'Streams tagged Speedrun', 'Open the Tag page'],
@@ -72,9 +70,8 @@ describe('searchStreamTags', () => {
   });
 
   it("offers Rust's typed offer when no tag is named, failed read included", async () => {
-    // Fails without the offer row: "dark souls" found nothing to open.
     mocks.invoke.mockResolvedValue(answer([], 'darksouls', 1500));
-    const items = await searchStreamTags('dark souls');
+    const items = await searchStreamTags('dark souls', t);
     expect(items.map((i) => [i.id, i.title])).toEqual([['tag.open.darksouls', 'Streams tagged darksouls']]);
     void items[0].run();
     expect(mocks.openTagPage).toHaveBeenCalledWith(['darksouls']);
@@ -82,29 +79,27 @@ describe('searchStreamTags', () => {
 
   it('shows at most three rows and never the offer beside named tags', async () => {
     mocks.invoke.mockResolvedValue(answer(['a1', 'a2', 'a3', 'a4'], 'a'));
-    expect((await searchStreamTags('a1')).map((i) => i.id)).toEqual(['tag.open.a1', 'tag.open.a2', 'tag.open.a3']);
+    expect((await searchStreamTags('a1', t)).map((i) => i.id)).toEqual(['tag.open.a1', 'tag.open.a2', 'tag.open.a3']);
   });
 
   it('asks nothing under two characters, and a broken call is no rows', async () => {
-    expect(await searchStreamTags(' s ')).toEqual([]);
+    expect(await searchStreamTags(' s ', t)).toEqual([]);
     expect(mocks.invoke).not.toHaveBeenCalled();
     mocks.invoke.mockResolvedValue(answer([], null));
-    expect(await searchStreamTags('x!')).toEqual([]);
+    expect(await searchStreamTags('x!', t)).toEqual([]);
     mocks.invoke.mockRejectedValue(new Error('ipc'));
-    expect(await searchStreamTags('speedr')).toEqual([]);
+    expect(await searchStreamTags('speedr', t)).toEqual([]);
   });
 
   it('a row always scores for the text it answered', async () => {
-    // Fails without the asked text in the keywords: a tag Twitch matched with an accent scored -1 and vanished.
     mocks.invoke.mockResolvedValue(answer(['Espa' + String.fromCodePoint(0xf1) + 'ol']));
-    const [row] = await searchStreamTags('espanol');
+    const [row] = await searchStreamTags('espanol', t);
     expect(scoreItem(row, 'espanol')).toBeGreaterThanOrEqual(0);
   });
 });
 
 describe('the palette draws the Tags section', () => {
   it('orders Tags right after Categories', () => {
-    // Fails without the SECTION_ORDER entry: Tags rows are grouped but never drawn.
     const src = palette();
     const start = src.indexOf('const SECTION_ORDER: PaletteSection[] = [');
     const block = src.slice(start, src.indexOf('];', start));
@@ -112,13 +107,12 @@ describe('the palette draws the Tags section', () => {
   });
 
   it('runs a third debounced search with the same issued-query guard', () => {
-    // Fails without the effect: searchStreamTags exists but nothing calls it.
     const src = palette();
     expect(src).toContain('const TAG_DEBOUNCE_MS = 350;');
     const from = src.indexOf('// Debounced Twitch tag search');
-    const effect = src.slice(from, src.indexOf('}, [query, isOpen]);', from));
+    const effect = src.slice(from, src.indexOf('}, [query, isOpen, t]);', from));
     expect(effect).toContain('if (query.trim().length < 2) return;');
-    expect(effect).toContain('void searchStreamTags(issued).then((items) => {');
+    expect(effect).toContain('void searchStreamTags(issued, t).then((items) => {');
     expect(effect).toContain("if (queryRef.current.trim() === issued) setTagResults({ forQuery: issued, items });");
     expect(effect).toContain('}, TAG_DEBOUNCE_MS);');
     expect(src).toContain('      ...categoryResults,\n      ...tagResults,\n    ];');

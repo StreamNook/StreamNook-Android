@@ -1,13 +1,7 @@
 // "Chat from" on the phone: which of a streamer's platforms the stream's chat
-// comes from, whichever of them is playing. Their Twitch chat beside their
-// YouTube video, read and sent as your Twitch account.
-//
-// Rust holds the choice and moves the stream tab (`chat_tabs_set_chat_from`);
-// both phones get the move from the same command. This sheet only lists what
-// Rust says is linked, offers what a lookup finds, and passes the tap on.
-//
-// Linking is the viewer's call, never automatic: a same-named stranger's chat
-// arriving under this streamer's name is worse than no suggestion.
+// comes from, whichever of them is playing. Rust holds the choice
+// (`chat_tabs_set_chat_from`); this sheet lists what is linked, offers what a
+// lookup finds, and passes the tap on.
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -19,10 +13,9 @@ import { PROVIDERS, type ProviderId } from '../../types/providers';
 import { Logger } from '../../utils/logger';
 import type { LinkMember } from '../../types';
 import { useChatTabsStore } from './chatTabsStore';
+import { useT } from '../../i18n';
 
-/** One platform of the streamer, as Rust lists it. */
 interface Choice extends LinkMember {
-  /** The chat the stream tab shows now. */
   selected: boolean;
   /** Switched off for every channel in Settings. */
   off: boolean;
@@ -46,6 +39,7 @@ export const ChatFromSheet: React.FC<{
   provider: ProviderId;
   channel: string;
 }> = ({ open, onClose, provider, channel }) => {
+  const t = useT();
   const setChatFrom = useChatTabsStore((s) => s.setChatFrom);
   const [choices, setChoices] = useState<Choice[]>([]);
   const [found, setFound] = useState<Suggestion[]>([]);
@@ -107,7 +101,7 @@ export const ChatFromSheet: React.FC<{
   const name = (m: LinkMember) => m.display_name || m.channel;
 
   return (
-    <MobileSheet open={open} onClose={onClose} title="Chat from" maxHeightFraction={0.6}>
+    <MobileSheet open={open} onClose={onClose} title={t('m-chat-from-sheet-title')} maxHeightFraction={0.6}>
       {choices.length > 0 && (
         <>
           <GroupCard>
@@ -117,7 +111,11 @@ export const ChatFromSheet: React.FC<{
                 onClick={() => pick(c)}
                 disabled={c.off}
                 icon={<ProviderMark provider={c.provider} size={ICON} />}
-                detail={c.off ? `${PROVIDERS[c.provider].label} is off in Settings` : `${PROVIDERS[c.provider].label} chat`}
+                detail={
+                  c.off
+                    ? t('m-chat-from-sheet-off', { provider: PROVIDERS[c.provider].label })
+                    : t('m-chat-from-sheet-chat', { provider: PROVIDERS[c.provider].label })
+                }
                 trailing={c.selected ? <Check size={18} weight="bold" className="text-accent" aria-hidden /> : undefined}
               >
                 {name(c)}
@@ -125,8 +123,7 @@ export const ChatFromSheet: React.FC<{
             ))}
           </GroupCard>
           <GroupFooter className="px-4 pt-2">
-            You read this chat and send to it as your account there. The choice holds for this streamer on any of
-            their platforms.
+            {t('m-chat-from-sheet-footer')}
           </GroupFooter>
         </>
       )}
@@ -141,10 +138,15 @@ export const ChatFromSheet: React.FC<{
                   icon={<ProviderMark provider={s.candidate.provider} size={ICON} />}
                   detail={
                     s.is_live
-                      ? `Live on ${PROVIDERS[s.candidate.provider].label}${s.title ? `: ${s.title}` : ''}`
-                      : `On ${PROVIDERS[s.candidate.provider].label}, offline right now`
+                      ? s.title
+                        ? t('m-chat-from-sheet-live-title', {
+                            provider: PROVIDERS[s.candidate.provider].label,
+                            title: s.title,
+                          })
+                        : t('m-chat-from-sheet-live', { provider: PROVIDERS[s.candidate.provider].label })
+                      : t('m-chat-from-sheet-offline', { provider: PROVIDERS[s.candidate.provider].label })
                   }
-                  trailing={<span className="text-[13px] font-semibold text-accent">Same streamer</span>}
+                  trailing={<span className="text-[13px] font-semibold text-accent">{t('m-chat-from-sheet-same')}</span>}
                 >
                   {name(s.candidate)}
                 </GroupRow>
@@ -153,20 +155,20 @@ export const ChatFromSheet: React.FC<{
                   icon={<span className="block w-[22px]" aria-hidden />}
                   className="!text-textMuted"
                 >
-                  Not them
+                  {t('m-chat-from-sheet-not-them')}
                 </GroupRow>
               </React.Fragment>
             ))}
           </GroupCard>
-          <GroupFooter className="px-4 pt-2">Also streaming here? Link it to read and send from that chat.</GroupFooter>
+          <GroupFooter className="px-4 pt-2">{t('m-chat-from-sheet-link-offer')}</GroupFooter>
         </div>
       )}
 
       {choices.length === 0 && offers.length === 0 && (
         <GroupFooter className="px-4 py-3">
           {looking
-            ? 'Looking for this streamer on Kick and YouTube.'
-            : 'No other platform found for this streamer. A channel linked on one of their platforms shows up here.'}
+            ? t('m-chat-from-sheet-looking')
+            : t('m-chat-from-sheet-none')}
         </GroupFooter>
       )}
     </MobileSheet>

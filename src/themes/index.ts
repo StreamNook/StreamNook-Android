@@ -96,15 +96,15 @@ export const DEFAULT_OLED_ACCENT = '#a064ff';
 // One-click accents shown when OLED is selected. Purple is the original; orange
 // preserves the look of the retired second OLED variant; the rest cover common
 // tastes. Users can also dial in any color with the full picker.
-export const OLED_ACCENT_PRESETS: { name: string; value: string }[] = [
-    { name: 'Purple', value: '#a064ff' },
-    { name: 'Orange', value: '#ff9933' },
-    { name: 'Blue', value: '#66b3ff' },
-    { name: 'Cyan', value: '#22d3ee' },
-    { name: 'Green', value: '#22c55e' },
-    { name: 'Pink', value: '#ff66b2' },
-    { name: 'Red', value: '#ff4466' },
-    { name: 'Gold', value: '#ffcc00' },
+export const OLED_ACCENT_PRESETS: { nameKey: string; value: string }[] = [
+    { nameKey: 'themes-oled-accent-purple', value: '#a064ff' },
+    { nameKey: 'themes-oled-accent-orange', value: '#ff9933' },
+    { nameKey: 'themes-oled-accent-blue', value: '#66b3ff' },
+    { nameKey: 'themes-oled-accent-cyan', value: '#22d3ee' },
+    { nameKey: 'themes-oled-accent-green', value: '#22c55e' },
+    { nameKey: 'themes-oled-accent-pink', value: '#ff66b2' },
+    { nameKey: 'themes-oled-accent-red', value: '#ff4466' },
+    { nameKey: 'themes-oled-accent-gold', value: '#ffcc00' },
 ];
 
 const oledTheme: Theme = themes.find((t) => t.id === OLED_THEME_ID)!;
@@ -129,8 +129,18 @@ export const getThemesByCategory = (category: Theme['category']): Theme[] => {
 
 import { invoke } from '@tauri-apps/api/core';
 import type { CustomTheme, CustomThemeColor, CustomThemePalette } from '../types';
+import type { TranslateFn } from '../i18n';
+import type { AppFormatter } from '../i18n/format';
 import { IS_MOBILE } from '../utils/platform';
 import { Logger } from '../utils/logger';
+import {
+    CHAT_BACKGROUND_PRESETS,
+    chatBackgroundFaint,
+    chatBackgroundStrengths,
+    type ChatBackgroundPalette,
+    type ChatBackgroundPreset,
+    type ChatBackgroundStrengths,
+} from './chatBackgroundStrength';
 
 // Resolve a CustomThemeColor to a CSS-compatible string
 const resolveColor = (c: CustomThemeColor): string => {
@@ -145,13 +155,12 @@ const resolveColor = (c: CustomThemeColor): string => {
     return c.value;
 };
 
-// Convert CustomTheme to runtime Theme format
-export const customThemeToTheme = (custom: CustomTheme): Theme => {
+const customThemeToRuntimeTheme = (custom: CustomTheme, description: string): Theme => {
     const p = custom.palette;
     return {
         id: custom.id,
         name: custom.name,
-        description: `Custom theme created ${new Date(custom.createdAt).toLocaleDateString()}`,
+        description,
         category: 'signature', // Custom themes appear in signature category
         palette: {
             background: resolveColor(p.background),
@@ -194,6 +203,14 @@ export const customThemeToTheme = (custom: CustomTheme): Theme => {
         },
     };
 };
+
+// Format a custom theme's display description in the active language.
+export const customThemeDescription = (custom: CustomTheme, t: TranslateFn, fmt: AppFormatter): string =>
+    t('themes-custom-theme-created', { date: fmt.date(custom.createdAt) });
+
+// Convert CustomTheme to runtime Theme format with a localized description.
+export const customThemeToTheme = (custom: CustomTheme, t: TranslateFn, fmt: AppFormatter): Theme =>
+    customThemeToRuntimeTheme(custom, customThemeDescription(custom, t, fmt));
 
 // Parse color to extract hex value (handles rgba, rgb, and hex formats)
 const parseColorToHex = (color: string): string => {
@@ -271,11 +288,11 @@ export const createDefaultCustomPalette = (baseTheme: Theme): CustomThemePalette
     };
 };
 
-// Get theme by ID, checking custom themes first
+// Get theme by ID, checking custom themes first (palette/effect lookup; no display description needed)
 export const getThemeByIdWithCustom = (id: string, customThemes?: CustomTheme[]): Theme | undefined => {
     // Check custom themes first
     const custom = customThemes?.find((t) => t.id === id);
-    if (custom) return customThemeToTheme(custom);
+    if (custom) return customThemeToRuntimeTheme(custom, '');
     
     // Fall back to built-in themes
     return themes.find((theme) => theme.id === id);
@@ -550,16 +567,40 @@ let floorSeq = 0;
 // for a frame on every repaint.
 let flooredThemeId: string | null = null;
 
+let paintedChatBackground: {
+    base: ChatBackgroundPalette;
+    palette: ChatBackgroundPalette;
+    strengths: ChatBackgroundStrengths;
+} | null = null;
+
+const paintChatBackgroundStrengths = (root: HTMLElement, base: ChatBackgroundPalette): void => {
+    const secondary = root.style.getPropertyValue('--color-text-secondary');
+    const palette = secondary ? { ...base, textSecondary: secondary } : base;
+    const strengths = chatBackgroundStrengths({ palette });
+    for (const preset of CHAT_BACKGROUND_PRESETS) {
+        root.style.setProperty(`--chat-bg-strength-${preset}`, String(strengths[preset]));
+    }
+    paintedChatBackground = { base, palette, strengths };
+};
+
+/** Whether a chat background style barely shows on the theme painted now. Changes with themeVersion. */
+export const isChatBackgroundFaint = (preset: ChatBackgroundPreset): boolean =>
+    paintedChatBackground !== null &&
+    chatBackgroundFaint(paintedChatBackground.palette, preset, paintedChatBackground.strengths[preset]);
+
 const paintFloors = (root: HTMLElement, values: Partial<Record<FlooredKey, unknown>>): void => {
     let changed = false;
+    let secondaryChanged = false;
     for (const [key, cssVar] of FLOORED_VARS) {
         const value = values[key];
         if (typeof value !== 'string' || !value) continue;
         if (root.style.getPropertyValue(cssVar) !== value) {
             root.style.setProperty(cssVar, value);
             changed = true;
+            if (key === 'textSecondary') secondaryChanged = true;
         }
     }
+    if (secondaryChanged && paintedChatBackground) paintChatBackgroundStrengths(root, paintedChatBackground.base);
     // Rust's answer lands after applyTheme returned: whatever read the muted
     // text or the accent before it reads again.
     if (changed) bumpThemeVersion();
@@ -642,6 +683,7 @@ export const applyTheme = (
     root.style.setProperty('--color-border', palette.border);
     root.style.setProperty('--color-border-light', palette.borderLight);
     root.style.setProperty('--color-border-subtle', palette.borderSubtle);
+    paintChatBackgroundStrengths(root, palette);
 
     // Semantic colors
     root.style.setProperty('--color-success', palette.success);
@@ -792,8 +834,10 @@ export type FontId = 'satoshi' | 'twitch' | 'geist' | 'manrope' | 'outfit' | 'sp
 
 export interface FontOption {
     id: FontId;
-    label: string;
-    description: string;
+    /** Proper typeface name (untranslated) when set; otherwise translate `labelKey`. */
+    label?: string;
+    labelKey?: string;
+    descriptionKey: string;
     /** font-family stack written to --app-font (and used for in-card previews). */
     stack: string;
     /**
@@ -803,17 +847,20 @@ export interface FontOption {
     chatWeight?: number;
 }
 
+export const fontOptionLabel = (option: FontOption, t: TranslateFn): string =>
+    option.labelKey ? t(option.labelKey) : (option.label ?? option.id);
+
 export const FONT_OPTIONS: FontOption[] = [
     {
         id: 'satoshi',
         label: 'Satoshi',
-        description: 'The StreamNook house font. Clean, geometric sans.',
+        descriptionKey: 'themes-font-satoshi-desc',
         stack: '"Satoshi", -apple-system, BlinkMacSystemFont, sans-serif',
     },
     {
         id: 'twitch',
         label: 'Twitch',
-        description: 'Inter, the typeface Twitch uses for chat.',
+        descriptionKey: 'themes-font-twitch-desc',
         stack: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
         // Twitch draws chat in Inter 400 (names 700, buttons 600).
         chatWeight: 400,
@@ -821,37 +868,37 @@ export const FONT_OPTIONS: FontOption[] = [
     {
         id: 'geist',
         label: 'Geist',
-        description: 'A clean, modern geometric sans. Sleek and lean at any size.',
+        descriptionKey: 'themes-font-geist-desc',
         stack: '"Geist", -apple-system, BlinkMacSystemFont, sans-serif',
     },
     {
         id: 'manrope',
         label: 'Manrope',
-        description: 'Modern geometric sans, slightly narrow. Light and lean for dense UI.',
+        descriptionKey: 'themes-font-manrope-desc',
         stack: '"Manrope", -apple-system, BlinkMacSystemFont, sans-serif',
     },
     {
         id: 'outfit',
         label: 'Outfit',
-        description: 'Uniform, minimal geometric sans. The most stripped-down of the set.',
+        descriptionKey: 'themes-font-outfit-desc',
         stack: '"Outfit", -apple-system, BlinkMacSystemFont, sans-serif',
     },
     {
         id: 'space-grotesk',
         label: 'Space Grotesk',
-        description: 'Geometric sans with a little more character, still lean.',
+        descriptionKey: 'themes-font-space-grotesk-desc',
         stack: '"Space Grotesk", -apple-system, BlinkMacSystemFont, sans-serif',
     },
     {
         id: 'serif',
-        label: 'Serif',
-        description: 'Fraunces — a soft, characterful serif for an editorial feel.',
+        labelKey: 'themes-font-serif',
+        descriptionKey: 'themes-font-serif-desc',
         stack: '"Fraunces Variable", Georgia, "Times New Roman", serif',
     },
     {
         id: 'system',
-        label: 'System',
-        description: "Your device's native font. Fast and familiar.",
+        labelKey: 'themes-font-system',
+        descriptionKey: 'themes-font-system-desc',
         stack: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
     },
 ];

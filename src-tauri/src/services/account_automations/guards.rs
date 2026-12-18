@@ -12,10 +12,13 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use sn_i18n::FluentValue;
+
 use super::claims::ClassPlan;
 use super::facts::{Facts, MAX_ROW_AGE_MS};
 use crate::models::automations::{AutomationPrefs, Rule};
 use crate::services::chat_burst::{is_cannot_post, CANNOT_POST_NOTICES};
+use crate::services::i18n::{t, t_args};
 
 /// The lane of a rule's local actions (Notify), beside its action classes.
 pub const LOCAL_LANE: &str = "local";
@@ -31,17 +34,45 @@ pub const ECHO_SIZE: usize = 64;
 pub const ECHO_MS: i64 = 60_000;
 /// At most one chat note per rule per chat in this time.
 pub const NOTE_GAP_MS: i64 = 30_000;
+/// How often rails that ran out are dropped, so a busy chat's answered people
+/// do not add up for as long as the app runs.
+const SWEEP_MS: i64 = 60_000;
 pub const BREAKER_WINDOW_MS: i64 = 120_000;
 /// How long a "can't post here" refusal holds an account in a chat.
 pub const REFUSAL_HOLD_MS: i64 = 600_000;
 
-pub const BREAKER_OFF: &str = "Automations turned off: rules were firing too fast";
-pub const BREAKER_WOULD: &str = "Would turn automations off";
-pub const RATE_HELD: &str = "Held for 10 minutes: this rule fired too often";
+// Legacy consts kept temporarily for `executor.rs` (lane S11) until wired to the helper functions below.
 pub const COOLING: &str = "Cooling down";
 pub const HELD_HERE: &str = "Twitch says this account can't post here right now";
-pub const NOT_YOUR_CHANNEL: &str = "Not your channel, and Other channels is off";
 pub const CONV_FULL: &str = "Already answered this person 3 times in 5 minutes";
+
+pub fn breaker_off() -> String {
+    t("rs-guards-breaker-off")
+}
+
+pub fn breaker_would() -> String {
+    t("rs-guards-breaker-would")
+}
+
+pub fn rate_held() -> String {
+    t("rs-guards-rate-held")
+}
+
+pub fn cooling() -> String {
+    t("rs-guards-cooling")
+}
+
+pub fn held_here() -> String {
+    t("rs-guards-held-here")
+}
+
+pub fn not_your_channel() -> String {
+    t("rs-guards-not-your-channel")
+}
+
+pub fn conv_full() -> String {
+    t("rs-guards-conv-full")
+}
 
 /// The lanes a job's cooldowns are kept per: each action class's key, and
 /// [`LOCAL_LANE`] when the rule has a local action.
@@ -81,11 +112,17 @@ pub enum Trip {
 }
 
 impl Trip {
-    pub fn words(self) -> &'static str {
+    pub const ALL: &'static [Trip] = &[Trip::TurnOff, Trip::WouldTurnOff];
+
+    pub fn label_key(self) -> &'static str {
         match self {
-            Trip::TurnOff => BREAKER_OFF,
-            Trip::WouldTurnOff => BREAKER_WOULD,
+            Trip::TurnOff => "rs-guards-breaker-off",
+            Trip::WouldTurnOff => "rs-guards-breaker-would",
         }
+    }
+
+    pub fn words(self) -> String {
+        t(self.label_key())
     }
 }
 
@@ -166,11 +203,29 @@ pub struct Guards {
     notes: HashMap<(String, String), i64>,
     /// Kick event keys seen on this device, by when.
     kick_events: HashMap<String, i64>,
+    swept_at: i64,
 }
 
 impl Guards {
     pub fn new() -> Guards {
         Guards::default()
+    }
+
+    /// Drop every rail that has run out, at most once a minute. Nothing a check
+    /// would still answer with goes.
+    fn sweep(&mut self, now: i64) {
+        if now - self.swept_at < SWEEP_MS {
+            return;
+        }
+        self.swept_at = now;
+        self.rule_cd.retain(|_, until| now < *until);
+        self.person_cd.retain(|_, until| now < *until);
+        self.conv.retain(|_, sent| sent.back().is_some_and(|at| now - *at < CONV_MS));
+        self.notes.retain(|_, at| now - *at < NOTE_GAP_MS);
+        self.holds.retain(|_, hold| match hold {
+            HoldUntil::NextSave => true,
+            HoldUntil::At(until) => now < *until,
+        });
     }
 
     /// Admit one fire of `rule` in `room` (the event's room) for `person`.
@@ -179,9 +234,10 @@ impl Guards {
     /// 10 minutes. Lanes still cooling down are left out; when every lane is,
     /// the fire is skipped.
     pub fn admit(&mut self, rule: &Rule, lanes: &[String], room: &str, person: Option<&str>, now: i64) -> Admit {
+        self.sweep(now);
         if let Some(until) = self.rate_held.get(&rule.id).copied() {
             if now < until {
-                return Admit::Skipped { reason: RATE_HELD.to_string(), newly_held: false };
+                return Admit::Skipped { reason: rate_held(), newly_held: false };
             }
             self.rate_held.remove(&rule.id);
         }
@@ -194,12 +250,12 @@ impl Guards {
         if fires.len() >= max || in_minute + 1 >= BURST_FIRES {
             fires.clear();
             self.rate_held.insert(rule.id.clone(), now + RATE_HOLD_MS);
-            return Admit::Skipped { reason: RATE_HELD.to_string(), newly_held: true };
+            return Admit::Skipped { reason: rate_held(), newly_held: true };
         }
         let open: Vec<String> =
             lanes.iter().filter(|lane| !self.cooling(&rule.id, lane.as_str(), room, person, now)).cloned().collect();
         if open.is_empty() && !lanes.is_empty() {
-            return Admit::Skipped { reason: COOLING.to_string(), newly_held: false };
+            return Admit::Skipped { reason: cooling(), newly_held: false };
         }
         self.fires.entry(rule.id.clone()).or_default().push_back(now);
         Admit::Admitted { lanes: open }
@@ -228,6 +284,7 @@ impl Guards {
     /// this chat and its person cooldown start now. A lost exact event stamps
     /// the same way.
     pub fn stamp(&mut self, rule: &Rule, lane: &str, room: &str, person: Option<&str>, now: i64) {
+        self.sweep(now);
         let rule_cd = i64::from(rule.limits.rule_cooldown_seconds) * 1000;
         let user_cd = i64::from(rule.limits.user_cooldown_seconds) * 1000;
         self.stamp_both(rule, lane, room, person, (rule_cd > 0).then_some(now + rule_cd), (user_cd > 0).then_some(now + user_cd));
@@ -265,21 +322,27 @@ impl Guards {
     pub fn outward_ok(&self, check: &SendCheck, prefs: &AutomationPrefs, now: i64) -> Result<(), String> {
         let prefs = prefs.clamped();
         if self.held(check.send_as, check.chat_key, now) {
-            return Err(HELD_HERE.to_string());
+            return Err(held_here());
         }
         if check.other_channel {
             if !prefs.other_channels {
-                return Err(NOT_YOUR_CHANNEL.to_string());
+                return Err(not_your_channel());
             }
             let gap = i64::from(prefs.other_channel_gap_seconds) * 1000;
             if self.gap.get(check.room_id).is_some_and(|at| now - at < gap) {
-                return Err(format!("Already posted in this chat in the last {} seconds", prefs.other_channel_gap_seconds));
+                return Err(t_args(
+                    "rs-guards-other-channel-gap",
+                    &[("count", FluentValue::from(i64::from(prefs.other_channel_gap_seconds)))],
+                ));
             }
         }
         let sends = check.sends as usize;
         let paced = self.pace.get(check.owner).map_or(0, |q| q.iter().filter(|t| now - **t < PACE_MS).count());
         if paced + sends > prefs.sends_per_minute as usize {
-            return Err(format!("Pace reached: {} messages a minute", prefs.sends_per_minute));
+            return Err(t_args(
+                "rs-guards-pace-reached",
+                &[("count", FluentValue::from(i64::from(prefs.sends_per_minute)))],
+            ));
         }
         if let (true, Some(person)) = (check.to_person, check.person) {
             let talked = self
@@ -287,7 +350,7 @@ impl Guards {
                 .get(&(check.send_as.to_string(), person.to_string()))
                 .map_or(0, |q| q.iter().filter(|t| now - **t < CONV_MS).count());
             if talked + sends > CONV_LIMIT {
-                return Err(CONV_FULL.to_string());
+                return Err(conv_full());
             }
         }
         Ok(())
@@ -296,6 +359,7 @@ impl Guards {
     /// The class sent (or may have): count it on the pace, the conversation
     /// and the other-channel gap.
     pub fn note_sent(&mut self, check: &SendCheck, now: i64) {
+        self.sweep(now);
         let pace = self.pace.entry(check.owner.to_string()).or_default();
         for _ in 0..check.sends {
             pace.push_back(now);
@@ -439,6 +503,7 @@ impl Guards {
     /// Whether a chat note may go out now (one per rule per chat per 30 s);
     /// true stamps it.
     pub fn note_ok(&mut self, rule_id: &str, chat_key: &str, now: i64) -> bool {
+        self.sweep(now);
         let key = (rule_id.to_string(), chat_key.to_string());
         if self.notes.get(&key).is_some_and(|at| now - at < NOTE_GAP_MS) {
             return false;
@@ -511,9 +576,9 @@ mod tests {
         for i in 0..3 {
             assert!(admitted(&g.admit(&r, &l, ME, Some("300"), i * 120 * SEC)));
         }
-        assert_eq!(g.admit(&r, &l, ME, Some("300"), 400 * SEC), Admit::Skipped { reason: RATE_HELD.into(), newly_held: true });
+        assert_eq!(g.admit(&r, &l, ME, Some("300"), 400 * SEC), Admit::Skipped { reason: rate_held(), newly_held: true });
         assert_eq!(g.rate_held_until(&r.id, 401 * SEC), Some(400 * SEC + RATE_HOLD_MS));
-        assert_eq!(g.admit(&r, &l, ME, Some("300"), 500 * SEC), Admit::Skipped { reason: RATE_HELD.into(), newly_held: false });
+        assert_eq!(g.admit(&r, &l, ME, Some("300"), 500 * SEC), Admit::Skipped { reason: rate_held(), newly_held: false });
         assert!(admitted(&g.admit(&r, &l, ME, Some("300"), 400 * SEC + RATE_HOLD_MS)));
         // The sixth fire inside a minute holds it, whatever the hourly limit.
         let mut fast = r.clone();
@@ -540,12 +605,12 @@ mod tests {
             g.stamp(&r, lane, ME, Some("300"), 0);
         }
         // The same chat inside the rule's 30 s: cooling down.
-        assert_eq!(g.admit(&r, &l, ME, Some("301"), 10 * SEC), Admit::Skipped { reason: COOLING.into(), newly_held: false });
+        assert_eq!(g.admit(&r, &l, ME, Some("301"), 10 * SEC), Admit::Skipped { reason: cooling(), newly_held: false });
         // Another chat has its own cooldown.
         assert!(admitted(&g.admit(&r, &l, "700", Some("301"), 10 * SEC)));
         // After 30 s another person passes; the same person waits out 300 s.
         assert!(admitted(&g.admit(&r, &l, ME, Some("301"), 31 * SEC)));
-        assert_eq!(g.admit(&r, &l, ME, Some("300"), 32 * SEC), Admit::Skipped { reason: COOLING.into(), newly_held: false });
+        assert_eq!(g.admit(&r, &l, ME, Some("300"), 32 * SEC), Admit::Skipped { reason: cooling(), newly_held: false });
         assert!(admitted(&g.admit(&r, &l, ME, Some("300"), 301 * SEC)));
 
         // A lane cooling down leaves the rule's other lanes open.
@@ -594,7 +659,7 @@ mod tests {
             assert_eq!(g.outward_ok(&c, &busy, i * SEC), Ok(()));
             g.note_sent(&c, i * SEC);
         }
-        assert_eq!(g.outward_ok(&check(Some("300"), false, ME), &busy, 10 * SEC), Err(CONV_FULL.to_string()));
+        assert_eq!(g.outward_ok(&check(Some("300"), false, ME), &busy, 10 * SEC), Err(conv_full()));
         assert_eq!(g.outward_ok(&check(Some("301"), false, ME), &busy, 10 * SEC), Ok(()));
         assert_eq!(g.outward_ok(&check(Some("300"), false, ME), &busy, 301 * SEC), Ok(()));
         // A message that does not answer the person never counts toward them.
@@ -607,7 +672,7 @@ mod tests {
         // Other channels are off by default; with them on, one message per chat per gap.
         let mut g = Guards::new();
         let away = check(Some("300"), true, "700");
-        assert_eq!(g.outward_ok(&away, &AutomationPrefs::default(), 0), Err(NOT_YOUR_CHANNEL.to_string()));
+        assert_eq!(g.outward_ok(&away, &AutomationPrefs::default(), 0), Err(not_your_channel()));
         let open = AutomationPrefs { other_channels: true, other_channel_gap_seconds: 30, ..AutomationPrefs::default() };
         assert_eq!(g.outward_ok(&away, &open, 0), Ok(()));
         g.note_sent(&away, 0);
@@ -629,7 +694,7 @@ mod tests {
         assert!(g.held(ALT, "twitch:me", REFUSAL_HOLD_MS - 1) && !g.held(ALT, "twitch:me", REFUSAL_HOLD_MS));
         assert!(!g.held(ME, "twitch:me", 0));
         let alt_send = SendCheck { send_as: ALT, ..check(None, false, ME) };
-        assert_eq!(g.outward_ok(&alt_send, &prefs, 0), Err(HELD_HERE.to_string()));
+        assert_eq!(g.outward_ok(&alt_send, &prefs, 0), Err(held_here()));
         assert_eq!(g.outward_ok(&check(None, false, ME), &prefs, 0), Ok(()));
         // A timeout notice holds for its seconds; a ban until the next save.
         let mut g = Guards::new();
@@ -672,7 +737,7 @@ mod tests {
             trip = trip.or(g.note_admitted(true, 10, w + i * 100));
         }
         assert_eq!(trip, Some(Trip::TurnOff));
-        assert_eq!(Trip::TurnOff.words(), BREAKER_OFF);
+        assert_eq!(Trip::TurnOff.words(), breaker_off());
         // The pace a minute, all day long, never does.
         let mut g = Guards::new();
         for i in 0..2_000 {
@@ -693,7 +758,17 @@ mod tests {
             trip = trip.or(g.note_admitted(false, 10, (i / 21) * w + (i % 21) * 100));
         }
         assert_eq!(trip, Some(Trip::WouldTurnOff));
-        assert_eq!(Trip::WouldTurnOff.words(), BREAKER_WOULD);
+        assert_eq!(Trip::WouldTurnOff.words(), breaker_would());
+    }
+
+    #[test]
+    fn trip_label_keys_resolve_in_all_locales() {
+        for &locale in sn_i18n::LocaleId::ALL {
+            let tr = sn_i18n::Translator::new(locale);
+            for &variant in Trip::ALL {
+                assert!(tr.try_t(variant.label_key()).is_some(), "{locale:?} missing {}", variant.label_key());
+            }
+        }
     }
 
     #[test]
@@ -760,6 +835,32 @@ mod tests {
         assert!(g.note_ok("r", "twitch:other", 29 * SEC));
         assert!(g.note_ok("r2", "twitch:me", 29 * SEC));
         assert!(g.note_ok("r", "twitch:me", 30 * SEC));
+    }
+
+    #[test]
+    fn rails_that_ran_out_are_dropped_and_running_ones_stay() {
+        let r = mention_rule();
+        let mut g = Guards::new();
+        for n in 0..500 {
+            let person = format!("p{n}");
+            g.stamp(&r, LOCAL_LANE, ME, Some(&person), 0);
+            g.note_sent(&check(Some(&person), false, ME), 0);
+            assert!(g.note_ok("r", &format!("twitch:c{n}"), 0));
+        }
+        let later = 24 * HOUR_MS;
+        g.hold(ALT, "twitch:me", HoldUntil::At(later + SEC));
+        g.hold(ME, "twitch:me", HoldUntil::NextSave);
+        g.hold(ME, "twitch:old", HoldUntil::At(SEC));
+        g.stamp(&r, LOCAL_LANE, ME, Some("now"), later);
+        g.note_sent(&check(Some("now"), false, ME), later);
+        assert!(g.note_ok("r", "twitch:now", later));
+
+        assert_eq!((g.person_cd.len(), g.rule_cd.len(), g.conv.len(), g.notes.len()), (1, 1, 1, 1));
+        assert_eq!(g.holds.len(), 2);
+        // Less than a minute on, nothing is walked again and nothing running went.
+        g.sweep(later + SEC);
+        assert!(g.cooling(&r.id, LOCAL_LANE, ME, Some("now"), later + SEC));
+        assert!(g.held(ME, "twitch:me", later + SEC));
     }
 
     #[test]

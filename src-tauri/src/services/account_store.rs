@@ -1,8 +1,7 @@
 //! Multi-account registry. Phase 1 foundation for the "send as" picker and,
 //! later, multi-account actions (automation, whispers, mod tools).
 //!
-//! Design constraints (deliberate, see Brain `projects/StreamNook.md` ->
-//! "Multi-account support"):
+//! Design constraints (deliberate):
 //!
 //!   - The PRIMARY account (the one you watch / stream as) keeps its own slot,
 //!     the sealed `.twitch_token` file, and `TwitchService::get_token()` remains
@@ -34,7 +33,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::models::user::UserInfo;
+use crate::services::i18n;
 use crate::services::twitch_service::{get_app_data_dir, StorableToken, TwitchService};
+use sn_i18n::FluentValue;
 
 /// Plain-JSON registry of every known account (primary + secondaries). The
 /// metadata here is not secret (login, display name, avatar); the actual tokens
@@ -114,7 +115,7 @@ fn secondary_load(load: Result<Option<StorableToken>>, user_id: &str) -> Result<
     };
     let words = match (&load, kind) {
         (Err(e), TokenError::VaultUnavailable) => format!("{e:#}"),
-        _ => format!("No stored token for secondary account {}", user_id),
+        _ => i18n::t_args("rs-account-store-no-token", &[("id", FluentValue::from(user_id))]),
     };
     Err(kind.into_error(words))
 }
@@ -233,7 +234,7 @@ impl AltRefresh {
         }
         if token.refresh_token.is_empty() {
             return Err(crate::services::twitch_service::TokenError::Refused
-                .into_error(format!("Account {} token expired and has no refresh token; re-link it.", id)));
+                .into_error(i18n::t_args("rs-account-store-token-expired-relink", &[("id", FluentValue::from(id))])));
         }
         // An account door is running: it may be moving this very token, so
         // nothing starts a refresh now.
@@ -354,6 +355,10 @@ impl AccountStore {
         // Remembered failed token fetches are forgotten and the rules recompile
         // (a no-op before the engine starts; only reached after a good write).
         crate::services::account_automations::on_accounts_changed();
+        crate::services::member_stats::accounts_saved();
+        crate::services::emote_standing::account_changed();
+        crate::services::badge_standing::account_changed();
+        crate::services::badge_reminders::account_changed();
         // The Recap card on Following belongs to the main account: a switch,
         // sign-out, logout or fresh sign-in shows or hides it now. Last, after
         // the registry write let go of its lock, since this reads the registry.
@@ -394,6 +399,16 @@ impl AccountStore {
         secondary_load(token_vault::load_json(&Self::secondary_token_file_path(user_id)?), user_id)
     }
 
+    /// An account's stored token as the file holds it: no refresh, no slot lock.
+    /// For the sends that must never start or wait on a refresh (exit, the
+    /// account doors, the phones' background flush).
+    pub(crate) async fn stored_token_for(user_id: &str) -> Result<StorableToken> {
+        if Self::primary().is_some_and(|primary| primary.user_id == user_id) {
+            return TwitchService::load_primary_token().await;
+        }
+        Self::load_secondary_token(user_id)
+    }
+
     fn delete_secondary_token(user_id: &str) -> Result<()> {
         token_vault::remove(&Self::secondary_token_file_path(user_id)?)
     }
@@ -431,13 +446,13 @@ impl AccountStore {
     pub async fn add_secondary(token: StorableToken) -> Result<StoredAccount> {
         let info = TwitchService::get_user_info_with_token(&token.access_token).await?;
 
-        // Don't allow the primary to also be added as a secondary.
-        if let Some(primary) = Self::primary() {
-            if primary.user_id == info.id {
-                return Err(anyhow::anyhow!(
-                    "That account is already signed in as your primary."
-                ));
-            }
+        // Don't allow the primary to also be added as a secondary — check both
+        // the persisted registry and the live signed-in roster identity (SN-731).
+        if Self::primary().is_some_and(|p| p.user_id == info.id)
+            || crate::services::account_roster::twitch_user_id()
+                .is_some_and(|id| id == info.id)
+        {
+            return Err(anyhow::anyhow!(i18n::t("rs-account-store-already-primary")));
         }
 
         Self::store_secondary_token(&info.id, &token)?;
@@ -464,7 +479,7 @@ impl AccountStore {
     pub fn remove_secondary(user_id: &str) -> Result<()> {
         if let Some(primary) = Self::primary() {
             if primary.user_id == user_id {
-                return Err(anyhow::anyhow!("Cannot remove the primary account here."));
+                return Err(anyhow::anyhow!(i18n::t("rs-account-store-cannot-remove-primary")));
             }
         }
         Self::delete_secondary_token(user_id)?;
@@ -486,6 +501,7 @@ impl AccountStore {
     /// linked account rather than deleted. Always best-effort: any failure is
     /// logged and swallowed so login is never broken.
     pub async fn reconcile_primary(validated_user_id: &str, validated_login: Option<&str>) {
+        let gen = TwitchService::account_generation();
         let accounts = Self::list();
         if accounts.iter().any(|a| a.is_primary && a.user_id == validated_user_id) {
             Self::keep_primary(accounts, validated_user_id, validated_login).await;
@@ -500,7 +516,19 @@ impl AccountStore {
                 return;
             }
         };
-        Self::record_primary(accounts, info);
+        if TwitchService::account_generation() != gen {
+            debug!("[accounts] account changed during startup reconcile; skipping stale write");
+            return;
+        }
+        // Re-read the registry after the await so concurrent account edits are never clobbered (SN-731).
+        let fresh_accounts = Self::list();
+        let new_id = info.id.clone();
+        Self::record_primary(fresh_accounts, info);
+        if let Ok(token) = TwitchService::load_primary_token().await {
+            if TwitchService::account_generation() == gen {
+                let _ = Self::store_secondary_token(&new_id, &token);
+            }
+        }
     }
 
     /// A sign-in door just put `token` in the primary slot and moved the account
@@ -525,7 +553,11 @@ impl AccountStore {
         if accounts.iter().any(|a| a.is_primary && a.user_id == info.id) {
             Self::keep_primary(accounts, &info.id, Some(&info.login)).await;
         } else {
+            let new_id = info.id.clone();
             Self::record_primary(accounts, info);
+            // Mirror the newly signed-in primary's token immediately so a future
+            // account switch demotes it losslessly without waiting for a restart.
+            let _ = Self::store_secondary_token(&new_id, token);
         }
     }
 
@@ -628,7 +660,7 @@ impl AccountStore {
             .iter()
             .find(|a| a.user_id == user_id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("That account is not linked."))?;
+            .ok_or_else(|| anyhow::anyhow!(i18n::t("rs-account-store-not-linked")))?;
 
         if target.is_primary {
             return Ok(target); // already the main
@@ -637,10 +669,10 @@ impl AccountStore {
         // Resolve the target's token BEFORE touching the primary slot, so any
         // failure here leaves the current main fully intact.
         let target_token = Self::load_secondary_token(user_id).map_err(|_| {
-            anyhow::anyhow!(
-                "@{} needs to be signed in again before it can become your main.",
-                target.login
-            )
+            anyhow::anyhow!(i18n::t_args(
+                "rs-account-store-signin-before-main",
+                &[("login", FluentValue::from(target.login.as_str()))],
+            ))
         })?;
 
         // Hold the primary slot from reading the outgoing main to writing the
@@ -672,7 +704,7 @@ impl AccountStore {
         #[cfg(mobile)]
         crate::services::push_alerts::server::schedule();
         debug!("[accounts] switched main account to @{}", target.login);
-        Self::get(user_id).ok_or_else(|| anyhow::anyhow!("Account vanished after switch"))
+        Self::get(user_id).ok_or_else(|| anyhow::anyhow!(i18n::t("rs-account-store-vanished-after-switch")))
     }
 
     /// Sign out of the current main. If other accounts are linked, the most
@@ -1288,6 +1320,25 @@ mod tests {
         let note = save.find("crate::services::home_snapshot::note_recap();").expect("save tells the Recap card");
         assert!(save.find("Self::save_at(&path, accounts)?").unwrap() < note, "after the write");
         assert!(save.find("on_accounts_changed()").unwrap() < note, "last");
+    }
+
+    #[test]
+    fn saving_the_registry_wakes_the_counts_timer_between_the_automations_and_the_recap_card() {
+        let src = include_str!("account_store.rs");
+        let save = body_of(src, "fn save(accounts: &[StoredAccount])", "\n    }\n");
+        let automations = save.find("on_accounts_changed()").unwrap();
+        let counts = save.find("crate::services::member_stats::accounts_saved();").expect("save wakes the counts timer");
+        let recap = save.find("crate::services::home_snapshot::note_recap();").unwrap();
+        assert!(automations < counts && counts < recap);
+        assert!(save.find("Self::save_at(&path, accounts)?").unwrap() < counts, "after the registry lock is released");
+    }
+
+    #[test]
+    fn the_stored_token_read_takes_no_slot_and_never_refreshes() {
+        let src = include_str!("account_store.rs");
+        let read = body_of(src, "pub(crate) async fn stored_token_for(", "\n    }\n");
+        assert!(read.contains("TwitchService::load_primary_token()") && read.contains("Self::load_secondary_token(user_id)"));
+        assert!(!read.contains("ALT_REFRESH") && !read.contains("get_token") && !read.contains("refresh"));
     }
 
     #[test]

@@ -14,6 +14,7 @@ import {
   getSetEmotes, removeEmote, renameEmote, setEmoteZeroWidth, emoteCdnUrl,
   SevenTVSessionExpired, type SetEmote,
 } from '../../services/seventvEditorService';
+import { t as translate, useT } from '../../i18n';
 
 const PER_PAGE = 100;
 
@@ -40,6 +41,7 @@ function setCachedEmoteGrid(
 }
 
 export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, onOpenDetail }: Props) {
+  const t = useT();
   const addToast = useAppStore((s) => s.addToast);
   const initialCache = emoteGridCache.get(`${setId}:1:`);
   const [emotes, setEmotes] = useState<SetEmote[]>(() => initialCache?.emotes ?? []);
@@ -82,7 +84,7 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
     } catch (e) {
       if (myReq !== reqIdRef.current) return;
       if (e instanceof SevenTVSessionExpired) {
-        addToast('Your 7TV session expired. Reconnect your 7TV account.', 'error');
+        addToast(translate('emote-sets-session-expired'), 'error');
       }
       if (!cached) setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -94,12 +96,10 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
     load();
   }, [load, reloadKey]);
 
-  // Reset to page 1 when the set or query changes.
   useEffect(() => {
     setPage(1);
   }, [setId, activeQuery]);
 
-  // Drop any pending filter debounce on unmount.
   useEffect(() => () => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
   }, []);
@@ -119,9 +119,9 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
     } catch (err) {
       setEmotes(prev);
       if (err instanceof SevenTVSessionExpired) {
-        addToast('Your 7TV session expired. Reconnect your 7TV account.', 'error');
+        addToast(translate('emote-sets-session-expired'), 'error');
       } else {
-        addToast(err instanceof Error ? err.message : 'Could not remove emote', 'error');
+        addToast(err instanceof Error ? err.message : translate('emote-grid-remove-failed'), 'error');
       }
       load();
     }
@@ -138,8 +138,8 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
       setEmotes(prev);
       addToast(
         err instanceof SevenTVSessionExpired
-          ? 'Your 7TV session expired. Reconnect your 7TV account.'
-          : err instanceof Error ? err.message : 'Could not rename emote',
+          ? translate('emote-sets-session-expired')
+          : err instanceof Error ? err.message : translate('emote-grid-rename-failed'),
         'error',
       );
     }
@@ -155,8 +155,8 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
       setEmotes(prev);
       addToast(
         err instanceof SevenTVSessionExpired
-          ? 'Your 7TV session expired. Reconnect your 7TV account.'
-          : err instanceof Error ? err.message : 'Could not update emote',
+          ? translate('emote-sets-session-expired')
+          : err instanceof Error ? err.message : translate('emote-grid-update-failed'),
         'error',
       );
     }
@@ -164,14 +164,13 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
 
   return (
     <div className="h-full flex flex-col">
-      {/* In-set search */}
       <div className="px-4 py-2 shrink-0">
         <div className="relative max-w-sm">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-textMuted" />
           <input
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
-            placeholder="Filter emotes in this set"
+            placeholder={t('emote-grid-filter-placeholder')}
             className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-glass text-sm text-textPrimary placeholder:text-textMuted outline-none focus:ring-1 focus:ring-accent/40"
           />
         </div>
@@ -189,7 +188,7 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
         ) : emotes.length === 0 ? (
           <div className="h-full flex items-center justify-center">
             <p className="text-sm text-textMuted">
-              {activeQuery ? 'No emotes match that filter.' : 'This set is empty.'}
+              {activeQuery ? t('emote-grid-no-match') : t('emote-grid-empty')}
             </p>
           </div>
         ) : (
@@ -209,7 +208,6 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
         )}
       </div>
 
-      {/* Pagination */}
       {pageCount > 1 && (
         // The same flipper as the title bar, with the page count in the slot
         // the divider usually occupies. Paging is navigation, so it gets the
@@ -221,7 +219,7 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
               disabled={page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               className="nav-flipper-btn"
-              aria-label="Previous page"
+              aria-label={t('emote-grid-previous-page')}
             >
               <ChevronLeft size={20} />
             </button>
@@ -233,7 +231,7 @@ export default function EmoteGrid({ setId, canManage, reloadKey, onCountChange, 
               disabled={page >= pageCount}
               onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
               className="nav-flipper-btn"
-              aria-label="Next page"
+              aria-label={t('emote-grid-next-page')}
             >
               <ChevronRight size={20} />
             </button>
@@ -259,19 +257,17 @@ function EmoteTile({
   onToggleZeroWidth: () => void;
   onOpenDetail: () => void;
 }) {
+  const t = useT();
   const addToast = useAppStore((s) => s.addToast);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(emote.alias);
   const [fallback, setFallback] = useState(false);
 
-  const src = fallback
-    ? `https://cdn.7tv.app/emote/${emote.emoteId}/3x.webp`
-    : emoteCdnUrl(emote.emoteId, '3x');
+  const src = emoteCdnUrl(emote.emoteId, '3x', fallback);
 
   return (
     <div className="group relative glass-panel rounded-lg p-2 flex flex-col items-center">
-      {/* Image (click for detail) */}
       <button
         onClick={onOpenDetail}
         className="h-14 w-full flex items-center justify-center cursor-pointer"
@@ -285,7 +281,6 @@ function EmoteTile({
         />
       </button>
 
-      {/* Name / rename */}
       {renaming ? (
         <input
           autoFocus
@@ -313,18 +308,17 @@ function EmoteTile({
           </div>
           {emote.zeroWidth && (
             <div className="text-[9px] text-accent leading-tight flex items-center justify-center gap-0.5">
-              <LayersIcon size={9} /> overlay
+              <LayersIcon size={9} /> {t('emote-grid-overlay')}
             </div>
           )}
         </div>
       )}
 
-      {/* Hover actions */}
       {!renaming && (
         <div className="absolute top-1 right-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
           {confirmRemove ? (
             <>
-              <Tooltip content="Confirm remove" side="top" delay={150}>
+              <Tooltip content={t('emote-grid-confirm-remove')} side="top" delay={150}>
                 <button
                   onClick={onRemove}
                   className="p-1 rounded bg-glass text-red-400 hover:bg-glass-active"
@@ -332,7 +326,7 @@ function EmoteTile({
                   <Check size={13} />
                 </button>
               </Tooltip>
-              <Tooltip content="Cancel" side="top" delay={150}>
+              <Tooltip content={t('common-cancel')} side="top" delay={150}>
                 <button
                   onClick={() => setConfirmRemove(false)}
                   className="p-1 rounded bg-glass text-textSecondary hover:bg-glass-active"
@@ -343,18 +337,18 @@ function EmoteTile({
             </>
           ) : (
             <>
-              <Tooltip content="Copy link" side="top" delay={200}>
+              <Tooltip content={t('common-copy-link')} side="top" delay={200}>
                 <button
                   onClick={() => {
                     navigator.clipboard?.writeText(`https://7tv.app/emotes/${emote.emoteId}`);
-                    addToast('Emote link copied', 'success', undefined, { notice: 'copied' });
+                    addToast(t('emote-sets-link-copied'), 'success', undefined, { notice: 'copied' });
                   }}
                   className="p-1 rounded bg-glass text-textSecondary hover:text-textPrimary hover:bg-glass-active"
                 >
                   <Copy size={12} />
                 </button>
               </Tooltip>
-              <Tooltip content="Open on 7tv.app" side="top" delay={200}>
+              <Tooltip content={t('emote-sets-open-on-seventv')} side="top" delay={200}>
                 <button
                   onClick={() => invoke('open_browser_url', { url: `https://7tv.app/emotes/${emote.emoteId}` }).catch(() => {})}
                   className="p-1 rounded bg-glass text-textSecondary hover:text-textPrimary hover:bg-glass-active"
@@ -364,7 +358,7 @@ function EmoteTile({
               </Tooltip>
               {canManage && (
                 <>
-                  <Tooltip content={emote.zeroWidth ? 'Unset overlay' : 'Make overlay (zero-width)'} side="top" delay={200}>
+                  <Tooltip content={emote.zeroWidth ? t('emote-grid-unset-overlay') : t('emote-grid-make-overlay')} side="top" delay={200}>
                     <button
                       onClick={onToggleZeroWidth}
                       className={`p-1 rounded bg-glass hover:bg-glass-active ${
@@ -374,7 +368,7 @@ function EmoteTile({
                       <LayersIcon size={12} />
                     </button>
                   </Tooltip>
-                  <Tooltip content="Rename" side="top" delay={200}>
+                  <Tooltip content={t('emote-grid-rename')} side="top" delay={200}>
                     <button
                       onClick={() => {
                         setDraft(emote.alias);
@@ -385,7 +379,7 @@ function EmoteTile({
                       <Pencil size={12} />
                     </button>
                   </Tooltip>
-                  <Tooltip content="Remove" side="top" delay={200}>
+                  <Tooltip content={t('common-remove')} side="top" delay={200}>
                     <button
                       onClick={() => setConfirmRemove(true)}
                       className="p-1 rounded bg-glass text-textSecondary hover:text-red-400 hover:bg-glass-active"

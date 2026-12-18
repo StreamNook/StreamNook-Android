@@ -1,5 +1,6 @@
 import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../stores/AppStore';
+import { t as translate } from '../i18n';
 import { Logger } from './logger';
 import { restartApp } from './restartApp';
 
@@ -32,7 +33,6 @@ export function readDrawingMode(doc: Document = document): { mode: DrawingMode; 
   }
 }
 
-/** Offer the restart only when drawing fell from the GPU to software. */
 export function shouldOfferRestart(atStart: DrawingMode, checks: DrawingMode[]): boolean {
   return atStart === 'hardware' && checks.length > 0 && checks.every((m) => m === 'software');
 }
@@ -70,10 +70,10 @@ export function startGpuRecoveryWatch(): () => void {
           );
           if (i === RECHECK_MS.length - 1 && shouldOfferRestart(start.mode, checks)) {
             useAppStore.getState().addToast(
-              'A graphics driver reset left them without the graphics card. Restart to fix it; your stream reopens.',
+              translate('gpu-recovery-toast-body'),
               'warning',
-              { label: 'Restart', onClick: () => void restartForDrawing() },
-              { sticky: true, alwaysShow: true, id: GPU_RESTART_TOAST_ID, title: 'Video and chat are lagging' },
+              { label: translate('gpu-recovery-restart'), onClick: () => void restartForDrawing() },
+              { sticky: true, alwaysShow: true, id: GPU_RESTART_TOAST_ID, title: translate('gpu-recovery-toast-title') },
             );
           }
         }, delay),

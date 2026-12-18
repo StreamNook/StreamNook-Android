@@ -57,7 +57,10 @@ impl ProfileBadge {
         if !self.title.is_empty() {
             self.title.clone()
         } else {
-            self.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "Badge".into())
+            self.name
+                .clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| crate::services::i18n::t("rs-profile-view-badge-fallback"))
         }
     }
 }
@@ -374,28 +377,32 @@ pub struct MemberRank {
 }
 
 pub fn member_rank(number: u32) -> MemberRank {
-    let (tier, label, accent, aura) = match number {
-        1 => ("ethereal", "Ethereal", "#8B5CF6", 0.16),
-        2..=10 => ("mythic", "Mythic", "#FBBF24", 0.13),
-        11..=100 => ("ascendant", "Ascendant", "#22D3EE", 0.10),
-        101..=250 => ("founder", "Founder", "#E2E8F0", 0.05),
-        _ => ("member", "Member", "#94A3B8", 0.04),
+    let (tier, accent, aura) = match number {
+        1 => ("ethereal", "#8B5CF6", 0.16),
+        2..=10 => ("mythic", "#FBBF24", 0.13),
+        11..=100 => ("ascendant", "#22D3EE", 0.10),
+        101..=250 => ("founder", "#E2E8F0", 0.05),
+        _ => ("member", "#94A3B8", 0.04),
     };
-    let famous = match number {
-        42 => Some("The Answer"),
-        67 => Some("Six Seven"),
-        69 => Some("Nice"),
-        141 => Some("Going Dark"),
-        404 => Some("Not Found"),
-        420 => Some("Blaze It"),
-        1337 => Some("Leet"),
-        9000 => Some("Over 9000"),
-        _ => None,
-    };
+    let label = crate::services::i18n::t(match number {
+        42 => "rs-profile-view-famous-42",
+        67 => "rs-profile-view-famous-67",
+        69 => "rs-profile-view-famous-69",
+        141 => "rs-profile-view-famous-141",
+        404 => "rs-profile-view-famous-404",
+        420 => "rs-profile-view-famous-420",
+        1337 => "rs-profile-view-famous-1337",
+        9000 => "rs-profile-view-famous-9000",
+        1 => "rs-profile-view-rank-ethereal",
+        2..=10 => "rs-profile-view-rank-mythic",
+        11..=100 => "rs-profile-view-rank-ascendant",
+        101..=250 => "rs-profile-view-rank-founder",
+        _ => "rs-profile-view-rank-member",
+    });
     MemberRank {
         number,
         tier: tier.into(),
-        label: famous.unwrap_or(label).into(),
+        label,
         accent: accent.into(),
         aura,
     }
@@ -433,7 +440,7 @@ fn sheet_twitch_badges(resp: &UserBadgesResponse, in_room: bool) -> Vec<ProfileB
 /// the name each is shown under. A provider this list does not know falls into
 /// "Other", so a new Rust-side provider can never vanish. The desktop card's
 /// `THIRD_PARTY_PROVIDER_GROUPS` is pinned to this list by a test.
-pub const PROVIDER_GROUPS: [(&str, &str); 11] = [
+pub const PROVIDER_GROUPS: [(&str, &str); 13] = [
     ("ffz", "FrankerFaceZ"),
     ("bttv", "BetterTTV"),
     ("chatterino", "Chatterino"),
@@ -445,6 +452,8 @@ pub const PROVIDER_GROUPS: [(&str, &str); 11] = [
     ("chatsen", "Chatsen"),
     ("chatty", "Chatty"),
     ("dankchat", "DankChat"),
+    ("badgehq", "BadgeHQ"),
+    ("chatlee", "Chatlee"),
 ];
 
 /// The loadout key a member's BetterTTV Pro badge is stored under. It spells the
@@ -536,7 +545,8 @@ fn badge_groups(twitch: Vec<ProfileBadge>, seventv: Vec<ProfileBadge>, chat: Vec
     for (key, title) in PROVIDER_GROUPS {
         push(title, key, chat.iter().filter(|b| provider_key(b) == key).cloned().collect());
     }
-    push("Other", "other", chat.iter().filter(|b| !PROVIDER_GROUPS.iter().any(|(key, _)| provider_key(b) == *key)).cloned().collect());
+    let other_title = crate::services::i18n::t("rs-profile-view-group-other");
+    push(&other_title, "other", chat.iter().filter(|b| !PROVIDER_GROUPS.iter().any(|(key, _)| provider_key(b) == *key)).cloned().collect());
     push("StreamNook", "streamnook", streamnook);
     groups
 }
@@ -899,7 +909,13 @@ fn merge_soft(mut new: Soft, cached: Option<&Soft>) -> Soft {
 /// part that failed takes the cached sheet's last answer.
 async fn fetch_and_build(req: SheetRequest, key: &str) -> Built {
     let user_id = req.user_id.as_str();
-    let (badges, (inventory, full_inventory), helix, pictures, look, read, loadout, bttv) = tokio::join!(
+    let known_color = req
+        .color
+        .clone()
+        .filter(|c| !c.trim().is_empty())
+        .or_else(|| crate::services::chat_row_view::seen_color(&req.login));
+    let need_chat_color = known_color.is_none() && !req.user_id.is_empty();
+    let (badges, (inventory, full_inventory), helix, pictures, look, read, loadout, bttv, fetched_color) = tokio::join!(
         crate::commands::badge_service::get_user_badges_with_earned_unified(
             req.user_id.clone(),
             req.login.clone(),
@@ -921,6 +937,16 @@ async fn fetch_and_build(req: SheetRequest, key: &str) -> Built {
         member_profile::member_reads(user_id, &req.login),
         loadout_part(user_id),
         bttv_part(user_id),
+        async {
+            if need_chat_color {
+                crate::services::twitch_service::TwitchService::get_user_chat_colors(vec![req.user_id.clone()])
+                    .await
+                    .remove(&req.user_id)
+                    .filter(|c| !c.trim().is_empty())
+            } else {
+                None
+            }
+        },
     );
     let badges = badges.map_err(|e| log::debug!("[ProfileView] badges unavailable: {e}")).ok();
     // Only the full inventory counts what they own; the worn-only fallback does not.
@@ -960,11 +986,11 @@ async fn fetch_and_build(req: SheetRequest, key: &str) -> Built {
         paint,
         helix: helix.ok(),
         picture: pictures.get(user_id).cloned().flatten().and_then(|p| pick_avatar(&p, 56.0, 3.0, true)),
-        // A sheet opened from a mention carries no color; chat has usually seen it.
+        // A sheet opened from a mention or /user carries no color; chat has
+        // usually seen it, and otherwise Twitch's chat/color endpoint supplies it (SN-856).
         name_color: crate::services::chat_row_view::readable_color(Some(
-            req.color
-                .clone()
-                .or_else(|| crate::services::chat_row_view::seen_color(&req.login))
+            known_color
+                .or(fetched_color)
                 .as_deref()
                 .unwrap_or("#9147FF"),
         )),
@@ -1192,7 +1218,6 @@ async fn single_flight(key: &str, req: SheetRequest) -> Built {
 /// back to the person's own channel. Every source fails soft. `tz_offset_min` is
 /// the viewer's offset from UTC in minutes, east positive; `open_id` names this
 /// presentation of the sheet (the roast line changes once per presentation).
-#[allow(clippy::too_many_arguments)]
 pub async fn profile_sheet(
     user_id: &str,
     login: &str,
@@ -1629,7 +1654,7 @@ pub async fn streamnook_picker(user_id: &str) -> StreamNookPicker {
     let theme = prefs.profile_theme.clone();
     let mut atmospheres = vec![PickerAtmosphere {
         id: "tier".into(),
-        name: "Default".into(),
+        name: crate::services::i18n::t("common-default"),
         swatch: Fill::default(),
         allowed: true,
         worn: theme == "tier",
@@ -1775,8 +1800,58 @@ const NAMED_CHAT_COLORS: &[(&str, &str, &str)] = &[
 pub fn named_chat_colors() -> Vec<NamedColor> {
     NAMED_CHAT_COLORS
         .iter()
-        .map(|(label, value, hex)| NamedColor { label: label.to_string(), value: value.to_string(), hex: hex.to_string() })
+        .map(|&(_en_label, value, hex)| {
+            let label = crate::services::i18n::t(match value {
+                "blue" => "rs-profile-view-color-blue",
+                "blue_violet" => "rs-profile-view-color-blue-violet",
+                "cadet_blue" => "rs-profile-view-color-cadet-blue",
+                "chocolate" => "rs-profile-view-color-chocolate",
+                "coral" => "rs-profile-view-color-coral",
+                "dodger_blue" => "rs-profile-view-color-dodger-blue",
+                "firebrick" => "rs-profile-view-color-firebrick",
+                "golden_rod" => "rs-profile-view-color-golden-rod",
+                "green" => "rs-profile-view-color-green",
+                "hot_pink" => "rs-profile-view-color-hot-pink",
+                "orange_red" => "rs-profile-view-color-orange-red",
+                "red" => "rs-profile-view-color-red",
+                "sea_green" => "rs-profile-view-color-sea-green",
+                "spring_green" => "rs-profile-view-color-spring-green",
+                _ => "rs-profile-view-color-yellow-green",
+            });
+            NamedColor { label, value: value.to_string(), hex: hex.to_string() }
+        })
         .collect()
+}
+
+pub fn normalize_twitch_chat_color(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for &(label, value, hex) in NAMED_CHAT_COLORS {
+        if lower == hex || lower == value || lower == label.to_ascii_lowercase() {
+            return value.to_string();
+        }
+    }
+    lower
+}
+
+pub fn twitch_chat_color_hex(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for &(label, value, hex) in NAMED_CHAT_COLORS {
+        if lower == value || lower == hex || lower == label.to_ascii_lowercase() {
+            return Some(hex.to_string());
+        }
+    }
+    if lower.starts_with('#') && lower.len() == 7 && lower[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+        return Some(lower);
+    }
+    None
 }
 
 pub async fn external_picker(user_id: &str, login: &str) -> ExternalPicker {
@@ -1845,14 +1920,8 @@ async fn drops_signed_in() -> bool {
     crate::services::drops_auth_service::DropsAuthService::is_authenticated().await
 }
 
-#[cfg(mobile)]
 async fn selectable_twitch_badges(login: &str) -> Vec<ChatIdentityBadge> {
-    crate::commands::chat_identity::fetch_chat_identity_badges_gql(login.to_string()).await.unwrap_or_default()
-}
-
-#[cfg(not(mobile))]
-async fn selectable_twitch_badges(_login: &str) -> Vec<ChatIdentityBadge> {
-    Vec::new()
+    crate::commands::chat_identity::gql_badge_fetch_for_picker(login).await
 }
 
 #[cfg(test)]
@@ -2121,6 +2190,8 @@ mod tests {
         assert_eq!(keys, crate::services::badge_service::THIRD_PARTY_ORDER.to_vec());
         assert_eq!(PROVIDER_GROUPS[0], ("ffz", "FrankerFaceZ"));
         assert_eq!(PROVIDER_GROUPS[10], ("dankchat", "DankChat"));
+        assert_eq!(PROVIDER_GROUPS[11], ("badgehq", "BadgeHQ"));
+        assert_eq!(PROVIDER_GROUPS[12], ("chatlee", "Chatlee"));
     }
 
     #[test]
@@ -2574,21 +2645,21 @@ mod tests {
 
     // ---- The viewer's badge order (SN-296) ----
 
-    const SN_FIRST: [&str; 15] = [
+    const SN_FIRST: [&str; 17] = [
         "streamnook", "platform", "7tv", "ffz", "bttv", "chatterino", "homies-custom", "homies", "moltorino", "limerino",
-        "jilchat", "bchat", "chatsen", "chatty", "dankchat",
+        "jilchat", "bchat", "chatsen", "chatty", "dankchat", "badgehq", "chatlee",
     ];
-    const SEVEN_LAST: [&str; 15] = [
+    const SEVEN_LAST: [&str; 17] = [
         "platform", "ffz", "bttv", "chatterino", "homies-custom", "homies", "moltorino", "limerino", "jilchat", "bchat",
-        "chatsen", "chatty", "dankchat", "streamnook", "7tv",
+        "chatsen", "chatty", "dankchat", "badgehq", "chatlee", "streamnook", "7tv",
     ];
-    const DANKCHAT_EARLY: [&str; 15] = [
+    const DANKCHAT_EARLY: [&str; 17] = [
         "streamnook", "dankchat", "7tv", "platform", "ffz", "bttv", "chatterino", "homies-custom", "homies", "moltorino",
-        "limerino", "jilchat", "bchat", "chatsen", "chatty",
+        "limerino", "jilchat", "bchat", "chatsen", "chatty", "badgehq", "chatlee",
     ];
-    const HOMIES_CUSTOM_EARLY: [&str; 15] = [
+    const HOMIES_CUSTOM_EARLY: [&str; 17] = [
         "streamnook", "homies-custom", "platform", "7tv", "ffz", "bttv", "chatterino", "homies", "moltorino", "limerino",
-        "jilchat", "bchat", "chatsen", "chatty", "dankchat",
+        "jilchat", "bchat", "chatsen", "chatty", "dankchat", "badgehq", "chatlee",
     ];
 
     /// The ranks of a full order (every tier once), checked to resolve to itself.
@@ -2789,5 +2860,17 @@ mod tests {
             own.contains("badges: rank_worn(&worn, &rank),") && own.contains("worn_all: worn,"),
             "the file keeps the capped row and the uncapped one"
         );
+    }
+
+    #[test]
+    fn normalize_twitch_chat_color_maps_named_hexes_and_preserves_custom() {
+        assert_eq!(normalize_twitch_chat_color("#1E90FF"), "dodger_blue");
+        assert_eq!(normalize_twitch_chat_color("#8a2be2"), "blue_violet");
+        assert_eq!(normalize_twitch_chat_color("dodger_blue"), "dodger_blue");
+        assert_eq!(normalize_twitch_chat_color("Golden Rod"), "golden_rod");
+        assert_eq!(normalize_twitch_chat_color("#A1B2C3"), "#a1b2c3");
+        assert_eq!(normalize_twitch_chat_color("   "), "");
+        assert_eq!(twitch_chat_color_hex("dodger_blue").as_deref(), Some("#1e90ff"));
+        assert_eq!(twitch_chat_color_hex("#A1B2C3").as_deref(), Some("#a1b2c3"));
     }
 }

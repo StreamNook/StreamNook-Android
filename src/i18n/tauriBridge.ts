@@ -12,17 +12,15 @@ import {
 let installPromise: Promise<void> | null = null;
 
 function wirePrimitiveTranslator(): void {
-  setPrimitiveTranslator(subscribeLocale, () => getLocaleSnapshot().t.or);
+  setPrimitiveTranslator(
+    subscribeLocale,
+    () => getLocaleSnapshot().t.or,
+    () => getLocaleSnapshot().locale,
+  );
 }
 
 wirePrimitiveTranslator();
 
-/**
- * Hydrate active locale from Rust and subscribe to live locale broadcasts.
- * Attaches the event listener before invoking `get_locale_bundle` so a change
- * arriving during boot is never lost; strict `revision > currentRevision` drops
- * stale invoke replies and duplicate payloads. Safe under React.StrictMode.
- */
 export function installI18n(): Promise<void> {
   wirePrimitiveTranslator();
   if (installPromise) return installPromise;
@@ -44,7 +42,6 @@ export function installI18n(): Promise<void> {
   return installPromise;
 }
 
-/** Test-only helper to clear the cached install promise. */
 export function __resetI18nBridgeForTests(): void {
   installPromise = null;
 }

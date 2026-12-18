@@ -22,7 +22,7 @@ use crate::services::chat_rules::{
 };
 use regex::Regex;
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -53,6 +53,16 @@ pub struct SearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     pub flags: u32,
+}
+
+/// One recent chatter recovered from the channel's history ring, carrying the
+/// badges from their newest non-shared message so role buckets stay accurate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentChatter {
+    pub login: String,
+    pub user_id: String,
+    pub display: String,
+    pub badge_keys: Vec<String>,
 }
 
 /// One held message as a moderation sweep reads it.
@@ -207,6 +217,33 @@ impl ChatHistory {
         newest_look(map.get(&key)?.iter(), user_id)
     }
 
+    /// Most recent non-empty Twitch chat color seen for `user_id` across ALL
+    /// open channel rings (Twitch chat color is account-wide), so a channel
+    /// point redemption row wears the user's real color even if they haven't
+    /// spoken in this specific room yet (SN-533).
+    pub fn last_color(user_id: &str) -> Option<String> {
+        if user_id.is_empty() {
+            return None;
+        }
+        let map = rings().lock().ok()?;
+        let mut best: Option<(i64, String)> = None;
+        for ring in map.values() {
+            for e in ring.iter().rev() {
+                if e.user_id == user_id {
+                    if let Some(ref c) = e.color {
+                        if !c.is_empty() {
+                            if best.as_ref().is_none_or(|(ts, _)| e.ts_ms > *ts) {
+                                best = Some((e.ts_ms, c.clone()));
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, c)| c)
+    }
+
     /// Mark a message deleted (CLEARMSG) so `is:deleted` can find it.
     pub fn mark_deleted(channel: &str, msg_id: &str) {
         let key = channel.trim_start_matches('#').to_lowercase();
@@ -248,9 +285,10 @@ impl ChatHistory {
     }
 
     /// Everyone who chatted in a channel at or after `since_ms`, newest first,
-    /// one `(login, user_id, display_name)` per person. Shared-chat rows are
-    /// skipped (their senders are in the other channel) and so are system rows.
-    pub fn recent_chatters(channel: &str, since_ms: i64) -> Vec<(String, String, String)> {
+    /// carrying the `badge_keys` from their latest non-shared, non-system
+    /// message so the viewer list keeps broadcaster/mod/VIP roles for
+    /// historical chatters (SN-898).
+    pub fn recent_chatters_with_badges(channel: &str, since_ms: i64) -> Vec<RecentChatter> {
         let key = channel.trim_start_matches('#').to_lowercase();
         let Ok(map) = rings().lock() else { return Vec::new() };
         let Some(ring) = map.get(&key) else { return Vec::new() };
@@ -260,11 +298,27 @@ impl ChatHistory {
             if e.ts_ms < since_ms || e.login.is_empty() || e.flags & (F_SHARED | F_SYSTEM) != 0 {
                 continue;
             }
-            if seen.insert(e.login.clone()) {
-                out.push((e.login.clone(), e.user_id.clone(), e.display.clone()));
+            let login_lower = e.login.to_lowercase();
+            if seen.insert(login_lower.clone()) {
+                out.push(RecentChatter {
+                    login: login_lower,
+                    user_id: e.user_id.clone(),
+                    display: e.display.clone(),
+                    badge_keys: e.badge_keys.clone(),
+                });
             }
         }
         out
+    }
+
+    /// Everyone who chatted in a channel at or after `since_ms`, newest first,
+    /// one `(login, user_id, display_name)` per person. Shared-chat rows are
+    /// skipped (their senders are in the other channel) and so are system rows.
+    pub fn recent_chatters(channel: &str, since_ms: i64) -> Vec<(String, String, String)> {
+        Self::recent_chatters_with_badges(channel, since_ms)
+            .into_iter()
+            .map(|c| (c.login, c.user_id, c.display))
+            .collect()
     }
 
     /// Every message `channel` holds that was sent at or after `since_ms`,
@@ -284,6 +338,14 @@ impl ChatHistory {
                 ts_ms: e.ts_ms,
             })
             .collect()
+    }
+
+    /// The text of the newest `limit` messages `channel` holds, oldest first.
+    pub fn recent_texts(channel: &str, limit: usize) -> Vec<String> {
+        let key = channel.trim_start_matches('#').to_lowercase();
+        let Ok(map) = rings().lock() else { return Vec::new() };
+        let Some(ring) = map.get(&key) else { return Vec::new() };
+        ring.iter().skip(ring.len().saturating_sub(limit)).map(|e| e.content.clone()).collect()
     }
 
     /// Drop a channel's ring. Called when its last consumer parts.
@@ -318,12 +380,35 @@ impl ChatHistory {
         }
     }
 
-    /// Newest-first hits. `channel` None searches every joined channel.
     pub fn search(channel: Option<&str>, query: &str, limit: usize) -> Result<Vec<SearchHit>, String> {
+        Self::search_scoped(channel, None, query, limit)
+    }
+
+    pub fn search_scoped(
+        channel: Option<&str>,
+        channels: Option<&[String]>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, String> {
         let q = SearchQuery::parse(query)?;
         let limit = limit.clamp(1, 500);
+        let key = channel.map(|c| c.trim().trim_start_matches('#').to_lowercase());
+        let allow: Option<HashSet<String>> = if key.is_some() {
+            None
+        } else {
+            channels.map(|list| {
+                list.iter()
+                    .map(|c| c.trim().trim_start_matches('#').to_lowercase())
+                    .filter(|c| !c.is_empty())
+                    .collect()
+            })
+        };
+        if let Some(ref set) = allow {
+            if set.is_empty() {
+                return Ok(Vec::new());
+            }
+        }
         let map = rings().lock().map_err(|e| e.to_string())?;
-        let key = channel.map(|c| c.trim_start_matches('#').to_lowercase());
         let mut hits: Vec<SearchHit> = Vec::new();
         let mut scan = |ch: &str, ring: &VecDeque<HistEntry>| {
             for e in ring.iter().rev() {
@@ -342,13 +427,20 @@ impl ChatHistory {
                 }
             }
         };
-        match key {
-            Some(k) => {
+        match (key, allow) {
+            (Some(k), _) => {
                 if let Some(ring) = map.get(&k) {
                     scan(&k, ring);
                 }
             }
-            None => {
+            (None, Some(set)) => {
+                for (ch, ring) in map.iter() {
+                    if set.contains(ch) {
+                        scan(ch, ring);
+                    }
+                }
+            }
+            (None, None) => {
                 for (ch, ring) in map.iter() {
                     scan(ch, ring);
                 }
@@ -632,5 +724,83 @@ mod tests {
         assert_eq!(del.len(), 1);
         ChatHistory::clear_channel("ringtest");
         assert!(!rings().lock().unwrap().contains_key("ringtest"));
+    }
+
+    #[test]
+    fn search_scoped_enforces_allowlist_and_prefixed_clear() {
+        let ch_a = "scopedtest_a";
+        let ch_b = "scopedtest_b";
+        let ch_kick = "kick:scopedtest_a";
+        ChatHistory::clear_channel(ch_a);
+        ChatHistory::clear_channel(ch_b);
+        ChatHistory::clear_channel(ch_kick);
+
+        let mut e1 = entry("alice", "needle alpha", 0);
+        e1.id = "s1".into();
+        e1.ts_ms = 100;
+        let mut e2 = entry("bob", "needle beta", 0);
+        e2.id = "s2".into();
+        e2.ts_ms = 200;
+        let mut e3 = entry("carol", "needle kick", 0);
+        e3.id = "s3".into();
+        e3.ts_ms = 300;
+        {
+            let mut map = rings().lock().unwrap();
+            map.insert(ch_a.into(), VecDeque::from(vec![e1]));
+            map.insert(ch_b.into(), VecDeque::from(vec![e2]));
+            map.insert(ch_kick.into(), VecDeque::from(vec![e3]));
+        }
+
+        let empty_hits = ChatHistory::search_scoped(None, Some(&[]), "needle", 50).unwrap();
+        assert!(empty_hits.is_empty());
+
+        let allow = vec![ch_a.to_string(), ch_kick.to_string()];
+        let scoped = ChatHistory::search_scoped(None, Some(&allow), "needle", 50).unwrap();
+        let ids: Vec<&str> = scoped.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, vec!["s3", "s1"]);
+
+        let composed = ChatHistory::search_scoped(None, Some(&allow), "in:kick:scopedtest_a needle", 50).unwrap();
+        assert_eq!(composed.len(), 1);
+        assert_eq!(composed[0].id, "s3");
+
+        let blocked_in = ChatHistory::search_scoped(None, Some(&allow), "in:scopedtest_b needle", 50).unwrap();
+        assert!(blocked_in.is_empty());
+
+        ChatHistory::clear_channel(ch_kick);
+        assert!(!rings().lock().unwrap().contains_key(ch_kick));
+        assert!(rings().lock().unwrap().contains_key(ch_a));
+
+        ChatHistory::clear_channel(ch_a);
+        ChatHistory::clear_channel(ch_b);
+    }
+
+    #[test]
+    fn recent_chatters_with_badges_keeps_latest_non_shared_roles() {
+        let ch = "sn898_roles_test";
+        ChatHistory::clear_channel(ch);
+        let mut mod_old = entry("ModAlice", "older", 0);
+        mod_old.id = "m1".into();
+        mod_old.ts_ms = 100;
+        mod_old.badge_keys = vec!["subscriber/12".into()];
+
+        let mut mod_new = entry("ModAlice", "newer", 0);
+        mod_new.id = "m2".into();
+        mod_new.ts_ms = 200;
+        mod_new.badge_keys = vec!["moderator/1".into(), "subscriber/12".into()];
+
+        let mut shared_mod = entry("SharedMod", "from other room", F_SHARED);
+        shared_mod.id = "m3".into();
+        shared_mod.ts_ms = 250;
+        shared_mod.badge_keys = vec!["moderator/1".into()];
+
+        {
+            let mut map = rings().lock().unwrap();
+            map.insert(ch.into(), VecDeque::from(vec![mod_old, mod_new, shared_mod]));
+        }
+        let chatters = ChatHistory::recent_chatters_with_badges(ch, 50);
+        assert_eq!(chatters.len(), 1);
+        assert_eq!(chatters[0].login, "modalice");
+        assert!(chatters[0].badge_keys.iter().any(|b| b == "moderator/1"));
+        ChatHistory::clear_channel(ch);
     }
 }

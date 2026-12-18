@@ -11,17 +11,18 @@ import { useAppStore } from '../stores/AppStore';
 import PenroseLogo from './PenroseLogo';
 import PlatformSwitcher from './PlatformSwitcher';
 import NavFlipper from './NavFlipper';
-import { MultiNookToggle, MultiChatButton } from './titlebar/WindowActions';
+import { MultiNookToggle, MultiChatButton, StreamQueueButton } from './titlebar/WindowActions';
 import AccountStack from './titlebar/AccountStack';
 import TitleBarSearch from './titlebar/TitleBarSearch';
-import { useT } from '../i18n';
+import { t as translate, useT } from '../i18n';
+import { useFormat } from '../i18n/format';
 import AboutWidget from './AboutWidget';
 import UpdateOverlay, { type UpdatePhase } from './UpdateOverlay';
 import CompactStreamStats from './CompactStreamStats';
 import { captureResumeSnapshot } from '../services/sessionResume';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { getSelectedCompactViewPreset } from '../constants/compactViewPresets';
+import { compactViewPresetName, getSelectedCompactViewPreset } from '../constants/compactViewPresets';
 import type { DropProgressStatus, DropsSettings, DropProgress } from '../types';
 import { deriveDropProgressDisplay } from '../utils/dropProgressDisplay';
 
@@ -33,19 +34,16 @@ import { START_UPDATE_EVENT } from '../utils/updateEvents';
 import { Tooltip } from './ui/Tooltip';
 import { AutomationPulse, type AutomationTone } from './ui/AutomationPulse';
 import PluginTitleBarButtons from '../plugins-ui/PluginTitleBarButtons';
-import { usePluginUpdates } from '../stores/pluginUpdatesStore';
-import { useTitleBarAutoHide, useTitleBarLifted } from '../hooks/useTitleBarAutoHide';
+import { describePluginUpdatesReady, usePluginUpdates } from '../stores/pluginUpdatesStore';
+import { setTitleBarAutoRevealed, useTitleBarAutoHide, useTitleBarLifted } from '../hooks/useTitleBarAutoHide';
 import { useTitleBarReadoutFit } from '../hooks/useTitleBarReadoutFit';
 import { exitPlayerFullscreen, exitPlayerFullscreenForBarAction } from '../utils/windowFullscreen';
 import { opensPageOverPlayer, pointerAtTopEdge, titleBarTuckMode, titleBarTucked } from '../utils/titleBarTuck';
+import { TUCK_HIDE_MS, insideTuckSlide, tuckSlideHovered, useTuckHeldStore } from '../stores/tuckHeldStore';
 import { prefetchOverlay } from '../utils/menuPrefetch';
 
-/** Maps a bundle-update-progress payload to a 0–100 fill. The download stage
- *  carries a real byte percentage ("Downloading 47%"); the quick post-download
- *  stages are fixed points near the end. */
 const getUpdateStageProgress = (stage: string | null): number => {
   if (!stage) return 0;
-  // Real byte progress from the streamed download (already scaled to 0–90).
   const pct = stage.match(/(\d+)\s*%/);
   if (pct) return Math.min(100, parseInt(pct[1], 10));
   const s = stage.toLowerCase();
@@ -59,12 +57,11 @@ const getUpdateStageProgress = (stage: string | null): number => {
 
 const TitleBar = () => {
   const t = useT();
+  const fmt = useFormat();
   // Actions are stable for the store's lifetime, so take them without
-  // subscribing; state goes through a shallow-compared selector. This was a
-  // whole-store subscription, so the title bar re-rendered on every unrelated
-  // store tick.
-  const { openSettings, setShowDropsOverlay, setShowMarketplaceOverlay, setShowBadgesOverlay, toggleTheaterMode, toggleWindowFullscreen, toggleKeepOnTop } = useAppStore.getState();
-  const { dropProgressActive, dropProgressComplete, dropsDoneKey, dropsOpen, isTheaterMode, streamUrl, currentMediaType, settings, updateInfo } = useAppStore(
+  // subscribing; state goes through a shallow-compared selector.
+  const { openSettings, setShowDropsOverlay, setShowBadgesOverlay, toggleTheaterMode, toggleWindowFullscreen, toggleKeepOnTop } = useAppStore.getState();
+  const { dropProgressActive, dropProgressComplete, dropsDoneKey, dropsOpen, isCommandPaletteOpen, isTheaterMode, streamUrl, currentMediaType, settings, updateInfo } = useAppStore(
     useShallow((s) => ({
       dropProgressActive: s.dropProgressActive,
       dropProgressComplete: s.dropProgressComplete,
@@ -72,6 +69,7 @@ const TitleBar = () => {
       // box back for that one only; a different finished campaign checks again.
       dropsDoneKey: s.liveDropProgress?.current_campaign ?? '',
       dropsOpen: s.showDropsOverlay,
+      isCommandPaletteOpen: s.isCommandPaletteOpen,
       isTheaterMode: s.isTheaterMode,
       streamUrl: s.streamUrl,
       currentMediaType: s.currentMediaType,
@@ -81,8 +79,8 @@ const TitleBar = () => {
   );
   // The pin only renders inside Compact View, so this is the whole story.
   const keepOnTop = settings?.keep_on_top_in_compact === true;
-  // Count of installed plugins with an update available, for the Marketplace badge.
-  const pluginUpdateCount = usePluginUpdates((s) => s.ids.length);
+  const pluginUpdates = usePluginUpdates((s) => s.updates);
+  const pluginUpdateCount = pluginUpdates.length;
   // Update flow: 'idle' → 'installing' (download/extract) → 'installed' (staged;
   // the card shows a brief restart notice, then the app auto-restarts) | 'error'.
   const [updatePhase, setUpdatePhase] = useState<UpdatePhase | 'idle'>('idle');
@@ -104,8 +102,7 @@ const TitleBar = () => {
   const [dropsSettings, setDropsSettings] = useState<DropsSettings | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const prevDropProgressActive = useRef(dropProgressActive);
-  
-  // Automation status state for progress badge and hover preview
+
   const [dropProgress, setDropProgress] = useState<DropProgressStatus | null>(null);
   // Live per-drop progress, accumulated from 'drops-progress-update' events. The
   // backend's current_drop carries minutes that only move on its slower poll, so
@@ -113,17 +110,26 @@ const TitleBar = () => {
   // source the overlay cards and detail panel trust, keeping all three aligned.
   const [liveProgress, setLiveProgress] = useState<DropProgress[]>([]);
   const [showDropsPreview, setShowDropsPreview] = useState(false);
+  if (isCommandPaletteOpen && showDropsPreview) {
+    setShowDropsPreview(false);
+  }
   const [previewPos, setPreviewPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const dropsButtonRef = useRef<HTMLDivElement>(null);
   const previewTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Dynamic badge icon state
+  useEffect(() => {
+    if (!isCommandPaletteOpen || !previewTimeoutRef.current) return;
+    clearTimeout(previewTimeoutRef.current);
+    previewTimeoutRef.current = null;
+  }, [isCommandPaletteOpen]);
+
   const [badgeImages, setBadgeImages] = useState<string[]>([]);
   const [currentBadgeUrl, setCurrentBadgeUrl] = useState<string | null>(null);
   const badgeIndexRef = useRef(0);
+  const badgeBtnHoveredRef = useRef(false);
+  const lastBadgeCycleAtRef = useRef(0);
 
 
-  // Track window maximize state
   useEffect(() => {
     const checkMaximized = async () => {
       const window = Window.getCurrent();
@@ -133,7 +139,6 @@ const TitleBar = () => {
 
     checkMaximized();
 
-    // Listen for window resize events
     const unlisten = Window.getCurrent().onResized(async () => {
       await checkMaximized();
     });
@@ -175,10 +180,8 @@ const TitleBar = () => {
     };
   }, []);
 
-  // Load drops settings. These are user preferences that only change when the
-  // user toggles them in the settings dialog — polling at 5s was wildly
-  // over-aggressive. Once on mount + once an hour as a stale-protection
-  // safety net, gated on window visibility.
+  // These preferences only change when toggled in the settings dialog, so they load
+  // once on mount and hourly as a safety net, gated on window visibility.
   const loadDropsSettings = useCallback(async () => {
     try {
       const settings = await invoke<DropsSettings>('get_drops_settings');
@@ -212,7 +215,6 @@ const TitleBar = () => {
     let isMounted = true;
 
     const setupListeners = async () => {
-      // Listen for automation status updates
       const uStatus = await listen<DropProgressStatus>('drop-progress', (event) => {
         setDropProgress(event.payload);
         // Drop the accumulated per-drop progress once automation stops so a finished
@@ -222,7 +224,6 @@ const TitleBar = () => {
       if (isMounted) unlistenStatus = uStatus;
       else uStatus();
 
-      // Listen for progress updates (more frequent)
       const uProgress = await listen<{ drop_id: string; current_minutes: number; required_minutes: number; campaign_id?: string; drop_name?: string; timestamp?: number | string }>('drops-progress-update', (event) => {
         const { drop_id: dropId, current_minutes: currentMinutes, required_minutes: requiredMinutes } = event.payload;
 
@@ -290,7 +291,6 @@ const TitleBar = () => {
   // fire when StreamNook is tucked in the tray.
   useVisibleInterval(loadAutomationStatus, 60 * 60 * 1000);
 
-  // Clean up preview timeout on unmount
   useEffect(() => {
     return () => {
       if (previewTimeoutRef.current) {
@@ -299,7 +299,6 @@ const TitleBar = () => {
     };
   }, []);
 
-  // Load global badge images for the dynamic badge icon
   useEffect(() => {
     const loadBadgeImages = async () => {
       try {
@@ -323,7 +322,6 @@ const TitleBar = () => {
             .flatMap(set => set.versions.map(v => v.image_url_2x))
             .filter(Boolean);
           if (urls.length > 0) {
-            // Shuffle the URLs for variety
             const shuffled = [...urls].sort(() => Math.random() - 0.5);
             setBadgeImages(shuffled);
             setCurrentBadgeUrl(shuffled[0]);
@@ -337,13 +335,38 @@ const TitleBar = () => {
     loadBadgeImages();
   }, []);
 
-  // Cycle to next badge on unhover
-  const cycleBadgeIcon = useCallback(() => {
-    if (badgeImages.length === 0) return;
-    const nextIndex = (badgeIndexRef.current + 1) % badgeImages.length;
-    badgeIndexRef.current = nextIndex;
-    setCurrentBadgeUrl(badgeImages[nextIndex]);
-  }, [badgeImages]);
+  const handleBadgeMouseEnter = useCallback(() => {
+    badgeBtnHoveredRef.current = true;
+    prefetchOverlay('badges');
+  }, []);
+
+  const cycleBadgeIcon = useCallback(
+    (e?: React.MouseEvent<HTMLButtonElement>) => {
+      if (!badgeBtnHoveredRef.current) return;
+      if (e) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          e.clientX > rect.left + 0.5 &&
+          e.clientX < rect.right - 0.5 &&
+          e.clientY > rect.top + 0.5 &&
+          e.clientY < rect.bottom - 0.5
+        ) {
+          return;
+        }
+      }
+      badgeBtnHoveredRef.current = false;
+      if (badgeImages.length === 0) return;
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (now - lastBadgeCycleAtRef.current < 260) return;
+      lastBadgeCycleAtRef.current = now;
+      const nextIndex = (badgeIndexRef.current + 1) % badgeImages.length;
+      badgeIndexRef.current = nextIndex;
+      setCurrentBadgeUrl(badgeImages[nextIndex]);
+    },
+    [badgeImages],
+  );
 
   // Calculate progress percentage through the shared rule so the badge matches
   // the overlay cards and detail panel. Prefers the freshest live minutes, and
@@ -354,16 +377,16 @@ const TitleBar = () => {
     [dropProgress, liveProgress],
   );
 
-  // Handle hover preview show/hide with delay
   const handleDropsMouseEnter = () => {
+    if (isCommandPaletteOpen) return;
     if (previewTimeoutRef.current) {
       clearTimeout(previewTimeoutRef.current);
     }
     previewTimeoutRef.current = setTimeout(() => {
-      if (dropProgressActive && dropProgress?.current_drop) {
+      if (dropProgressActive && dropProgress?.current_drop && !useAppStore.getState().isCommandPaletteOpen) {
         setShowDropsPreview(true);
       }
-    }, 300); // 300ms delay before showing preview
+    }, 300);
   };
 
   const handleDropsMouseLeave = () => {
@@ -372,7 +395,7 @@ const TitleBar = () => {
     }
     previewTimeoutRef.current = setTimeout(() => {
       setShowDropsPreview(false);
-    }, 150); // Small delay before hiding
+    }, 150);
   };
 
   // The hover preview is portalled to <body> so it escapes the title bar's
@@ -399,7 +422,6 @@ const TitleBar = () => {
   }, [showDropsPreview]);
 
   useEffect(() => {
-    // Detect when automation stops
     if (prevDropProgressActive.current && !dropProgressActive) {
       queueMicrotask(() => setShowSplash(true));
       setTimeout(() => setShowSplash(false), 600);
@@ -428,7 +450,7 @@ const TitleBar = () => {
     if (!updateInfo) return;
 
     setUpdateError(null);
-    setUpdateProgress('Starting update…');
+    setUpdateProgress(translate('title-bar-update-starting'));
     setUpdatePhase('installing');
 
     const unlisten = await listen<string>('bundle-update-progress', (event) => {
@@ -437,7 +459,6 @@ const TitleBar = () => {
 
     try {
       await invoke('download_and_install_bundle');
-      // Staged. The overlay shows a restart notice, then calls onRestart.
       setUpdatePhase('installed');
     } catch (e) {
       Logger.error('Update failed:', e);
@@ -452,8 +473,6 @@ const TitleBar = () => {
   // launcher and exits, so on success nothing after this runs. Triggered
   // automatically by the overlay's restart notice.
   const handleApplyUpdateRestart = useCallback(async () => {
-    // Snapshot the session first so the relaunched app can restore the stream
-    // (and resume automation) the user was on before the update.
     await captureResumeSnapshot();
     try {
       await invoke('restart_to_apply_update');
@@ -489,13 +508,8 @@ const TitleBar = () => {
     return () => window.removeEventListener(START_UPDATE_EVENT, onRequest);
   }, [handleStartUpdate]);
 
-  // How many releases behind, for the pill's label.
-  //
-  // A pill that reads the same at one patch behind and at twelve is why people
-  // sit still: it carries no urgency to escalate. Only shown from two behind, so
-  // the common "a patch landed today" case stays as quiet as it should be. Rust
-  // counts it with the update check; null when its release cache is cold, in
-  // which case the pill says "Update" rather than inventing a number.
+  // Only shown from two behind, so a patch landed today stays quiet. Null when Rust's
+  // release cache is cold, in which case the pill says "Update" rather than inventing a number.
   const releasesBehindCount = updateInfo?.releases_behind ?? null;
 
   // Replaces data-tauri-drag-region: a borderless window doesn't get Windows'
@@ -569,7 +583,7 @@ const TitleBar = () => {
           // leave it never made. Wait it out rather than tucking mid-drag. The
           // same for a pointer still on the bar's own pixels: content portaled
           // in from outside its tree (the Island's door) reads as a leave.
-          if (isTitlebarDragActive() || barRef.current?.matches(':hover')) {
+          if (isTitlebarDragActive() || barRef.current?.matches(':hover') || tuckSlideHovered()) {
             arm();
             return;
           }
@@ -581,7 +595,7 @@ const TitleBar = () => {
     },
     [cancelTuck],
   );
-  const scheduleTuck = useCallback(() => scheduleTuckAfter(400), [scheduleTuckAfter]);
+  const scheduleTuck = useCallback(() => scheduleTuckAfter(TUCK_HIDE_MS), [scheduleTuckAfter]);
   // The top edge reveals the bar, but the bar slides in UNDER the pointer, and
   // a pointer that then heads straight back down may never register as having
   // entered it, so no leave would ever come to tuck it. Arm the tuck on reveal;
@@ -669,11 +683,79 @@ const TitleBar = () => {
       el.removeEventListener('keydown', onKey);
     };
   }, []);
+  // The tucked MultiNook toolbar comes and goes with the bar: while it is in
+  // use (a menu, a drag, keyboard focus, the pointer in its strip) the bar
+  // stays out above it.
+  const tuckHeld = useTuckHeldStore((s) => s.held || s.menus > 0);
   const barTucked = titleBarTucked({
     autoHides: tucks,
     revealed: barRevealed,
-    inUse: barMenuOpen || barKeyboardFocus || settingsOpen,
+    inUse: barMenuOpen || barKeyboardFocus || settingsOpen || tuckHeld,
   });
+  // Broadcast when the auto-hidden bar is popped out so hover sidebars/chat
+  // clear its 40px top band instead of overlapping it (SN-809).
+  useEffect(() => {
+    setTitleBarAutoRevealed(tucks && !barTucked);
+    return () => setTitleBarAutoRevealed(false);
+  }, [tucks, barTucked]);
+
+  // Clicking or typing outside an auto-revealed/keyboard-pinned title bar
+  // immediately releases keyboard focus and tucks the bar so it cannot trap
+  // clicks on MultiNook buttons or chat tabs underneath it (SN-810).
+  useEffect(() => {
+    if (!tucks || barTucked) return;
+    const isInsideBar = (node: EventTarget | null) =>
+      (node instanceof Node && !!barRef.current?.contains(node)) || insideTuckSlide(node);
+    const isInsideClearingPanel = (node: EventTarget | null) =>
+      node instanceof Element && !!node.closest('[data-chat-panel="true"], .sn-sidebar-panel');
+    let pendingDismiss: (() => void) | null = null;
+    const clearPendingDismiss = () => {
+      if (!pendingDismiss) return;
+      window.removeEventListener('pointerup', pendingDismiss);
+      window.removeEventListener('pointercancel', pendingDismiss);
+      pendingDismiss = null;
+    };
+    const dismissBar = () => {
+      clearPendingDismiss();
+      setBarKeyboardFocus(false);
+      if (!barMenuOpen && !tuckHeld) {
+        cancelTuck();
+        setBarRevealed(false);
+      }
+    };
+    const onOutsidePointer = (e: PointerEvent) => {
+      if (isInsideBar(e.target)) return;
+      // Clicking inside a panel that clears the revealed title bar (docked chat
+      // or Sidebar) must not drop its 40px clearance on pointerdown, which would
+      // slide the target 40px upward before pointerup/click completes (SN-927/SN-928/GitHub #259).
+      if (isInsideClearingPanel(e.target)) {
+        clearPendingDismiss();
+        pendingDismiss = dismissBar;
+        window.addEventListener('pointerup', pendingDismiss, { once: true, passive: true });
+        window.addEventListener('pointercancel', pendingDismiss, { once: true, passive: true });
+        return;
+      }
+      dismissBar();
+    };
+    const onOutsideKey = (e: KeyboardEvent) => {
+      if (isInsideBar(e.target)) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable)) {
+        setBarKeyboardFocus(false);
+        if (!barMenuOpen && !tuckHeld && !barRef.current?.matches(':hover')) {
+          cancelTuck();
+          setBarRevealed(false);
+        }
+      }
+    };
+    window.addEventListener('pointerdown', onOutsidePointer, { capture: true, passive: true });
+    window.addEventListener('keydown', onOutsideKey, { capture: true, passive: true });
+    return () => {
+      clearPendingDismiss();
+      window.removeEventListener('pointerdown', onOutsidePointer, { capture: true });
+      window.removeEventListener('keydown', onOutsideKey, { capture: true });
+    };
+  }, [tucks, barTucked, barMenuOpen, tuckHeld, cancelTuck]);
   // The top edge brings the bar back by POSITION, not by what is under the
   // pointer. The outermost pixels are window resizing on Windows (a native
   // window above the page, in every state but maximized) and on Linux
@@ -762,8 +844,7 @@ const TitleBar = () => {
         //
         // Out of flow, deliberately. In flow the bar OWNS the top 40px, and
         // since nothing paints there you get a solid strip of the app background
-        // whether or not the bar draws a fill of its own, which is why removing
-        // the fill did nothing. Overlaying it lets the grid, the
+        // whether or not the bar draws a fill of its own. Overlaying it lets the grid, the
         // player and the glow run to the top edge of the window and the chrome
         // float on top of them, which is also what the glaze was built for: it
         // blurs and tints whatever is actually behind it.
@@ -807,20 +888,19 @@ const TitleBar = () => {
             it can lift above the Settings blur overlay; only its door sits
             here, and the surface grows out of that door rightward over the nav
             and collapses back into it. */}
-        <div data-titlebar-centre className={`pointer-events-none col-start-2 row-start-1 ${centreHidden ? 'hidden' : 'flex'} items-center gap-2`}>
+        <div data-titlebar-centre className={`pointer-events-none col-start-2 row-start-1 min-w-0 max-w-[calc(100%+0.75rem)] overflow-x-clip overflow-y-visible -mx-1.5 px-1.5 ${centreHidden ? 'hidden' : 'flex'} items-center gap-2`}>
           {/* Only one of the two is ever filled. With Home's strip in the bar
               the Island door joins the strip (its inline slot) and this one
               stays empty; with no strip the door stands alone here. So each slot
               drops out of layout while empty, and whichever is filled is what
               gets centred, with no stray gap beside it. */}
-          <div id="sn-island-slot" className="pointer-events-auto flex items-center empty:hidden" />
-          {/* Search beside the standalone door (SN-758): while watching there
-              was no way to look up another channel without knowing Ctrl+K.
-              A real field: type and channels drop down under it. In a narrow
-              bar it folds to the magnifier, which opens the palette. Home's
-              strip has its own search, so this one follows the door:
-              globals.css hides it while the door's slot is empty, which needs
-              it to stay the slot's next sibling. */}
+          <div id="sn-island-slot" className="pointer-events-auto flex shrink-0 items-center empty:hidden" />
+          {/* Search trigger beside the standalone door (SN-758): opens the
+              Command Palette (channels, categories, tags, and commands) while
+              watching. In a narrow bar it folds to the magnifier. Home's strip
+              has its own search, so this one follows the door: globals.css
+              hides it while the door's slot is empty, which needs it to stay
+              the slot's next sibling. */}
           <TitleBarSearch folded={searchFolded} />
           <div id="sn-nav-slot" className="pointer-events-auto flex items-center empty:hidden" />
         </div>
@@ -857,8 +937,8 @@ const TitleBar = () => {
           <div className="chrome-glaze titlebar-icon-group">
           <MultiNookToggle />
           <MultiChatButton />
+          <StreamQueueButton />
           <span className="mx-0.5 h-4 w-px bg-borderSubtle" aria-hidden />
-          {/* Drops Button with Inline Progress Badge */}
           <div
             className="relative"
             ref={dropsButtonRef}
@@ -876,22 +956,20 @@ const TitleBar = () => {
               // "done" check instead of the idle gift. Active progress wins over it.
               const showCompleteBadge = dropProgressComplete && !dropProgressActive && dropsDoneSeen !== dropsDoneKey;
 
-              // The drops button pulses while automation runs.
-              // Silver = channel points only, Gold = drops only, Iridescent = both
               let automationTone: AutomationTone | null = null;
-              let title = 'Drops & Points';
+              let title = t('title-bar-drops');
 
               if (isBothActive) {
                 automationTone = 'iridescent';
-                title = 'Drops & Points (Both Active)';
+                title = t('title-bar-drops-both');
               } else if (dropProgressActive) {
                 automationTone = 'gold';
-                title = `Drops progress: ${progressPercent}%`;
+                title = t('title-bar-drops-progress', { percent: progressPercent });
               } else if (showCompleteBadge) {
-                title = 'Drops complete — all rewards earned for this game';
+                title = t('title-bar-drops-complete');
               } else if (channelPointsActive) {
                 automationTone = 'silver';
-                title = 'Drops & Points (Channel Points Active)';
+                title = t('title-bar-drops-points');
               }
 
               const isAnyAutomationActive = dropProgressActive || channelPointsActive;
@@ -908,12 +986,10 @@ const TitleBar = () => {
                     className={`titlebar-icon-btn ${showProgressBadge ? 'gap-1' : ''}`}
                   >
                     {showProgressBadge ? (
-                      // Replace icon with inline progress percentage badge when automation
                       <span className="drops-progress-inline">
                         {progressPercent}%
                       </span>
                     ) : showCompleteBadge ? (
-                      // Done: every watch-time reward for the watched game is earned
                       <Check size={17} className="text-green-400" />
                     ) : (
                       // A package, not a gift box. What arrives is a reward you
@@ -935,7 +1011,6 @@ const TitleBar = () => {
               );
             })()}
 
-            {/* Hover Preview Card - portalled to body, positioned under the drops button */}
             {createPortal(
               <AnimatePresence>
                 {showDropsPreview && dropProgressActive && dropProgress?.current_drop && (
@@ -973,28 +1048,20 @@ const TitleBar = () => {
             )}
           </div>
 
-          {/* Marketplace Button — opens the plugin store. Badged when installed
-              plugins have updates available, so users know without opening it. */}
           <Tooltip
             content={
               pluginUpdateCount > 0
-                ? `Marketplace — ${pluginUpdateCount} update${pluginUpdateCount > 1 ? 's' : ''} available`
-                : 'Marketplace'
+                ? describePluginUpdatesReady(pluginUpdates, t, fmt)
+                : t('title-bar-marketplace')
             }
             delay={200}
           >
             <button
               onMouseEnter={() => prefetchOverlay('marketplace')}
               onFocus={() => prefetchOverlay('marketplace')}
-              onClick={() => setShowMarketplaceOverlay(true)}
+              onClick={() => useAppStore.getState().openMarketplace(pluginUpdateCount > 0 ? { tab: 'installed' } : undefined)}
               className="titlebar-icon-btn relative"
             >
-              {/* A puzzle piece, not a shopfront. The button opens the plugin
-                  Marketplace and its badge counts plugin UPDATES, so "shop" was
-                  only half of what it does; a puzzle piece is the universal
-                  glyph for an extension and says the other half. Phosphor
-                  rather than Lucide for the thinner stroke, matching the window
-                  controls and the badge glyph already in this bar. */}
               <PuzzlePiece size={17} />
               {pluginUpdateCount > 0 && (
                 <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold leading-none text-zinc-950">
@@ -1004,45 +1071,47 @@ const TitleBar = () => {
             </button>
           </Tooltip>
 
-          {/* Badges Button — dynamic badge icon that cycles on unhover */}
-          <Tooltip content="Global Cosmetics" delay={200}>
+          <Tooltip content={t('title-bar-cosmetics')} delay={200}>
             <button
-              onMouseEnter={() => prefetchOverlay('badges')}
+              onMouseEnter={handleBadgeMouseEnter}
               onFocus={() => prefetchOverlay('badges')}
               onClick={() => setShowBadgesOverlay(true)}
               onMouseLeave={cycleBadgeIcon}
+              data-titlebar-cosmetics=""
               className="titlebar-icon-btn"
             >
-              <AnimatePresence mode="popLayout" initial={false}>
-                {currentBadgeUrl ? (
-                  <motion.img
-                    key={currentBadgeUrl}
-                    initial={{ opacity: 0, scale: 0.8, y: 5 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.8, y: -5 }}
-                    transition={{ duration: 0.15 }}
-                    src={currentBadgeUrl}
-                    alt="Badge"
-                    className="w-[17px] h-[17px] object-contain"
-                    draggable={false}
-                  />
-                ) : (
-                  <motion.div
-                    key="medal"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                  >
-                    <Medal size={17} />
-                  </motion.div>
-                )}
-              </AnimatePresence>
+              <span className="titlebar-badge-slot relative inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center pointer-events-none">
+                <AnimatePresence initial={false}>
+                  {currentBadgeUrl ? (
+                    <motion.img
+                      key={currentBadgeUrl}
+                      initial={{ opacity: 0, scale: 0.82, y: 4 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.82, y: -4 }}
+                      transition={{ duration: 0.15 }}
+                      src={currentBadgeUrl}
+                      alt={t('title-bar-badge-alt')}
+                      className="absolute inset-0 h-full w-full object-contain pointer-events-none"
+                      draggable={false}
+                    />
+                  ) : (
+                    <motion.div
+                      key="medal"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      className="absolute inset-0 flex items-center justify-center pointer-events-none"
+                    >
+                      <Medal size={17} />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </span>
             </button>
           </Tooltip>
 
 
 
-          {/* Settings */}
           <Tooltip content={t('nav-settings')} delay={200}>
             <button
               onMouseEnter={() => {
@@ -1077,10 +1146,6 @@ const TitleBar = () => {
             </div>
           )}
 
-          {/* Update pill — appears only when an update is available. Slides in
-              toward the center / notification island and settles to the right of
-              the action group with a little spring bounce, instead of popping in
-              abruptly. */}
           <AnimatePresence>
             {updateInfo && updatePhase === 'idle' && (
               <motion.div
@@ -1093,8 +1158,8 @@ const TitleBar = () => {
                 <Tooltip
                   content={
                     releasesBehindCount && releasesBehindCount > 1
-                      ? `Update v${updateInfo.current_version} → v${updateInfo.latest_version} · at least ${releasesBehindCount} releases behind`
-                      : `Update v${updateInfo.current_version} → v${updateInfo.latest_version}`
+                      ? t('title-bar-update-behind', { from: updateInfo.current_version, to: updateInfo.latest_version, count: releasesBehindCount })
+                      : t('title-bar-update-tip', { from: updateInfo.current_version, to: updateInfo.latest_version })
                   }
                   delay={200}
                 >
@@ -1105,8 +1170,8 @@ const TitleBar = () => {
                     <Download size={13} strokeWidth={2.5} />
                     <span className="text-xs font-semibold tracking-wide">
                       {releasesBehindCount && releasesBehindCount > 1
-                        ? `${releasesBehindCount} updates`
-                        : 'Update'}
+                        ? t('title-bar-updates-pill', { count: releasesBehindCount })
+                        : t('title-bar-update-pill')}
                     </span>
                   </button>
                 </Tooltip>
@@ -1120,22 +1185,18 @@ const TitleBar = () => {
           className="col-start-3 row-start-1 justify-self-end flex items-center gap-2"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
-          {/* Buttons contributed by ui plugins (rendered in native style) */}
           <PluginTitleBarButtons />
 
-          {/* Grouped action icons */}
           <div className="chrome-glaze titlebar-icon-group">
           {/* Whispers have no button here: they are a tab of the notification
               centre, which also opens the Whispers window. */}
 
-          {/* Who you are signed in as, on every platform; hover lists them. */}
           <div data-titlebar-account className={centreHidden ? 'hidden' : 'flex items-center'}>
             <AccountStack />
           </div>
 
-          {/* Compact View Button - only show when stream is playing */}
           {streamUrl && (
-            <Tooltip content={isTheaterMode ? 'Exit Compact View' : `Compact View (${getSelectedCompactViewPreset(settings?.compact_view?.selectedPresetId, settings?.compact_view?.customPresets).name})`} delay={200}>
+            <Tooltip content={isTheaterMode ? t('title-bar-compact-exit') : t('title-bar-compact-enter', { preset: compactViewPresetName(getSelectedCompactViewPreset(settings?.compact_view?.selectedPresetId, settings?.compact_view?.customPresets), t) })} delay={200}>
               <button
                 onClick={toggleTheaterMode}
                 className={`titlebar-icon-btn ${isTheaterMode ? '!text-accent !bg-accent/15' : ''}`}
@@ -1153,7 +1214,7 @@ const TitleBar = () => {
               never samples, so it hides then; In the background keeps it, so
               the bar never shifts when the app comes back to the front. */}
           {streamUrl && settings?.media_glow !== false && settings?.performance_mode !== 'always' && (
-            <Tooltip content={settings?.immersive_glow ? 'Turn off immersive' : 'Immersive'} delay={200}>
+            <Tooltip content={settings?.immersive_glow ? t('title-bar-immersive-off') : t('title-bar-immersive')} delay={200}>
               <button
                 onClick={() => {
                   const s = useAppStore.getState().settings;
@@ -1161,7 +1222,7 @@ const TitleBar = () => {
                 }}
                 aria-pressed={settings?.immersive_glow === true}
                 className={`titlebar-icon-btn ${settings?.immersive_glow ? 'is-immersive' : ''}`}
-                aria-label="Immersive"
+                aria-label={t('title-bar-immersive')}
                 // Changes the look of the picture in place, so it keeps the
                 // player's full screen.
                 data-keeps-player-fullscreen
@@ -1215,9 +1276,8 @@ const TitleBar = () => {
             </Tooltip>
           )}
 
-          {/* Keep on Top - a Compact View sub-option, so it only appears there */}
           {isTheaterMode && (
-            <Tooltip content={keepOnTop ? 'Stop keeping on top' : 'Keep on top'} delay={200}>
+            <Tooltip content={keepOnTop ? t('title-bar-keep-on-top-off') : t('title-bar-keep-on-top')} delay={200}>
               <button
                 onClick={() => void toggleKeepOnTop()}
                 aria-pressed={keepOnTop}
@@ -1253,15 +1313,15 @@ const TitleBar = () => {
           <Tooltip
             content={
               playerFullscreen
-                ? 'Exit full screen'
-                : `${anyFullscreen ? 'Exit theater mode' : 'Theater mode'} (${IS_MAC ? 'Ctrl+Cmd+F' : 'F11'})`
+                ? t('title-bar-fullscreen-exit')
+                : t(anyFullscreen ? 'title-bar-theater-exit-tip' : 'title-bar-theater-tip', { shortcut: IS_MAC ? 'Ctrl+Cmd+F' : 'F11' })
             }
             delay={200}
           >
             <button
               onClick={() => (playerFullscreen ? exitPlayerFullscreen() : toggleWindowFullscreen())}
               className="titlebar-window-btn"
-              aria-label={playerFullscreen ? 'Exit full screen' : anyFullscreen ? 'Exit theater mode' : 'Theater mode'}
+              aria-label={playerFullscreen ? t('title-bar-fullscreen-exit') : anyFullscreen ? t('title-bar-theater-exit') : t('title-bar-theater')}
             >
               {anyFullscreen ? (
                 <ArrowsIn size={14} />
@@ -1279,7 +1339,7 @@ const TitleBar = () => {
               StreamNook's own window full screen, not the window zoom. */}
           {!IS_MAC && (
             <>
-          <Tooltip content="Minimize" delay={200}>
+          <Tooltip content={t('title-bar-minimize')} delay={200}>
             <button
               onClick={handleMinimize}
               className="titlebar-window-btn"
@@ -1291,7 +1351,7 @@ const TitleBar = () => {
               confusing while borderless full screen already covers everything,
               and on a full-screen window it brings the taskbar back over it. */}
           {!anyFullscreen && (
-          <Tooltip content={isMaximized ? "Restore" : "Maximize"} delay={200}>
+          <Tooltip content={isMaximized ? t('title-bar-restore') : t('title-bar-maximize')} delay={200}>
             <button
               onClick={handleMaximize}
               className="titlebar-window-btn"
@@ -1304,7 +1364,7 @@ const TitleBar = () => {
             </button>
           </Tooltip>
           )}
-          <Tooltip content="Close" delay={200}>
+          <Tooltip content={t('common-close')} delay={200}>
             <button
               onClick={handleClose}
               className="titlebar-window-btn titlebar-window-btn-close"
@@ -1318,10 +1378,8 @@ const TitleBar = () => {
         </div>
       </div>
 
-      {/* About Widget */}
       {showAbout && <AboutWidget onClose={() => setShowAbout(false)} />}
 
-      {/* Centered update card — staged install progress → restart-to-apply. */}
       <AnimatePresence>
         {updatePhase !== 'idle' && (
           <UpdateOverlay

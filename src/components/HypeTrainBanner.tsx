@@ -1,71 +1,74 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Coins, Gift, Trophy } from 'phosphor-react';
-import type { HypeTrainData } from '../types';
+import { ArrowSquareOut, CaretDown, Check, CheckCircle, Coins, CrownSimple, Gift, LockSimple, Trophy } from 'phosphor-react';
+import type { HypeTrainData, PromoLevelReward, PromoTrainDetails } from '../types';
 import ConfettiBurst from './ConfettiBurst';
 import { Logger } from '../utils/logger';
 import { formatShortCount } from '../utils/streamStats';
 import { fitHeaderDensity } from './chat/fitHeaderDensity';
+import { MARKS_ROOM } from './chat/StackMarks';
 import { GLAZE_BANNER } from './ui/glazeButtons';
+import { Tooltip } from './ui/Tooltip';
+import { openExternal } from '../utils/openExternal';
 import { useAppStore } from '../stores/AppStore';
+import { useEffectiveChatSettings } from './chat/chatProfileContextStore';
 import { usePerformanceQuiet } from '../utils/lowPower';
+import { useT } from '../i18n';
+import { Rich } from '../i18n/Rich';
 import { parseBadges } from '../services/twitchBadges';
 import { confettiColors, justStarted, lookName, namesTrain, paletteStyle, trainPalette } from '../utils/hypeTrainLook';
 
-// The decorated Twitch Hype Train bar, extracted from ChatWidget so every
-// surface (the main player chat, MultiChat split/tab panes, and the blended
-// feed) renders the exact same thing. Owns its own countdown, level-up
-// celebration, and confetti. The bar renders inline where it's placed; the
-// level-up confetti is portalled into `confettiTarget` so it can rain over the
-// whole chat/feed instead of just the bar's height.
+// The decorated Twitch Hype Train bar, shared by every chat surface (player chat,
+// MultiChat panes, blended feed). Owns its own countdown, level-up celebration
+// and confetti, which is portalled into `confettiTarget` to rain over the whole
+// chat/feed instead of just the bar's height.
 
-const HYPE_MESSAGES = [
-  // Classic hype
-  'HYYYYPE! 🚂',
-  'CHOO CHOO! ALL ABOARD! 🚂💨',
-  'ALL ABOARD THE HYPE TRAIN LET\'S GOOO 🎉',
-  'WE EATING GOOD TONIGHT 🍽️🔥',
-  'POGGERS IN CHAT 🐸',
-  'TRAIN HAS LEFT THE STATION AND IT\'S ON FIRE 🚂🔥',
-  'LET\'S GOOOOOOOOOOOOO 🔥',
-  'CHAT POPPIN OFF RN 📈',
-  'THIS IS THE ENERGY WE CAME FOR 🙌',
-  'TURN IT UP TO ELEVEN 🔊✨',
-  'CHAT IS GLOWING RIGHT NOW 🌟',
-  // Pure good vibes
-  'THE VIBES ARE IMMACULATE 🤩✨',
-  'BIGGEST W OF THE NIGHT 🏆',
-  'EVERYBODY IS SO BACK 🙌🔥',
-  'THIS IS PEAK PERFORMANCE 📈💯',
-  'CHAT YOU ARE INCREDIBLE 💖',
-  'MAXIMUM HYPE ACHIEVED 🚀',
-  'WE ARE SO LOCKED IN 🔒🔥',
-  'GREATEST TIMELINE CONFIRMED ✨',
-  'CHAT IS UNSTOPPABLE TONIGHT 💪',
-  'THIS IS WHAT DREAMS LOOK LIKE 🌈',
-  // Train-themed
-  'FULL STEAM AHEAD! 🚂💨',
-  'NEXT STOP: THE STRATOSPHERE 🚂🌌',
-  'THIS TRAIN HAS NO BRAKES 🚂⚡',
-  'ENGINE\'S REDLINING AND WE LOVE IT 🚂🔥',
-  'BUCKLE UP, WE\'RE GOING UP 🚂📈',
-  'CONDUCTOR SAID ONE MORE LEVEL 🚂🎩',
-  'RIDE THIS TRAIN TO THE MOON 🚂🌙',
-  // StreamNook-branded hype
-  'ALL ABOARD THE STREAMNOOK HYPE TRAIN! 🎉',
-  'STREAMNOOK FAM LET\'S GOOO 🔥',
-  'POGGERS IN THE NOOK 🐸🏠',
-  'TRAIN HAS LEFT THE STATION AND STREAMNOOK IS DRIVING 🚂🌪️',
-  'CHAT POPPIN OFF IN STREAMNOOK RN 📈',
-  'STREAMNOOK ENERGY IS UNMATCHED 🙌',
-  'COZIEST HYPE IN THE NOOK TONIGHT 🛋️🚂',
-  'THE NOOK IS GLOWING ✨🏠',
-  'NOBODY DOES IT LIKE THE NOOK 💯',
-  'STREAMNOOK FAM ON TOP AS USUAL 🏆',
-  'THIS NOOK MOMENT IS LEGENDARY 🌟🚂',
-  'WELCOME TO THE BEST SEAT IN THE NOOK 🛋️🔥',
+/** How far past its end a train may stand before its owner takes it down itself. */
+const OVERDUE_MS = 10_000;
+
+const HYPE_MESSAGE_KEYS = [
+  'hype-train-banner-message-1',
+  'hype-train-banner-message-2',
+  'hype-train-banner-message-3',
+  'hype-train-banner-message-4',
+  'hype-train-banner-message-5',
+  'hype-train-banner-message-6',
+  'hype-train-banner-message-7',
+  'hype-train-banner-message-8',
+  'hype-train-banner-message-9',
+  'hype-train-banner-message-10',
+  'hype-train-banner-message-11',
+  'hype-train-banner-message-12',
+  'hype-train-banner-message-13',
+  'hype-train-banner-message-14',
+  'hype-train-banner-message-15',
+  'hype-train-banner-message-16',
+  'hype-train-banner-message-17',
+  'hype-train-banner-message-18',
+  'hype-train-banner-message-19',
+  'hype-train-banner-message-20',
+  'hype-train-banner-message-21',
+  'hype-train-banner-message-22',
+  'hype-train-banner-message-23',
+  'hype-train-banner-message-24',
+  'hype-train-banner-message-25',
+  'hype-train-banner-message-26',
+  'hype-train-banner-message-27',
+  'hype-train-banner-message-28',
+  'hype-train-banner-message-29',
+  'hype-train-banner-message-30',
+  'hype-train-banner-message-31',
+  'hype-train-banner-message-32',
+  'hype-train-banner-message-33',
+  'hype-train-banner-message-34',
+  'hype-train-banner-message-35',
+  'hype-train-banner-message-36',
+  'hype-train-banner-message-37',
+  'hype-train-banner-message-38',
+  'hype-train-banner-message-39',
+  'hype-train-banner-message-40',
 ];
 
 interface HypeTrainBannerProps {
@@ -78,9 +81,8 @@ interface HypeTrainBannerProps {
    *  on its composer outlives the bar), and `confettiTarget` is not used.
    *  `colors` is the train kind's palette for the confetti (empty: rainbow). */
   onLevelUp?: (golden: boolean, colors: string[]) => void;
-  /** Fired when the countdown reaches 0, so the owner can clear its own state.
-   *  The main player chat clears the global hype train here; pane/blended
-   *  pollers manage their own removal, so they can leave this unset. */
+  /** Rust ends the train the moment Twitch does (services/hype_train_watch.rs); this is
+   *  the owner's backstop for a train left standing OVERDUE_MS past its end. */
   onExpire?: () => void;
   /** The card floats over moving chat rows (the chat header), so it wears
    *  the full glaze with its blur. Unset, it sits on an opaque strip and the
@@ -93,9 +95,12 @@ interface HypeTrainBannerProps {
   /** The card is a card of the top-of-chat stack, which spaces its cards
    *  itself: no margin above. */
   inStack?: boolean;
+  /** The stack's other cards as icons, at the end of the card; its rows end before them. */
+  marks?: ReactNode;
 }
 
-export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onExpire, floating = false, compact = false, inStack = false }: HypeTrainBannerProps) {
+export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onExpire, floating = false, compact = false, inStack = false, marks }: HypeTrainBannerProps) {
+  const t = useT();
   // The top row's height and line, in one place, so the chips, the level and
   // the words always share it.
   const rowH = compact ? 'h-4' : 'h-[18px]';
@@ -108,11 +113,11 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
   const expiresAtRef = useRef<string | null>(null);
   const [isLevelUpCelebration, setIsLevelUpCelebration] = useState(false);
   const previousLevelRef = useRef<number>(0);
-  const previousProgressRef = useRef<number>(0);
   const [displayedLevel, setDisplayedLevel] = useState<number>(0);
   const [celebrationMessage, setCelebrationMessage] = useState<string>('');
   // Bumped on each level-up so the confetti burst remounts and replays.
   const [celebrationId, setCelebrationId] = useState(0);
+  const [promoOpen, setPromoOpen] = useState(false);
   const onExpireRef = useRef(onExpire);
   onExpireRef.current = onExpire;
   const onLevelUpRef = useRef(onLevelUp);
@@ -127,8 +132,7 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
   // "The Heist Is On!": a kind's kickoff words cross once as its train begins.
   const [kickoff, setKickoff] = useState<string | null>(null);
   const kickoffWords = trainLook?.kickoff ?? null;
-  // The level the celebration announces. A bar reset can fire it a beat
-  // before Twitch's level field moves, so it is worked out at the trigger.
+  // The level the celebration announces, kept while its words cross.
   const [celebrationLevel, setCelebrationLevel] = useState(0);
   // Motion Off and Performance mode: the level number swaps instead of
   // rolling, and the words stand still (reduced motion too).
@@ -147,8 +151,9 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
     return () => clearTimeout(t);
   }, [kickoff, stillWords]);
 
-  // Smooth countdown, updated every second locally. On hitting 0 it fires
-  // onExpire (the owner clears the train) rather than waiting for the next poll.
+  // Smooth countdown, updated every second locally. At 0 it holds: whether the train
+  // ended or a last gift kept it going is Twitch's to say, and Rust asks right then.
+  // Taking the bar down here made it come back when the train had gone on.
   // The ring measures what is left against the window the level had when its
   // timer last moved (a contribution or a level-up resets it), since Twitch
   // sends only the end time.
@@ -164,11 +169,12 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
     const windowMs = Math.max(1000, new Date(train.expires_at).getTime() - Date.now());
     const tick = () => {
       if (!expiresAtRef.current) return;
-      const diffMs = Math.max(0, new Date(expiresAtRef.current).getTime() - Date.now());
-      if (diffMs === 0) {
+      const leftMs = new Date(expiresAtRef.current).getTime() - Date.now();
+      if (leftMs < -OVERDUE_MS) {
         onExpireRef.current?.();
         return;
       }
+      const diffMs = Math.max(0, leftMs);
       const minutes = Math.floor(diffMs / 60000);
       const seconds = Math.floor((diffMs % 60000) / 1000);
       setTimeRemaining(`${minutes}:${seconds.toString().padStart(2, '0')}`);
@@ -180,30 +186,17 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
     return () => clearInterval(id);
   }, [train.expires_at]);
 
-  // Detect a level-up and START the celebration. Fire on EITHER the level field
-  // incrementing OR the progress bar resetting (a sharp progress drop). Twitch's
-  // status resets progress a beat BEFORE the level field updates, so keying only
-  // off `level` made the confetti lag the visible bar reset by a beat. Progress
-  // only ever climbs within a level, so a sharp drop is an unambiguous level-up.
+  // A level-up is the level going up, and nothing else. Rust reads it from the train
+  // itself, so it moves with the goal and the timer; progress falling back to nothing
+  // is also what an ending train looks like, and once counted as a level here.
   useEffect(() => {
     const prevLevel = previousLevelRef.current;
-    const prevProgress = previousProgressRef.current;
-    // The bar also empties when the train ENDS (it resets as it concludes), which
-    // must NOT fire a celebration that then gets cut off when the train clears.
-    // So the progress-reset path only counts while the train is genuinely still
-    // running (timer comfortably in the future). The level-increment path is
-    // inherently safe: an ending train never increments its level.
-    const stillRunning =
-      !train.expires_at || new Date(train.expires_at).getTime() - Date.now() > 3000;
     const leveledUp = train.level > prevLevel && prevLevel > 0;
-    const progressReset =
-      stillRunning && prevProgress > 0 && train.progress < prevProgress * 0.5;
     previousLevelRef.current = train.level;
-    previousProgressRef.current = train.progress;
-    if (!isLevelUpCelebration && (leveledUp || progressReset)) {
-      Logger.debug(`[HypeTrain] LEVEL UP (level ${prevLevel} -> ${train.level}, barReset=${progressReset})`);
-      setCelebrationMessage(HYPE_MESSAGES[Math.floor(Math.random() * HYPE_MESSAGES.length)]);
-      setCelebrationLevel(leveledUp ? train.level : Math.max(train.level, prevLevel) + 1);
+    if (!isLevelUpCelebration && leveledUp) {
+      Logger.debug(`[HypeTrain] LEVEL UP (level ${prevLevel} -> ${train.level})`);
+      setCelebrationMessage(HYPE_MESSAGE_KEYS[Math.floor(Math.random() * HYPE_MESSAGE_KEYS.length)]);
+      setCelebrationLevel(train.level);
       setIsLevelUpCelebration(true);
       setCelebrationId((id) => id + 1);
       onLevelUpRef.current?.(train.look ? train.look.kind === 'golden_kappa' : !!train.is_golden_kappa, confettiColors(trainPalette(train)));
@@ -214,7 +207,7 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
     // isLevelUpCelebration is read but intentionally omitted from deps: including
     // it would re-run this on celebration start/end and risk re-triggering.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [train.level, train.progress]);
+  }, [train.level]);
 
   // The celebration ends when the moving words have left the strip
   // (`endCelebration` from LevelUpWords), so the row never sits empty while
@@ -243,13 +236,15 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
   const bitsNeeded = remaining; // 1 bit = 1 point
   const subsNeeded = Math.ceil(remaining / 500); // 1 Tier1 sub = 500 points
   const isGolden = trainLook ? trainLook.kind === 'golden_kappa' : !!train.is_golden_kappa;
+  const promo = train.promo ?? null;
   const named = namesTrain(trainLook);
   const bitsGem = useBitsGem(train.broadcaster_user_login, bitsNeeded);
-  // The track fills to the brim while a level-up is celebrated.
   const shown = isLevelUpCelebration ? 100 : percentage;
   // The top row makes way for crossing words: a level-up's, or a kickoff's.
   const wordsUp = isLevelUpCelebration || !!kickoff;
-  const hypeConfettiEnabled = useAppStore((s) => s.settings.chat_design?.hype_confetti ?? true);
+  const { hypeConfettiEnabled } = useEffectiveChatSettings();
+  const promoEligible = promo?.is_eligible_for_rewards === true;
+  const promoLevel = promo ? promo.level : displayedLevel || train.level;
 
   return (
     <>
@@ -263,14 +258,19 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
           an inset track with the percentage at its end. On a level-up the top
           row makes way for the words and the track fills to the brim. */}
       <div
-        className={`hype-train-card ${GLAZE_BANNER} ${floating ? '' : 'chrome-glaze--flat'} relative ${compact || inStack ? '' : 'mt-2'} overflow-hidden pointer-events-none`}
+        className={`hype-train-card ${GLAZE_BANNER} ${floating ? '' : 'chrome-glaze--flat'} relative ${compact || inStack ? '' : 'mt-2'} overflow-hidden ${promo ? 'pointer-events-auto' : 'pointer-events-none'}`}
         style={{ ...CARD_STYLE, ...paletteStyle(palette) }}
         data-look={lookName(trainLook)}
         data-themed={palette ? '' : undefined}
+        data-promo={promo ? '' : undefined}
       >
-        {/* A kind's own colors (Rust's palette) wash the card under its rows. */}
         {palette && <div className="hype-train-tint absolute inset-0" aria-hidden />}
-        <div className={`relative px-2.5 ${compact ? 'pt-[5px] pb-2' : 'pt-[7px] pb-2'}`}>
+        {marks}
+        <div
+          className={`relative pl-2.5 ${compact ? 'pt-[5px] pb-2' : 'pt-[7px] pb-2'} ${promo ? 'cursor-pointer select-none' : ''}`}
+          style={{ paddingRight: marks ? `calc(10px + ${MARKS_ROOM})` : 10 }}
+          onClick={promo ? () => setPromoOpen((v) => !v) : undefined}
+        >
           <div className={`relative ${rowH}`}>
             <div
               className={`absolute inset-0 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 transition-opacity duration-200 ${
@@ -287,18 +287,22 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
                     glitch logo, the gold coin, the Golden Kappa), our train
                     glyph for a plain train and while the art loads. An
                     all-time high adds the trophy beside it. */}
-                <TrainMark icon={trainLook?.icon ?? null} themed={!!palette} />
+                {promo ? (
+                  <Gift size={14} weight="fill" className="hype-train-mark shrink-0" aria-hidden />
+                ) : (
+                  <TrainMark icon={trainLook?.icon ?? null} themed={!!palette} />
+                )}
                 {trainLook?.all_time_high &&
                   (trainLook.trophy_icon ? (
-                    <KindMark url={trainLook.trophy_icon} label="All-time high" />
+                    <KindMark url={trainLook.trophy_icon} label={t('hype-train-banner-all-time-high')} />
                   ) : (
-                    <Trophy size={12} weight="fill" className="hype-train-mark shrink-0" aria-label="All-time high" />
+                    <Trophy size={12} weight="fill" className="hype-train-mark shrink-0" aria-label={t('hype-train-banner-all-time-high')} />
                   ))}
                 {/* "Heist Train · Level 3": the type words in the type's
                     color, the level in the text color; a plain train says
                     just "Level 3". A tight row shortens the type words, then
                     drops them; the level always stays. */}
-                <span className={`text-[12.5px] font-semibold ${lead} text-textPrimary`} aria-label={`${named ? `${trainLook?.name}, ` : ''}level ${displayedLevel || train.level}`}>
+                <span className={`text-[12.5px] font-semibold ${lead} text-textPrimary`} aria-label={named ? t('hype-train-banner-named-level-label', { name: trainLook?.name ?? '', level: displayedLevel || train.level }) : t('hype-train-banner-level-label', { level: displayedLevel || train.level })}>
                   {named && (
                     <span aria-hidden>
                       <span className="hype-train-type hype-train-name hype-train-name-long font-bold">{trainLook?.bar_name}</span>
@@ -307,17 +311,41 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
                     </span>
                   )}
                   <span aria-hidden>
-                    Level <LevelNumber level={displayedLevel || train.level} instant={instant} rowH={rowH} />
+                    <Rich
+                      id="hype-train-banner-level"
+                      tags={{ n: () => <LevelNumber level={displayedLevel || train.level} instant={instant} rowH={rowH} /> }}
+                    />
                   </span>
                 </span>
-                {remaining > 0 ? (
+                {promo ? (
+                  promoLevel >= 1 && (
+                    <span
+                      data-bonus-status={promoEligible ? 'unlocked' : 'gift'}
+                      className={`bonus-round-pill flex ${rowH} items-center gap-1 rounded-full px-[7px] text-[10.5px] font-semibold tabular-nums ${
+                        promoEligible ? 'bonus-round-pill--unlocked' : 'bonus-round-pill--action'
+                      }`}
+                    >
+                      {promoEligible ? (
+                        <>
+                          <Check size={11} weight="bold" className="shrink-0" aria-hidden />
+                          <span>{t('bonus-round-pill-unlocked')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Gift size={11} weight="fill" className="shrink-0" aria-hidden />
+                          <span>{t('bonus-round-pill-gift-to-unlock', { level: promoLevel })}</span>
+                        </>
+                      )}
+                    </span>
+                  )
+                ) : remaining > 0 ? (
                   // What the next level still needs, as marks: the bits gem and
                   // the sub star, each with its count, in one quiet chip. A
                   // tight row drops the bits first; the subs stay as long as the
-                  // level does (Brandon: bits are "the 2nd priority").
+                  // level does.
                   <span
                     className="hype-train-left flex items-center gap-1.5"
-                    aria-label={`${formatShortCount(bitsNeeded)} bits or ${subsNeeded} ${subsNeeded === 1 ? 'sub' : 'subs'} to go`}
+                    aria-label={t('hype-train-banner-to-go-label', { bits: formatShortCount(bitsNeeded), subs: subsNeeded })}
                   >
                     <span className={`hype-train-need flex ${rowH} items-center gap-1.5 rounded-full px-[7px] text-[11px] font-semibold text-textPrimary tabular-nums`} aria-hidden>
                       <span className="hype-train-bits flex items-center gap-1.5">
@@ -332,12 +360,12 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
                         {subsNeeded}
                       </span>
                     </span>
-                    <span className={`hype-train-togo text-[11.5px] ${lead} text-textSecondary`} aria-hidden>to go</span>
+                    <span className={`hype-train-togo text-[11.5px] ${lead} text-textSecondary`} aria-hidden>{t('hype-train-banner-to-go')}</span>
                   </span>
                 ) : (
-                  <span className={`hype-train-left text-[11.5px] ${lead} text-textSecondary`}>Level up incoming</span>
+                  <span className={`hype-train-left text-[11.5px] ${lead} text-textSecondary`}>{t('hype-train-banner-level-up-incoming')}</span>
                 )}
-                {trainLook?.treasure_short && (
+                {!promo && trainLook?.treasure_short && (
                   <span
                     className={`hype-train-treasure hype-train-need flex ${rowH} items-center gap-1 rounded-full px-[7px] text-[11px] font-semibold text-textPrimary tabular-nums`}
                     aria-label={trainLook.treasure_words ?? trainLook.treasure_short}
@@ -349,18 +377,39 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
                   </span>
                 )}
               </div>
-              {timeRemaining && (
-                // Time left, in the same recess as the need chip: a ring that
-                // empties with the level's window, turning to the warning
-                // color for the last stretch along with the digits.
-                <DrainClock time={timeRemaining} frac={clockFrac} heat={clockHeat} rowH={rowH} />
-              )}
+              <div className="flex shrink-0 items-center gap-1.5">
+                {timeRemaining && (
+                  // Time left, in the same recess as the need chip: a ring that
+                  // empties with the level's window, turning to the warning
+                  // color for the last stretch along with the digits.
+                  <DrainClock time={timeRemaining} frac={clockFrac} heat={clockHeat} rowH={rowH} />
+                )}
+                {promo && (
+                  <button
+                    type="button"
+                    aria-expanded={promoOpen}
+                    aria-label={promoOpen ? t('bonus-round-toggle-collapse') : t('bonus-round-toggle-expand')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPromoOpen((v) => !v);
+                    }}
+                    className="bonus-round-toggle grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full text-textSecondary transition-colors hover:text-textPrimary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                  >
+                    <CaretDown
+                      size={12}
+                      weight="bold"
+                      className={`transition-transform duration-200 ${promoOpen ? 'rotate-180' : ''}`}
+                      aria-hidden
+                    />
+                  </button>
+                )}
+              </div>
             </div>
             {isLevelUpCelebration && (
               <LevelUpWords
                 key={celebrationId}
                 level={celebrationLevel || train.level}
-                message={celebrationMessage}
+                message={celebrationMessage ? t(celebrationMessage) : ''}
                 still={stillWords}
                 lead={lead}
                 onDone={endCelebration}
@@ -388,8 +437,186 @@ export default function HypeTrainBanner({ train, confettiTarget, onLevelUp, onEx
             </span>
           </div>
         </div>
+        <AnimatePresence initial={false}>
+          {promo && promoOpen && (
+            <motion.div
+              key="bonus-round-drawer"
+              initial={instant ? false : { opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={instant ? { opacity: 0 } : { opacity: 0, height: 0 }}
+              transition={instant ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="overflow-hidden"
+            >
+              <BonusRoundDrawer
+                promo={promo}
+                channelLogin={train.broadcaster_user_login}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </>
+  );
+}
+
+const BONUS_ROUND_RULES_URL = 'https://legal.twitch.com/en/legal/bonus-round/';
+
+function BonusRoundDrawer({
+  promo,
+  channelLogin,
+}: {
+  promo: PromoTrainDetails;
+  channelLogin: string;
+}) {
+  const t = useT();
+  const eligible = promo.is_eligible_for_rewards === true;
+  const subsUrl = `https://www.twitch.tv/subs/${encodeURIComponent(channelLogin)}`;
+
+  return (
+    <div
+      data-bonus-round-drawer=""
+      className="bonus-round-drawer relative flex flex-col gap-2.5 border-t border-borderSubtle px-2.5 pb-2.5 pt-2.5"
+    >
+      <div className="flex items-start gap-2">
+        {eligible ? (
+          <CheckCircle size={15} weight="fill" className="bonus-round-icon-unlocked mt-0.5 shrink-0" aria-hidden />
+        ) : (
+          <Gift size={15} weight="fill" className="hype-train-mark mt-0.5 shrink-0" aria-hidden />
+        )}
+        <p className="min-w-0 flex-1 text-[11.5px] leading-[1.4] text-textPrimary">
+          {eligible ? t('bonus-round-rule-eligible') : t('bonus-round-rule-gift')}
+        </p>
+      </div>
+
+      {(promo.discount_percent || (promo.gifts_to_next !== null && promo.gifts_to_next > 0)) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {promo.discount_percent !== null && promo.discount_percent > 0 && (
+            <span className="bonus-round-meta-chip inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold tabular-nums">
+              {t('bonus-round-discount', { percent: promo.discount_percent })}
+            </span>
+          )}
+          {promo.gifts_to_next !== null && promo.gifts_to_next > 0 && (
+            <span className="text-[11px] font-medium text-textSecondary tabular-nums">
+              {t('bonus-round-gifts-to-next', { count: promo.gifts_to_next, next: promo.level + 1 })}
+            </span>
+          )}
+        </div>
+      )}
+
+      {promo.rewards.length > 0 && (
+        <div
+          role="list"
+          className="bonus-round-track flex gap-1.5 overflow-x-auto pb-1 custom-scrollbar"
+        >
+          {promo.rewards.map((reward) => (
+            <PromoMilestoneCard key={reward.level} reward={reward} />
+          ))}
+        </div>
+      )}
+
+      {promo.top_gifters.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="inline-flex items-center gap-1 font-medium text-textSecondary">
+            <CrownSimple size={12} weight="fill" className="hype-train-mark shrink-0" aria-hidden />
+            {t('bonus-round-top-gifters')}
+          </span>
+          {promo.top_gifters.slice(0, 5).map((gifter) => (
+            <span
+              key={`${gifter.rank}-${gifter.login}`}
+              className="bonus-round-gifter inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium text-textPrimary tabular-nums"
+            >
+              <span className="text-textSecondary">#{gifter.rank}</span>
+              <span className="max-w-[96px] truncate">{gifter.display_name}</span>
+              <span className="font-semibold text-textSecondary">{gifter.score}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <button
+          type="button"
+          onClick={() => void openExternal(subsUrl)}
+          className="bonus-round-cta inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+        >
+          <Gift size={13} weight="fill" aria-hidden />
+          <span>{t('bonus-round-gift-cta')}</span>
+          <ArrowSquareOut size={12} weight="bold" aria-hidden />
+        </button>
+        <button
+          type="button"
+          onClick={() => void openExternal(BONUS_ROUND_RULES_URL)}
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-textSecondary transition-colors hover:text-textPrimary focus-visible:outline-none focus-visible:underline"
+        >
+          <span>{t('bonus-round-rules-link')}</span>
+          <ArrowSquareOut size={11} aria-hidden />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PromoMilestoneCard({ reward }: { reward: PromoLevelReward }) {
+  const t = useT();
+  const state = reward.claimed ? 'claimed' : reward.unlocked ? 'reached' : 'locked';
+  const hasBadge = reward.badges.length > 0;
+  const rewardNames = [
+    ...reward.badges.map((b) => b.title).filter(Boolean),
+    ...reward.emotes.map((e) => e.token).filter(Boolean),
+  ];
+  const stateText = reward.claimed
+    ? t('bonus-round-pill-unlocked')
+    : reward.unlocked
+      ? t('bonus-round-pill-gift-one')
+      : t('bonus-round-status-locked', { level: reward.level });
+  const tip = rewardNames.length > 0 ? `${rewardNames.join(' · ')} (${stateText})` : stateText;
+
+  return (
+    <Tooltip content={tip} side="top" delay={200}>
+      <div
+        role="listitem"
+        data-promo-level={reward.level}
+        data-promo-state={state}
+        data-promo-badge={hasBadge ? '' : undefined}
+        className={`bonus-round-tile bonus-round-tile--${state} flex min-w-[68px] shrink-0 flex-col items-center gap-1 rounded-lg px-2 py-1.5 text-center`}
+      >
+        <div className="flex w-full items-center justify-between gap-1 text-[10px] font-bold leading-none tabular-nums">
+          <span className="bonus-round-tile-lvl">{t('bonus-round-level-short', { level: reward.level })}</span>
+          {reward.claimed ? (
+            <Check size={11} weight="bold" className="bonus-round-icon-unlocked shrink-0" aria-hidden />
+          ) : reward.unlocked ? (
+            <Gift size={11} weight="fill" className="hype-train-mark shrink-0" aria-hidden />
+          ) : (
+            <LockSimple size={10} weight="bold" className="text-textMuted shrink-0" aria-hidden />
+          )}
+        </div>
+        <div className="flex h-7 items-center justify-center gap-1">
+          {reward.badges.map((badge) => (
+            <img
+              key={`b-${badge.set_id}-${badge.id}`}
+              src={badge.image_url}
+              alt={badge.title}
+              className={`h-7 w-7 object-contain ${reward.unlocked ? '' : 'opacity-50 grayscale-[35%]'}`}
+              referrerPolicy="no-referrer"
+              draggable={false}
+            />
+          ))}
+          {reward.emotes.map((emote) => (
+            <img
+              key={`e-${emote.id}`}
+              src={emote.image_url}
+              alt={emote.token}
+              className={`h-6 w-6 object-contain ${reward.unlocked ? '' : 'opacity-50 grayscale-[35%]'}`}
+              referrerPolicy="no-referrer"
+              draggable={false}
+            />
+          ))}
+        </div>
+        <span className="w-full max-w-[64px] truncate text-[10px] font-medium leading-tight text-textSecondary">
+          {reward.badges[0]?.title || reward.emotes[0]?.token || stateText}
+        </span>
+      </div>
+    </Tooltip>
   );
 }
 
@@ -415,7 +642,6 @@ function HypeTrack({ shown, themed, sheenId }: { shown: number; themed: boolean;
           className={`hype-train-meter-fill absolute inset-0 ${themed ? 'hype-train-progress-themed' : 'hype-train-progress-rainbow'}`}
           style={{ clipPath: `inset(0 ${100 - shown}% 0 0 round 999px)` }}
         >
-          {/* Now and then a light runs along the fill. */}
           <span className="hype-train-shimmer" aria-hidden />
         </div>
         {sheenId !== null && <span key={sheenId} className="hype-train-sheen" aria-hidden />}
@@ -477,7 +703,8 @@ function heatColor(heat: number, base: string): string {
  *  runs out, warming from the bar's blue through amber to red. The outline is
  *  a path traced around the chip's measured box. */
 function DrainClock({ time, frac, heat, rowH }: { time: string; frac: number; heat: number; rowH: string }) {
-  const label = `${time} left`;
+  const t = useT();
+  const label = t('hype-train-banner-time-left', { time });
   const ref = useRef<HTMLSpanElement>(null);
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
   useLayoutEffect(() => {
@@ -715,6 +942,7 @@ function LevelUpWords({
   lead: string;
   onDone: () => void;
 }) {
+  const t = useT();
   const boxRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLSpanElement>(null);
   const [run, setRun] = useState<{ from: number; to: number; ms: number } | null>(null);
@@ -732,7 +960,7 @@ function LevelUpWords({
     <span className="hype-train-words-lead">{headline}</span>
   ) : (
     <>
-      <span className="hype-train-words-lead">Level {level}!</span> {message}
+      <span className="hype-train-words-lead">{t('hype-train-banner-level-up-lead', { level })}</span> {message}
     </>
   );
   if (still) {

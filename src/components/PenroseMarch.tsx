@@ -1,5 +1,6 @@
 import { useId, type CSSProperties, type ReactNode } from 'react';
 import { IS_WEBKITGTK } from '../utils/platform';
+import { useT } from '../i18n';
 
 /**
  * The StreamNook mark: nine isometric cubes forming a Penrose impossible
@@ -76,6 +77,7 @@ const PenroseMarch = ({ size = 100, className }: PenroseMarchProps) => {
   // Two loaders can be mounted at once, so gradient ids have to be per
   // instance. useId emits colons, which are not safe inside url(#...).
   const uid = useId().replace(/:/g, '');
+  const t = useT();
   const topId = `pm-top-${uid}`;
   const rightId = `pm-right-${uid}`;
   const leftId = `pm-left-${uid}`;
@@ -85,7 +87,6 @@ const PenroseMarch = ({ size = 100, className }: PenroseMarchProps) => {
   const right = <polygon points={FACE_RIGHT} fill={`url(#${rightId})`} />;
   const left = <polygon points={FACE_LEFT} fill={`url(#${leftId})`} />;
 
-  // Each seam strip impersonates the darker of its two faces.
   const seamV = <polygon className="pm-seam" points={SEAM_V} fill={`url(#${leftId})`} />;
   const seamTR = <polygon className="pm-seam" points={SEAM_TR} fill={`url(#${rightId})`} />;
   const seamTL = <polygon className="pm-seam" points={SEAM_TL} fill={`url(#${leftId})`} />;
@@ -187,7 +188,7 @@ const PenroseMarch = ({ size = 100, className }: PenroseMarchProps) => {
         width={size}
         height={Math.round((size * VIEW_BOX_HEIGHT) / VIEW_BOX_WIDTH)}
         role="img"
-        aria-label="Loading"
+        aria-label={t('penrose-march-loading')}
         style={{ display: 'block' }}
       >
         {defs}
@@ -209,7 +210,7 @@ const PenroseMarch = ({ size = 100, className }: PenroseMarchProps) => {
     <div
       className={className ? `penrose-march penrose-march--layered ${className}` : 'penrose-march penrose-march--layered'}
       role="img"
-      aria-label="Loading"
+      aria-label={t('penrose-march-loading')}
       // Width through a custom property rather than an inline width, so a
       // caller's class can still size the mark; the height follows from the
       // aspect ratio in the stylesheet.

@@ -13,9 +13,12 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.StyleSpan
 import android.util.Log
+import androidx.activity.ComponentActivity
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.graphics.drawable.IconCompat
+import androidx.lifecycle.Lifecycle
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
@@ -25,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 /**
  * Posts a mention notification the Rust core already decided to show
@@ -39,6 +43,11 @@ import org.json.JSONObject
  */
 @TauriPlugin
 class MentionNotifyPlugin(private val activity: Activity) : Plugin(activity) {
+  companion object {
+    private val workerExecutor = Executors.newFixedThreadPool(2) { runnable ->
+      Thread(runnable, "sn-notify-plugin").apply { isDaemon = true }
+    }
+  }
   @Command
   fun post(invoke: Invoke) {
     val a = invoke.getArgs()
@@ -63,9 +72,8 @@ class MentionNotifyPlugin(private val activity: Activity) : Plugin(activity) {
     )
     invoke.resolve()
     val context = activity.applicationContext
-    // Off the caller's thread: the pictures are fetched first, and posting is
-    // never worth blocking the chat lane that emitted the event.
-    Thread { MentionNotifier.post(context, item) }.start()
+    // Off the caller's thread via a bounded pool so chat/mention bursts never spawn unbounded threads.
+    workerExecutor.execute { MentionNotifier.post(context, item) }
   }
 
   /**
@@ -94,7 +102,7 @@ class MentionNotifyPlugin(private val activity: Activity) : Plugin(activity) {
       unread = meta.optInt("unread_count", 0),
     )
     val context = activity.applicationContext
-    Thread { WhisperNotifier.post(context, item) }.start()
+    workerExecutor.execute { WhisperNotifier.post(context, item) }
   }
 
   /**
@@ -109,7 +117,7 @@ class MentionNotifyPlugin(private val activity: Activity) : Plugin(activity) {
     val known = a.optJSONArray("known").stringSet()
     invoke.resolve()
     val context = activity.applicationContext
-    Thread { MentionNotifier.settle(context, unread, known) }.start()
+    workerExecutor.execute { MentionNotifier.settle(context, unread, known) }
   }
 
   /** Whisper conversations read in the app: `read_keys`, or every one not in `unread_keys`. */
@@ -120,7 +128,59 @@ class MentionNotifyPlugin(private val activity: Activity) : Plugin(activity) {
     val unread = if (a.has("unread_keys")) a.optJSONArray("unread_keys").stringSet() else null
     invoke.resolve()
     val context = activity.applicationContext
-    Thread { WhisperNotifier.settle(context, read, unread) }.start()
+    workerExecutor.execute { WhisperNotifier.settle(context, read, unread) }
+  }
+
+  @Command
+  fun postStreamnookAlert(invoke: Invoke) {
+    val a = invoke.getArgs()
+    val room = a.str("room")
+    val openKey = a.str("open_key")
+    val channel = a.str("channel").ifEmpty { room }
+    val displayName = a.str("display_name")
+    val body = a.str("body")
+    val silent = a.optBoolean("silent", true)
+    val arrivalAtMs = a.optLong("arrival_at_ms", System.currentTimeMillis())
+    invoke.resolve()
+    val foregroundNonPip =
+      (activity as? ComponentActivity)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true &&
+        !activity.isInPictureInPictureMode
+    if (foregroundNonPip) return
+    if (room.isEmpty() || openKey.isEmpty() || displayName.isEmpty()) return
+    val context = activity.applicationContext
+    workerExecutor.execute {
+      try {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return@execute
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        NotifyChannels.ensure(context, nm)
+        val notifId = "sn-alert:$room".hashCode()
+        val intent = Intent(context, MainActivity::class.java).apply {
+          flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+          putExtra(NotifyWorker.EXTRA_CHANNEL, openKey)
+        }
+        val pending = PendingIntent.getActivity(
+          context,
+          notifId,
+          intent,
+          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val title = AppLocale.getString(context, R.string.sn_streamnook_alert_title, displayName, channel)
+        val builder = NotificationCompat.Builder(context, NotifyChannels.MENTIONS)
+          .setSmallIcon(R.drawable.ic_stat_notify)
+          .setContentTitle(title)
+          .setContentText(body)
+          .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+          .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+          .setWhen(arrivalAtMs)
+          .setShowWhen(true)
+          .setAutoCancel(true)
+          .setSilent(silent)
+          .setContentIntent(pending)
+        nm.notify(notifId, builder.build())
+      } catch (e: Exception) {
+        Log.w(NotifyRenderer.TAG, "streamnook user alert notification failed", e)
+      }
+    }
   }
 }
 
@@ -219,7 +279,7 @@ object MentionNotifier {
     val (face, art) = pictures(m)
     try {
       val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      NotifyChannels.ensure(nm)
+      NotifyChannels.ensure(context, nm)
       // The app and a push can post for the same chat at once; each reads the
       // chat's notification back and adds to it, so one at a time.
       synchronized(this) { postLocked(context, nm, m, face, art) }
@@ -234,7 +294,7 @@ object MentionNotifier {
     // there joins the same conversation instead of stacking a new row.
     val notifId = "mention:${m.room}".hashCode()
 
-    val me = Person.Builder().setName("You").build()
+    val me = Person.Builder().setName(AppLocale.getString(context, R.string.sn_notify_you)).build()
     val senderBuilder = Person.Builder()
       .setName(m.senderName.ifEmpty { m.senderLogin })
       .setKey("${m.platform}:${m.senderLogin}")
@@ -360,16 +420,17 @@ object MentionNotifier {
       if (title.isEmpty() && text.isEmpty()) continue
       lines.add(inboxLine(title, text))
     }
+    val lctx = AppLocale.context(context)
     val chats = 1 + others.size
     val inbox = NotificationCompat.InboxStyle()
     lines.forEach { inbox.addLine(it) }
-    if (chats > 1) inbox.setSummaryText("From $chats chats")
+    if (chats > 1) inbox.setSummaryText(lctx.getString(R.string.sn_mention_summary_chats, chats))
 
     val summary = NotificationCompat.Builder(context, NotifyChannels.MENTIONS)
       .setSmallIcon(R.drawable.ic_stat_notify)
       .setContentTitle(newestTitle)
       .setContentText(newestText)
-      .setSubText("Mentions")
+      .setSubText(lctx.getString(R.string.sn_mention_subtext))
       .setStyle(inbox)
       .setGroup(GROUP)
       .setGroupSummary(true)

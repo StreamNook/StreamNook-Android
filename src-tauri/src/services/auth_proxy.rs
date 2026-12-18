@@ -72,9 +72,18 @@ pub(crate) fn clear_entitlement_caches() {
 
 /// POST an inline GQL query with the viewer's web cookie; return the JSON body.
 pub(crate) async fn gql_query(oauth_token: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+    gql_query_within(oauth_token, body, Duration::from_secs(8)).await
+}
+
+pub(crate) async fn gql_query_within(
+    oauth_token: &str,
+    body: serde_json::Value,
+    timeout: Duration,
+) -> Result<serde_json::Value> {
     let client = web_client();
     let resp: serde_json::Value = client
         .post("https://gql.twitch.tv/gql")
+        .timeout(timeout)
         .header("Authorization", format!("OAuth {}", oauth_token))
         .header("Client-ID", TWITCH_WEB_CLIENT_ID)
         .json(&body)
@@ -87,71 +96,118 @@ pub(crate) async fn gql_query(oauth_token: &str, body: serde_json::Value) -> Res
     Ok(resp)
 }
 
-/// Account-wide Turbo status (`currentUser.hasTurbo`). Cached per OAuth token
-/// for `TURBO_TTL`. A Turbo account is ad-free on EVERY channel via the
-/// authenticated stream.
-pub(crate) async fn account_has_turbo(oauth_token: &str) -> bool {
-    {
-        let lock = TURBO_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some((val, at)) = lock.lock().unwrap().get(oauth_token).copied() {
-            if at.elapsed() < TURBO_TTL {
-                return val;
-            }
+/// What Twitch said about an entitlement: a definite answer, or nothing usable
+/// (a failed request, an `errors` body, a non-JSON body).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Yes,
+    No,
+    Unknown,
+}
+
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
+const ATTEMPT_GAP: Duration = Duration::from_millis(400);
+const STALE_DEFINITE_MAX: Duration = Duration::from_secs(24 * 3600);
+
+pub(crate) fn turbo_verdict(body: &serde_json::Value) -> Verdict {
+    match body.pointer("/data/currentUser/hasTurbo").and_then(|x| x.as_bool()) {
+        Some(true) => Verdict::Yes,
+        Some(false) => Verdict::No,
+        None => Verdict::Unknown,
+    }
+}
+
+pub(crate) fn sub_verdict(body: &serde_json::Value) -> Verdict {
+    match body.pointer("/data/user/self/subscriptionBenefit") {
+        Some(x) if x.is_null() => Verdict::No,
+        Some(_) => Verdict::Yes,
+        None => Verdict::Unknown,
+    }
+}
+
+/// One entitlement lookup: a fresh cached verdict wins; otherwise up to two
+/// tries `gap` apart. Only a definite answer is cached. When both tries come
+/// back Unknown, the last definite verdict for this key stands if it is under
+/// 24 hours old; with none, the answer stays Unknown.
+async fn settle<K, F, Fut>(
+    cache: &Mutex<HashMap<K, (bool, Instant)>>,
+    key: K,
+    ttl: Duration,
+    gap: Duration,
+    stale_max: Duration,
+    mut attempt: F,
+) -> Verdict
+where
+    K: std::hash::Hash + Eq,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Verdict>,
+{
+    let as_verdict = |yes: bool| if yes { Verdict::Yes } else { Verdict::No };
+    if let Some((val, at)) = cache.lock().unwrap().get(&key).copied() {
+        if at.elapsed() < ttl {
+            return as_verdict(val);
         }
     }
-    let body = serde_json::json!({ "query": "query{currentUser{hasTurbo}}" });
-    let turbo = match gql_query(oauth_token, body).await {
-        Ok(v) => v
-            .pointer("/data/currentUser/hasTurbo")
-            .and_then(|x| x.as_bool())
-            .unwrap_or(false),
-        Err(e) => {
-            warn!("[AuthProxy] hasTurbo query failed: {}", e);
-            false
+    for round in 0..2 {
+        if round > 0 {
+            tokio::time::sleep(gap).await;
         }
-    };
-    TURBO_CACHE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap()
-        .insert(oauth_token.to_string(), (turbo, Instant::now()));
-    turbo
+        let verdict = attempt().await;
+        if verdict != Verdict::Unknown {
+            cache.lock().unwrap().insert(key, (verdict == Verdict::Yes, Instant::now()));
+            return verdict;
+        }
+    }
+    match cache.lock().unwrap().get(&key).copied() {
+        Some((val, at)) if at.elapsed() < stale_max => as_verdict(val),
+        _ => Verdict::Unknown,
+    }
+}
+
+async fn ask_twitch(oauth_token: &str, body: serde_json::Value, what: &str) -> Option<serde_json::Value> {
+    match gql_query_within(oauth_token, body, ATTEMPT_TIMEOUT).await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            warn!("[AuthProxy] {what} query failed: {e}");
+            None
+        }
+    }
+}
+
+/// Account-wide Turbo status (`currentUser.hasTurbo`). A definite answer is
+/// cached per OAuth token for `TURBO_TTL`. A Turbo account is ad-free on EVERY
+/// channel via the authenticated stream.
+pub(crate) async fn account_turbo(oauth_token: &str) -> Verdict {
+    let cache = TURBO_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    settle(cache, oauth_token.to_string(), TURBO_TTL, ATTEMPT_GAP, STALE_DEFINITE_MAX, || async move {
+        let body = serde_json::json!({ "query": "query{currentUser{hasTurbo}}" });
+        match ask_twitch(oauth_token, body, "hasTurbo").await {
+            Some(v) => turbo_verdict(&v),
+            None => Verdict::Unknown,
+        }
+    })
+    .await
 }
 
 /// Whether the viewer has an active sub to `channel`
-/// (`user.self.subscriptionBenefit` non-null). Cached per channel for `SUB_TTL`.
-/// A subbed channel is ad-free via the authenticated stream — same usher
-/// mechanism as Turbo, scoped to that channel.
-pub(crate) async fn is_subscribed(channel: &str, oauth_token: &str) -> bool {
+/// (`user.self.subscriptionBenefit` non-null). A definite answer is cached per
+/// token and channel for `SUB_TTL`. A subbed channel is ad-free via the
+/// authenticated stream, the same usher mechanism as Turbo, scoped to that
+/// channel.
+pub(crate) async fn channel_subscription(channel: &str, oauth_token: &str) -> Verdict {
+    let cache = SUB_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (oauth_token.to_string(), channel.to_string());
-    {
-        let lock = SUB_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some((val, at)) = lock.lock().unwrap().get(&key).copied() {
-            if at.elapsed() < SUB_TTL {
-                return val;
-            }
+    settle(cache, key, SUB_TTL, ATTEMPT_GAP, STALE_DEFINITE_MAX, || async move {
+        let body = serde_json::json!({
+            "query": "query($l:String!){user(login:$l){self{subscriptionBenefit{id}}}}",
+            "variables": { "l": channel }
+        });
+        match ask_twitch(oauth_token, body, "sub-status").await {
+            Some(v) => sub_verdict(&v),
+            None => Verdict::Unknown,
         }
-    }
-    let body = serde_json::json!({
-        "query": "query($l:String!){user(login:$l){self{subscriptionBenefit{id}}}}",
-        "variables": { "l": channel }
-    });
-    let subbed = match gql_query(oauth_token, body).await {
-        Ok(v) => v
-            .pointer("/data/user/self/subscriptionBenefit")
-            .map(|x| !x.is_null())
-            .unwrap_or(false),
-        Err(e) => {
-            warn!("[AuthProxy] sub-status query for {} failed: {}", channel, e);
-            false
-        }
-    };
-    SUB_CACHE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap()
-        .insert(key, (subbed, Instant::now()));
-    subbed
+    })
+    .await
 }
 
 /// How a channel's playback resolved, surfaced to the UI (so it can say
@@ -172,6 +228,10 @@ pub struct PlaybackStatus {
     /// (SN-40). Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// True when Twitch gave no usable answer about Turbo or a sub, so the
+    /// start was routed as a non-entitled one. Never sent to the UI.
+    #[serde(skip)]
+    pub entitlement_unknown: bool,
 }
 
 static STATUS: OnceCell<Mutex<HashMap<String, PlaybackStatus>>> = OnceCell::new();
@@ -189,11 +249,12 @@ pub fn get_status(channel: &str) -> Option<PlaybackStatus> {
 }
 
 /// The usher query every live master fetch sends, with this playback token.
-fn usher_query(sig: &str, token: &str) -> String {
+fn usher_query(sig: &str, token: &str, player_type: &str) -> String {
     format!(
-        "platform=web&player_type=embed&allow_source=true&allow_audio_only=true\
+        "platform=web&player_type={player_type}&allow_source=true&allow_audio_only=true\
          &playlist_include_framerate=true&supported_codecs=av1,h264,h265&fast_bread=true\
          &include_unavailable=true&sig={sig}&token={tok}",
+        player_type = player_type,
         sig = sig,
         tok = urlencoding::encode(token),
     )
@@ -201,17 +262,21 @@ fn usher_query(sig: &str, token: &str) -> String {
 
 /// The v1 live master: the landscape ladder every start plays today. v1
 /// ignores `multigroup_video`, so it never carries a portrait ladder.
-fn v1_usher_url(channel: &str, sig: &str, token: &str) -> String {
-    format!("https://usher.ttvnw.net/api/channel/hls/{}.m3u8?{}", channel, usher_query(sig, token))
+fn v1_usher_url(channel: &str, sig: &str, token: &str, player_type: &str) -> String {
+    format!(
+        "https://usher.ttvnw.net/api/channel/hls/{}.m3u8?{}",
+        channel,
+        usher_query(sig, token, player_type)
+    )
 }
 
 /// The v2 live master with every ladder (SN-40): a dual-format broadcast's
 /// portrait ladder appears only here. Same query, same signature and token.
-fn v2_usher_url(channel: &str, sig: &str, token: &str) -> String {
+fn v2_usher_url(channel: &str, sig: &str, token: &str, player_type: &str) -> String {
     format!(
         "https://usher.ttvnw.net/api/v2/channel/hls/{}.m3u8?{}&multigroup_video=true",
         channel,
-        usher_query(sig, token)
+        usher_query(sig, token, player_type)
     )
 }
 
@@ -231,14 +296,14 @@ impl DualFetch {
     }
 }
 
-/// Start the v2 fetch of `url` on its own task.
-pub(crate) fn spawn_v2(url: String, label: String) -> DualFetch {
+/// Start the v2 fetch of `url` on its own task using the given `Referer`/`Origin`.
+pub(crate) fn spawn_v2_with_referer(url: String, label: String, referer: &'static str) -> DualFetch {
     let started = Instant::now();
     let handle = tokio::spawn(async move {
         let resp = match web_client()
             .get(&url)
-            .header("Referer", "https://player.twitch.tv")
-            .header("Origin", "https://player.twitch.tv")
+            .header("Referer", referer)
+            .header("Origin", referer)
             .send()
             .await
         {
@@ -258,6 +323,11 @@ pub(crate) fn spawn_v2(url: String, label: String) -> DualFetch {
     DualFetch { handle, started }
 }
 
+/// Start the v2 fetch of `url` on its own task (embed referer default).
+pub(crate) fn spawn_v2(url: String, label: String) -> DualFetch {
+    spawn_v2_with_referer(url, label, "https://player.twitch.tv")
+}
+
 /// Direct Twitch fetch: GQL playbackAccessToken then usher master. Sends the
 /// viewer's own credential when present (entitled accounts get their ad-free
 /// master this way); works anonymously otherwise, same as the logged-out web
@@ -270,20 +340,21 @@ pub(crate) async fn fetch_auth_master(channel: &str, oauth_token: Option<&str>) 
 /// on the same token, fetched alongside v1 rather than after it. Only a
 /// phone's solo start asks: tiles, Cast, the ad pivot, the soaks and the
 /// desktop never fetch v2. The v1 master is byte-identical either way.
+/// Debug-build switch `STREAMNOOK_FORCE_ANON_PLAYBACK=1`: playback is fetched
+/// anonymously and the Turbo/sub check is skipped, so an ad-free account
+/// (Turbo or a sub) sees what un-entitled viewers get and the Ad-Free plugin
+/// path can be exercised. Release builds never honor it.
+pub(crate) fn force_anon_playback() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("STREAMNOOK_FORCE_ANON_PLAYBACK").is_ok_and(|v| v != "0" && !v.is_empty())
+}
+
 pub(crate) async fn fetch_auth_masters(
     channel: &str,
     oauth_token: Option<&str>,
     want_dual: bool,
 ) -> Result<(String, Option<DualFetch>)> {
-    // Dev switch: drop the viewer credential so the playback token carries no
-    // entitlement. Lets an ad-free account (Turbo/sub) reproduce what un-
-    // entitled viewers receive — server-side ad splices in particular — which
-    // is otherwise untestable from such an account. Set
-    // STREAMNOOK_FORCE_ANON_PLAYBACK=1 in the dev shell; never set in release.
-    let oauth_token = if std::env::var("STREAMNOOK_FORCE_ANON_PLAYBACK")
-        .map(|v| v != "0" && !v.is_empty())
-        .unwrap_or(false)
-    {
+    let oauth_token = if force_anon_playback() {
         warn!("[AuthProxy] STREAMNOOK_FORCE_ANON_PLAYBACK set: requesting {channel} anonymously");
         None
     } else {
@@ -294,75 +365,142 @@ pub(crate) async fn fetch_auth_masters(
     let authenticated = oauth_token.is_some();
     let client = web_client();
 
-    let gql_body = serde_json::json!({
-        "operationName": "PlaybackAccessToken",
-        "extensions": {
-            "persistedQuery": {
-                "version": 1,
-                "sha256Hash": PLAYBACK_ACCESS_TOKEN_HASH,
+    let fetch_for_player = |player_type: &'static str, platform: &'static str, referer: &'static str| {
+        let client = client.clone();
+        async move {
+        let gql_body = serde_json::json!({
+            "operationName": "PlaybackAccessToken",
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": PLAYBACK_ACCESS_TOKEN_HASH,
+                }
+            },
+            "variables": {
+                "isLive": true,
+                "login": channel,
+                "isVod": false,
+                "vodID": "",
+                "playerType": player_type,
+                "platform": platform,
             }
-        },
-        "variables": {
-            "isLive": true,
-            "login": channel,
-            "isVod": false,
-            "vodID": "",
-            "playerType": "embed",
-            "platform": "site",
+        });
+
+        let mut req = client
+            .post("https://gql.twitch.tv/gql")
+            .header("Client-ID", TWITCH_WEB_CLIENT_ID)
+            .json(&gql_body);
+        if let Some(token) = oauth_token {
+            req = req.header("Authorization", format!("OAuth {}", token));
         }
-    });
-
-    let mut req = client
-        .post("https://gql.twitch.tv/gql")
-        .header("Client-ID", TWITCH_WEB_CLIENT_ID)
-        .json(&gql_body);
-    if let Some(token) = oauth_token {
-        req = req.header("Authorization", format!("OAuth {}", token));
-    }
-    let gql_resp: serde_json::Value = req
-        .send()
-        .await
-        .context("GQL request failed")?
-        .json()
-        .await
-        .context("GQL response not JSON")?;
-
-    let pat = gql_resp
-        .get("data")
-        .and_then(|d| d.get("streamPlaybackAccessToken"))
-        .ok_or_else(|| anyhow!("GQL missing streamPlaybackAccessToken: {}", gql_resp))?;
-    let sig = pat
-        .get("signature")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("no sig"))?;
-    let value = pat
-        .get("value")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("no token value"))?;
-
-    let usher = v1_usher_url(channel, sig, value);
-    // v2 goes out now, beside v1, on the same token. A v1 failure ends it.
-    let dual = want_dual.then(|| spawn_v2(v2_usher_url(channel, sig, value), channel.to_string()));
-    let v1 = async {
-        let resp = client
-            .get(&usher)
-            .header("Referer", "https://player.twitch.tv")
-            .header("Origin", "https://player.twitch.tv")
+        let gql_resp: serde_json::Value = req
             .send()
             .await
-            .context("usher request failed")?;
-        if !resp.status().is_success() {
-            return Err(anyhow!("usher returned {}", resp.status()));
-        }
-        Ok::<String, anyhow::Error>(resp.text().await?)
-    };
-    let master = match v1.await {
-        Ok(master) => master,
-        Err(e) => {
-            if let Some(dual) = &dual {
-                dual.abort();
+            .context("GQL request failed")?
+            .json()
+            .await
+            .context("GQL response not JSON")?;
+
+        let pat = gql_resp
+            .get("data")
+            .and_then(|d| d.get("streamPlaybackAccessToken"))
+            .ok_or_else(|| anyhow!("GQL missing streamPlaybackAccessToken: {}", gql_resp))?;
+        let sig = pat
+            .get("signature")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("no sig"))?;
+        let value = pat
+            .get("value")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("no token value"))?;
+
+        // Inspect Twitch's token `authorization` block:
+        // - Subscriber-only broadcasts return `isForbidden: true` with
+        //   `forbiddenReasonCode: "SUBSCRIBER_ONLY_LIVE"` (or `SUBSCRIBER_ONLY_*`);
+        //   fail fast with a clear message instead of retrying or bypassing (SN-538/SN-578).
+        // - Channels like `primevideo` (Amazon-hosted broadcasts) forbid
+        //   `playerType: "embed"` via `isForbidden: true` without a subscriber
+        //   reason; signal that so the caller retries with `"site"` (SN-628).
+        let (forbidden, forbidden_reason) = parse_token_authorization(value);
+        if forbidden {
+            if is_subscriber_only_reason(forbidden_reason.as_deref()) {
+                return Err(anyhow!(
+                    "Subscriber-only stream: a subscription to {channel} is required to watch"
+                ));
             }
-            return Err(e);
+            if player_type == "embed" {
+                return Err(anyhow!("embed playback forbidden by channel authorization"));
+            }
+            let detail = forbidden_reason
+                .as_deref()
+                .map(str::to_string)
+                .unwrap_or_else(|| crate::services::i18n::t("rs-auth-proxy-channel-authorization"));
+            return Err(anyhow!(
+                "{}",
+                crate::services::i18n::t_args(
+                    "rs-auth-proxy-playback-forbidden",
+                    &[
+                        ("channel", sn_i18n::FluentValue::from(channel)),
+                        ("detail", sn_i18n::FluentValue::from(detail)),
+                    ],
+                )
+            ));
+        }
+
+        let usher = v1_usher_url(channel, sig, value, player_type);
+        // v2 goes out now, beside v1, on the same token and player_type/referer.
+        let dual = want_dual.then(|| {
+            spawn_v2_with_referer(
+                v2_usher_url(channel, sig, value, player_type),
+                channel.to_string(),
+                referer,
+            )
+        });
+        let v1 = async {
+            let resp = client
+                .get(&usher)
+                .header("Referer", referer)
+                .header("Origin", referer)
+                .send()
+                .await
+                .context("usher request failed")?;
+            if !resp.status().is_success() {
+                return Err(anyhow!("usher returned {}", resp.status()));
+            }
+            Ok::<String, anyhow::Error>(resp.text().await?)
+        };
+        match v1.await {
+            Ok(master) => Ok((master, dual)),
+            Err(e) => {
+                if let Some(dual) = &dual {
+                    dual.abort();
+                }
+                Err(e)
+            }
+        }
+        }
+    };
+
+    // Try `embed` first (avoids mid-roll restrictions on ordinary channels),
+    // falling back to `site`/`web` when a channel like `primevideo` disables
+    // embedded playback or usher returns 403/400 on `embed` (SN-628, SN-578).
+    // Subscriber-only refusals are terminal and never retried on `site`.
+    let (master, dual) = match fetch_for_player("embed", "web", "https://player.twitch.tv").await {
+        Ok(res) => res,
+        Err(embed_err) => {
+            let msg = embed_err.to_string();
+            let should_retry_site = !is_subscriber_only_error_msg(&msg)
+                && (msg.contains("forbidden")
+                    || msg.contains("403")
+                    || msg.contains("400"));
+            if should_retry_site {
+                log::info!(
+                    "[auth_proxy] {channel}: embed master failed ({msg}); retrying with site player"
+                );
+                fetch_for_player("site", "web", "https://www.twitch.tv").await?
+            } else {
+                return Err(embed_err);
+            }
         }
     };
 
@@ -379,7 +517,13 @@ pub(crate) async fn fetch_auth_masters(
         // region-unlocked tiers on. authenticated == oauth_token.is_some().
         let oauth = oauth_token.expect("authenticated implies an oauth token");
         match recover_geo_blocked_master(channel, oauth).await {
-            Some(relay_master) => return Ok((splice_missing_tiers(&master, &relay_master), dual)),
+            Some(relay_master) => {
+                let spliced = splice_missing_tiers(&master, &relay_master);
+                if grafted_tier_answers(&spliced, &master).await {
+                    return Ok((spliced, dual));
+                }
+                log::debug!("[auth_proxy] {channel}: geo-unlocked tier did not answer from here; keeping the base tiers");
+            }
             None => log::debug!("[auth_proxy] {channel}: geo-unlock relay recover failed"),
         }
     }
@@ -401,6 +545,40 @@ const QUALITY_MEDIA_URL: &str = "https://modroom.streamnook.app/quality-media";
 /// live reload) through the relay's region instead of directly from the viewer's
 /// blocked location. This is what makes an unlocked tier actually playable, not
 /// just present in the menu.
+/// Parse `authorization.isForbidden` and `authorization.forbiddenReasonCode` from
+/// a Twitch `streamPlaybackAccessToken` / `videoPlaybackAccessToken` JSON blob.
+pub(crate) fn parse_token_authorization(token_value: &str) -> (bool, Option<String>) {
+    let Some(auth) = serde_json::from_str::<serde_json::Value>(token_value)
+        .ok()
+        .and_then(|v| v.get("authorization").cloned())
+    else {
+        return (false, None);
+    };
+    let forbidden = auth
+        .get("isForbidden")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let reason = auth
+        .get("forbiddenReasonCode")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    (forbidden, reason)
+}
+
+/// True when Twitch's `forbiddenReasonCode` indicates a subscriber-only gate.
+pub(crate) fn is_subscriber_only_reason(reason: Option<&str>) -> bool {
+    reason.is_some_and(|r| r.to_ascii_uppercase().contains("SUBSCRIBER_ONLY"))
+}
+
+/// True when an error returned by `fetch_auth_masters` or `fetch_vod_masters`
+/// represents a terminal subscriber-only gate (no retries, no ad-bypass).
+pub(crate) fn is_subscriber_only_error_msg(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("subscriber-only") || lower.contains("subscriber_only")
+}
+
 fn relay_media_url(original: &str) -> String {
     format!(
         "{}?region=weur&u={}",
@@ -547,6 +725,38 @@ fn splice_missing_tiers(base: &str, extra: &str) -> String {
     out
 }
 
+fn grafted_playlist_urls(spliced: &str, base: &str) -> Vec<String> {
+    let have: std::collections::HashSet<&str> = base.lines().map(str::trim).collect();
+    spliced
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !have.contains(l))
+        .map(String::from)
+        .collect()
+}
+
+fn is_playable_media_playlist(body: &str) -> bool {
+    body.contains("#EXTM3U") && body.contains("#EXTINF")
+}
+
+async fn grafted_tier_answers(spliced: &str, base: &str) -> bool {
+    let Some(url) = grafted_playlist_urls(spliced, base).into_iter().next() else {
+        return true;
+    };
+    let Ok(resp) = crate::services::http::client()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(4))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    resp.text().await.map(|b| is_playable_media_playlist(&b)).unwrap_or(false)
+}
+
 /// Ask the relay to re-fetch `channel`'s master from an allowed region. AUTHZ_GEO
 /// is baked into the playback token when it is MINTED (by the mint request's IP),
 /// so the relay has to mint it in-region — which needs the viewer's login. We hand
@@ -612,7 +822,7 @@ https://r/1080.m3u8\n";
 
     #[test]
     fn the_v1_url_is_unchanged_and_v2_adds_every_ladder_on_the_same_token() {
-        let v1 = v1_usher_url("zerator", "SIG", "{\"a\":1}");
+        let v1 = v1_usher_url("zerator", "SIG", "{\"a\":1}", "embed");
         assert_eq!(
             v1,
             "https://usher.ttvnw.net/api/channel/hls/zerator.m3u8?platform=web&player_type=embed\
@@ -621,10 +831,26 @@ https://r/1080.m3u8\n";
              &sig=SIG&token=%7B%22a%22%3A1%7D"
         );
         assert!(!v1.contains("multigroup_video"), "v1 stays byte-identical");
-        let v2 = v2_usher_url("zerator", "SIG", "{\"a\":1}");
+        let v2 = v2_usher_url("zerator", "SIG", "{\"a\":1}", "embed");
         assert!(v2.starts_with("https://usher.ttvnw.net/api/v2/channel/hls/zerator.m3u8?"), "{v2}");
         assert!(v2.ends_with("&multigroup_video=true"), "{v2}");
         assert!(v2.contains("&sig=SIG&token=%7B%22a%22%3A1%7D"), "same signature and token: {v2}");
+    }
+
+    #[test]
+    fn only_the_region_unlocked_tier_is_checked_before_it_is_offered() {
+        let spliced = splice_missing_tiers(VIEWER, REGION);
+        let graft = format!("{}?region=weur&u={}", QUALITY_MEDIA_URL, "https%3A%2F%2Fr%2F1440.m3u8");
+        assert_eq!(grafted_playlist_urls(&spliced, VIEWER), vec![graft]);
+        assert!(grafted_playlist_urls(VIEWER, VIEWER).is_empty(), "nothing grafted, nothing to check");
+    }
+
+    #[test]
+    fn a_refused_or_empty_unlocked_tier_is_not_offered() {
+        assert!(is_playable_media_playlist("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,live\nhttps://s/1.ts\n"));
+        assert!(!is_playable_media_playlist("#EXTM3U\n#EXT-X-TARGETDURATION:2\n"), "no segments");
+        assert!(!is_playable_media_playlist("<html>403 Forbidden</html>"), "an error page");
+        assert!(!is_playable_media_playlist(""));
     }
 
     /// Landscape golden (SN-40): the geo-spliced master keeps choosing what
@@ -646,5 +872,91 @@ https://r/1080.m3u8\n";
         assert_eq!(tr::quality_names_on(true, &v), phone);
         assert_eq!(tr::quality_names_on(false, &v), desktop);
         assert_eq!(tr::quality_names(&v), if cfg!(mobile) { phone } else { desktop });
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    type TestCache = Mutex<HashMap<String, (bool, Instant)>>;
+
+    async fn settle_aged(
+        cache: &TestCache,
+        script: Vec<Verdict>,
+        ttl: Duration,
+        stale_max: Duration,
+    ) -> (Verdict, usize) {
+        let calls = AtomicUsize::new(0);
+        let verdict = settle(cache, "tok".to_string(), ttl, Duration::ZERO, stale_max, || {
+            let i = calls.fetch_add(1, Ordering::SeqCst);
+            let answer = script.get(i).copied().unwrap_or(Verdict::Unknown);
+            async move { answer }
+        })
+        .await;
+        (verdict, calls.load(Ordering::SeqCst))
+    }
+
+    async fn settle_script(cache: &TestCache, script: Vec<Verdict>) -> (Verdict, usize) {
+        settle_aged(cache, script, Duration::from_secs(60), STALE_DEFINITE_MAX).await
+    }
+
+    #[test]
+    fn verdicts_read_the_gql_bodies() {
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        assert_eq!(turbo_verdict(&j(r#"{"data":{"currentUser":{"hasTurbo":true}}}"#)), Verdict::Yes);
+        assert_eq!(turbo_verdict(&j(r#"{"data":{"currentUser":{"hasTurbo":false}}}"#)), Verdict::No);
+        assert_eq!(turbo_verdict(&j(r#"{"errors":[{"message":"x"}]}"#)), Verdict::Unknown);
+        assert_eq!(turbo_verdict(&j(r#"{"data":{"currentUser":null}}"#)), Verdict::Unknown);
+        let sub = r#"{"data":{"user":{"self":{"subscriptionBenefit":{"id":"1"}}}}}"#;
+        assert_eq!(sub_verdict(&j(sub)), Verdict::Yes);
+        let none = r#"{"data":{"user":{"self":{"subscriptionBenefit":null}}}}"#;
+        assert_eq!(sub_verdict(&j(none)), Verdict::No);
+        assert_eq!(sub_verdict(&j(r#"{"errors":[{"message":"x"}]}"#)), Verdict::Unknown);
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_not_cached() {
+        let cache = TestCache::default();
+        let (verdict, calls) = settle_script(&cache, vec![]).await;
+        assert_eq!((verdict, calls), (Verdict::Unknown, 2));
+        assert!(cache.lock().unwrap().is_empty());
+        let (verdict, calls) = settle_script(&cache, vec![Verdict::Yes]).await;
+        assert_eq!((verdict, calls), (Verdict::Yes, 1), "the next lookup asks again");
+    }
+
+    #[tokio::test]
+    async fn one_failure_then_success_is_entitled() {
+        let cache = TestCache::default();
+        let (verdict, calls) = settle_script(&cache, vec![Verdict::Unknown, Verdict::Yes]).await;
+        assert_eq!((verdict, calls), (Verdict::Yes, 2));
+        let (verdict, calls) = settle_script(&cache, vec![]).await;
+        assert_eq!((verdict, calls), (Verdict::Yes, 0), "a fresh definite answer is served from the cache");
+    }
+
+    #[tokio::test]
+    async fn unknown_returns_the_last_definite_verdict() {
+        let cache = TestCache::default();
+        cache.lock().unwrap().insert("tok".into(), (true, Instant::now()));
+        let (verdict, calls) = settle_aged(&cache, vec![], Duration::ZERO, STALE_DEFINITE_MAX).await;
+        assert_eq!((verdict, calls), (Verdict::Yes, 2), "past its TTL it asks, then falls back");
+        let (verdict, _) = settle_aged(&cache, vec![], Duration::ZERO, Duration::ZERO).await;
+        assert_eq!(verdict, Verdict::Unknown, "a verdict over 24 hours old no longer stands");
+        let (verdict, _) = settle_aged(&cache, vec![Verdict::No], Duration::ZERO, Duration::ZERO).await;
+        assert_eq!(verdict, Verdict::No);
+    }
+
+    #[test]
+    fn token_authorization_detects_subscriber_only_and_embed_blocks() {
+        let sub_only = r#"{"authorization":{"isForbidden":true,"forbiddenReasonCode":"SUBSCRIBER_ONLY_LIVE"}}"#;
+        let (forbidden, reason) = parse_token_authorization(sub_only);
+        assert!(forbidden);
+        assert_eq!(reason.as_deref(), Some("SUBSCRIBER_ONLY_LIVE"));
+        assert!(is_subscriber_only_reason(reason.as_deref()));
+
+        let embed_only = r#"{"authorization":{"isForbidden":true,"forbiddenReasonCode":"UNAUTHORIZED_ENTITLEMENTS"}}"#;
+        let (forbidden, reason) = parse_token_authorization(embed_only);
+        assert!(forbidden);
+        assert!(!is_subscriber_only_reason(reason.as_deref()));
+
+        assert!(is_subscriber_only_error_msg("Subscriber-only stream: a subscription to foo is required"));
+        assert!(!is_subscriber_only_error_msg("embed playback forbidden by channel authorization"));
     }
 }

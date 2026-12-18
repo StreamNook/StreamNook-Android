@@ -1,9 +1,6 @@
-// Shows a pinned mention's entry in an inbox list (SN-284). A pin from another
-// chat asks the inbox to open at its entry (`requestMentionFocus`); the list
-// that is on screen finds the row (loading older pages while it is not among
-// the loaded ones, up to the end of the list), scrolls it to the middle and
-// highlights it for a moment. The row keeps its own opener. A list that does not
-// have it by its last page says so, so the tap is never left looking dead.
+// Shows a pinned mention's entry in an inbox list (SN-284): loads older pages
+// until the row is found, scrolls it to the middle and highlights it. A list
+// that lacks it by its last page says so, so the tap is never left looking dead.
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
@@ -14,16 +11,13 @@ import {
 } from '../../stores/mentionFocusStore';
 import { useAppStore } from '../../stores/AppStore';
 import type { InboxItem } from '../../types';
-
-/** What the viewer is told when the entry is no longer in the inbox. */
-export const FOCUS_MISSING_WORDS = 'That mention is no longer in your inbox';
+import { t as translate } from '../../i18n';
 
 /** The ids a mention row stands for: its newest entry and every folded copy. */
 export function mentionRowIdsOf(row: InboxItem): string[] {
   return row.kind === 'mention' ? [row.entry.id, ...row.folded.map((f) => f.id)] : [];
 }
 
-/** The row_id of the first mention row that holds `id`, or null. */
 export function rowHolding(rows: readonly InboxItem[], id: string): string | null {
   for (const r of rows) {
     if (r.kind === 'mention' && mentionRowIdsOf(r).includes(id)) return r.row_id;
@@ -79,7 +73,7 @@ export function useInboxFocus(opts: {
     const giveUp = (n: number) => {
       if (state.told === n) return;
       state.told = n;
-      useAppStore.getState().addToast(FOCUS_MISSING_WORDS, 'info');
+      useAppStore.getState().addToast(translate('use-inbox-focus-missing'), 'info');
       settleMentionFocus(n);
     };
     if (hasMore && state.asked < FOCUS_MAX_PAGES && state.at !== rows.length) {

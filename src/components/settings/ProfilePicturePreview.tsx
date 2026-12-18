@@ -9,18 +9,16 @@ import {
 } from '../../services/sevenTvPictures';
 import { useProfilePicture } from '../../hooks/useProfilePicture';
 import { SevenTvAvatar } from '../SevenTvAvatar';
+import { useT } from '../../i18n';
 import { SettingPreview } from './ChatPreview';
 import sampleStill from '../../assets/streamnook-badge-gold-128.webp';
 import sampleMoving64 from '../../assets/streamnook-badge-gold-animated-64.webp';
 import sampleMoving128 from '../../assets/streamnook-badge-gold-animated.webp';
 import samplePlatform from '../../assets/streamnook-logo-128.webp';
 
-// The "Profile pictures" source and its "Animation" choice, drawn with the
-// real avatar on the two kinds of surface the animation treats differently: a
-// list row (Sidebar, Home, whispers) and a focal card (profile card, pins, the
-// channel header). The viewer's own pictures are used when their 7TV one
-// moves; otherwise a sample whose platform picture is the StreamNook logo and
-// whose 7TV picture is the moving gold badge.
+// The "Profile pictures" source and "Animation" choice, drawn on a list row and a focal
+// card, the two surfaces the animation treats differently. The viewer's own pictures are
+// used when their 7TV one moves; otherwise a sample.
 
 const SAMPLE_ID = 'streamnook:profile-picture-sample';
 const SAMPLE: SevenTvPicture = {
@@ -32,13 +30,13 @@ const SAMPLE: SevenTvPicture = {
   ],
 };
 
-const CAPTIONS: Record<ProfilePictureAnimation, string> = {
-  always: 'every picture moves, lists included',
-  hover: 'cards move; a list picture moves while you point at its row',
-  never: 'every picture stays still',
+const CAPTION_KEYS: Record<ProfilePictureAnimation, string> = {
+  always: 'profile-picture-preview-caption-always',
+  hover: 'profile-picture-preview-caption-hover',
+  never: 'profile-picture-preview-caption-never',
 };
 
-const PLATFORM_CAPTION = 'everyone shows their own platform picture';
+const PLATFORM_CAPTION_KEY = 'profile-picture-preview-caption-platform';
 
 export const ProfilePicturePreview = ({
   animation,
@@ -47,6 +45,7 @@ export const ProfilePicturePreview = ({
   animation: ProfilePictureAnimation;
   source: ProfilePictureSource;
 }) => {
+  const t = useT();
   const me = useAppStore((s) => s.currentUser);
   const own = useProfilePicture(me?.user_id ?? null);
 
@@ -60,7 +59,7 @@ export const ProfilePicturePreview = ({
   const name = mine ? me.display_name || me.username : 'StreamNook';
 
   return (
-    <SettingPreview caption={source === 'twitch' ? PLATFORM_CAPTION : CAPTIONS[animation]}>
+    <SettingPreview caption={t(source === 'twitch' ? PLATFORM_CAPTION_KEY : CAPTION_KEYS[animation])}>
       <div className="glass-panel flex items-center gap-6 rounded-lg px-4 py-3">
         <div data-avatar-hover="" className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 transition-colors hover:bg-white/5">
           <SevenTvAvatar
@@ -78,7 +77,7 @@ export const ProfilePicturePreview = ({
           />
           <div className="min-w-0">
             <div className="truncate text-[13px] font-medium text-textPrimary">{name}</div>
-            <div className="text-[11px] text-textMuted">In a list</div>
+            <div className="text-[11px] text-textMuted">{t('profile-picture-preview-in-a-list')}</div>
           </div>
         </div>
         <div className="flex shrink-0 flex-col items-center gap-1.5">
@@ -94,7 +93,7 @@ export const ProfilePicturePreview = ({
             alt=""
             className="h-12 w-12 rounded-full bg-white/5 object-cover ring-1 ring-borderSubtle"
           />
-          <div className="text-[11px] text-textMuted">On a profile card</div>
+          <div className="text-[11px] text-textMuted">{t('profile-picture-preview-on-a-card')}</div>
         </div>
       </div>
     </SettingPreview>

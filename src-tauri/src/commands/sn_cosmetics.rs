@@ -4,6 +4,7 @@
 //! `services::member_theme` and `services::profile_view`.
 
 use crate::services::cosmetics_registry::{self as registry, Atmosphere, MemberIds, Snapshot};
+use crate::services::i18n::t;
 use crate::services::member_link::{self, PageLinkAnswer};
 use crate::services::member_profile::AccoladeWall;
 use crate::services::member_theme::{self as themes, MemberTheme, ProfilePrefs};
@@ -75,7 +76,7 @@ pub async fn register_own_member_themes(member_ids: Vec<String>) {
 pub async fn equip_streamnook_badge(user_id: String, slug: Option<String>, hidden: Option<bool>) -> Result<(), String> {
     let equipped = registry::equip_badge(&user_id, slug.as_deref(), hidden.unwrap_or(false))
         .await
-        .map_err(|e| e.unwrap_or_else(|| "Could not equip that badge.".to_string()));
+        .map_err(|e| e.unwrap_or_else(|| t("rs-sn-cosmetics-equip-badge-failed")));
     // Their sheets show what they wear, whether or not this write landed.
     profile_view::bump_member_epoch(&user_id);
     equipped?;
@@ -113,7 +114,6 @@ pub async fn set_chat_atmosphere(user_id: String, show: bool) -> bool {
 /// presentation of the sheet: its roast line changes once per presentation, and
 /// None never changes it. Both are optional so older callers keep working.
 #[command]
-#[allow(clippy::too_many_arguments)]
 pub async fn user_profile_sheet(
     user_id: String,
     login: String,
@@ -177,11 +177,16 @@ pub async fn streamnook_profile_link(member_id: String, login: String) -> PageLi
     member_link::link_answer(&member_id, &login)
 }
 
-/// Something that changes what a member's sheet shows was written outside Rust
-/// (an accolade grant): the next sheet build reads it.
+/// Counts one view of a member's profile for the signed-in account and answers
+/// the new total, or None when it was not counted (your own profile, a view
+/// already counted, a failure). The desktop card calls this; the phone sheets
+/// count inside their own read.
 #[command]
-pub async fn profile_changed(user_id: String) {
-    profile_view::bump_member_epoch(&user_id);
+pub async fn count_profile_view(member_id: String) -> Option<u64> {
+    if !crate::services::member_profile::plausible_member_id(&member_id) {
+        return None;
+    }
+    crate::services::member_profile::count_view(&member_id).await
 }
 
 /// Who is a member, with the registry version and whether the list has loaded:

@@ -1,11 +1,7 @@
-// Settings > Stream Overlay: the shared overlay builder, hosted by the desktop app.
-//
-// The builder itself (components/overlay/builder) is the same component
-// streamnook.app/overlays runs. This file supplies what only the app can: Rust
-// makes the overlays API calls with its own copy of the Twitch token
-// (src-tauri/src/commands/streamnook_api.rs, streamnook_api_request), so the page
-// never holds it; channel lookups go through Rust; and the live preview reads
-// the app's own chat pipeline.
+// Settings > Stream Overlay: the shared overlay builder (components/overlay/builder, also run by streamnook.app/overlays).
+// Rust makes the overlays API calls with its own copy of the Twitch token (streamnook_api_request in
+// src-tauri/src/commands/streamnook_api.rs), so the page never holds it; channel lookups go through Rust;
+// the live preview reads the app's own chat pipeline.
 
 import { useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -15,6 +11,8 @@ import { OverlayBuilder } from '../overlay/builder/OverlayBuilder';
 import { OverlayHostProvider, type OverlayApiResponse, type OverlayHost } from '../overlay/builder/overlayHost';
 import type { ImportedOverlayFile } from '../overlay/builder/profileSync';
 import { lookupError, resolveKickSlug, resolveYouTubeIdentifier, youTubeChannelTitle } from '../../services/channelLookup';
+import { useT } from '../../i18n';
+import { eventCategoryLabel } from './eventCategoryLabel';
 
 interface ApiResult {
   status: number;
@@ -52,6 +50,7 @@ async function request(
 const OverlaySettings = () => {
   const accountId = useAppStore((s) => s.currentUser?.user_id ?? null);
   const loginToTwitch = useAppStore((s) => s.loginToTwitch);
+  const t = useT();
   const host = useMemo<OverlayHost>(
     () => ({
       accountId,
@@ -60,13 +59,14 @@ const OverlaySettings = () => {
       resolveYouTubeIdentifier,
       resolveKickSlug,
       youTubeChannelTitle,
-      lookupError,
+      lookupError: (err, platform) => lookupError(err, platform, t),
       // Rust shows the file dialogs and checks every field of an opened file.
       exportOverlayFile: (name, style) => invoke<string | null>('export_overlay_file', { name, style }),
       importOverlayFile: () => invoke<ImportedOverlayFile | null>('import_overlay_file'),
       LivePreview: LiveOverlayFeed,
+      eventCategoryLabel: (category, provider) => eventCategoryLabel(t, category, provider),
     }),
-    [accountId, loginToTwitch],
+    [accountId, loginToTwitch, t],
   );
   return (
     <OverlayHostProvider value={host}>

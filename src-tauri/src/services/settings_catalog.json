@@ -58,6 +58,59 @@
   },
   {
    "page": "player",
+   "section": "Auto-Switch",
+   "title": "Advance queue when stream ends",
+   "paths": [
+    "stream_queue.advance_on_offline"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Automatically load the next channel in your Stream Queue when the current stream goes offline.",
+   "aliases": [
+    "stream queue",
+    "queue",
+    "up next",
+    "offline queue",
+    "auto advance"
+   ]
+  },
+  {
+   "page": "player",
+   "section": "Auto-Switch",
+   "title": "Switch queue if category changes",
+   "paths": [
+    "stream_queue.advance_on_category_change"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Automatically advance to the next channel in your Stream Queue if the streamer switches to a different game or category.",
+   "aliases": [
+    "stream queue",
+    "queue",
+    "category switch",
+    "game change",
+    "drops"
+   ]
+  },
+  {
+   "page": "player",
+   "section": "Auto-Switch",
+   "title": "Skip offline queued streams",
+   "paths": [
+    "stream_queue.skip_offline"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Pass over offline channels in your Stream Queue until a live stream is found, leaving offline entries in place.",
+   "aliases": [
+    "stream queue",
+    "queue",
+    "skip offline",
+    "live only"
+   ]
+  },
+  {
+   "page": "player",
    "section": "Offline Chat",
    "title": "Stay in chat",
    "paths": [
@@ -219,6 +272,24 @@
     "volume swipe",
     "swipe",
     "dial"
+   ]
+  },
+  {
+   "page": "player",
+   "section": "Playback",
+   "title": "Flip video horizontally",
+   "paths": [
+    "video_player.flip_video_horizontal"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Mirrors the stream picture left to right without flipping controls or overlays.",
+   "aliases": [
+    "flip",
+    "mirror",
+    "horizontal",
+    "invert",
+    "reverse"
    ]
   },
   {
@@ -417,6 +488,51 @@
   },
   {
    "page": "chat",
+   "section": "Chat Profiles",
+   "title": "Chat profiles",
+   "paths": [
+    "chat_profiles.active_id",
+    "chat_profiles.profiles"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Switch between named presets like Watching, Streaming, Modding, and Fast Chat to adjust chat layout, filters, and events without overwriting your base settings.",
+   "aliases": [
+    "profiles",
+    "chat profile",
+    "presets",
+    "watching",
+    "streaming",
+    "modding",
+    "fast chat"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Chat Translation",
+   "title": "Chat translation",
+   "paths": [
+    "chat_translation.target_language",
+    "chat_translation.auto_translate_global",
+    "chat_translation.auto_translate_channels",
+    "chat_translation.auto_translate_from",
+    "chat_translation.auto_translate_languages",
+    "chat_translation.show_translate_button"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Read chat in your language. Translate one message, one channel, or every chat, from every language or only the ones you pick, with emotes, mentions and links kept as they are. Translation runs on this device.",
+   "aliases": [
+    "translate",
+    "translation",
+    "auto translate",
+    "language",
+    "downloaded languages",
+    "offline translation"
+   ]
+  },
+  {
+   "page": "chat",
    "section": "Landscape Chat",
    "title": "Layout",
    "paths": [
@@ -482,6 +598,23 @@
     "sleep",
     "awake",
     "display"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Hype Train",
+   "title": "Hype Train bar",
+   "paths": [
+    "chat_design.show_hype_train"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Show the hype train progress bar at the top of chat while a hype train runs.",
+   "aliases": [
+    "hype train",
+    "hide hype train",
+    "hype train banner",
+    "progress bar"
    ]
   },
   {
@@ -751,8 +884,7 @@
    "nested": false,
    "logo": null,
    "detail": "One 'gifting N subs' row with the recipients attached when someone gifts a batch, instead of a row per gift.",
-   "aliases": [],
-   "hidden_on_ios": true
+   "aliases": []
   },
   {
    "page": "chat",
@@ -768,8 +900,7 @@
     "gift sub recipients",
     "expand gift subs",
     "gift bomb names"
-   ],
-   "hidden_on_ios": true
+   ]
   },
   {
    "page": "chat",
@@ -959,6 +1090,27 @@
   {
    "page": "chat",
    "section": "Message Layout",
+   "title": "Chat background",
+   "paths": [
+    "chat_design.chat_background"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Adds a subtle theme-matched pattern or glow behind chat messages.",
+   "aliases": [
+    "backdrop",
+    "pattern",
+    "wallpaper",
+    "glow",
+    "dots",
+    "grid",
+    "aurora",
+    "vignette"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Message Layout",
    "title": "Spacing",
    "paths": [
     "chat_design.message_spacing"
@@ -969,6 +1121,24 @@
    "aliases": [
     "padding",
     "compact",
+    "density"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Message Layout",
+   "title": "Padding style",
+   "paths": [
+    "chat_design.padding_style"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "How much room each message gets: Cozy, Compact or Twitch.",
+   "aliases": [
+    "cozy",
+    "compact",
+    "twitch",
+    "row padding",
     "density"
    ]
   },
@@ -1227,6 +1397,8 @@
     "7tv badges",
     "ffz badges",
     "chatterino badges",
+    "badgehq",
+    "chatlee",
     "badge services",
     "services",
     "hide a badge service"
@@ -1659,6 +1831,23 @@
   {
    "page": "chat",
    "section": "Emotes",
+   "title": "Blur unlisted 7TV emotes",
+   "paths": [
+    "chat_design.blur_unlisted_7tv_emotes"
+   ],
+   "nested": false,
+   "logo": "7tv",
+   "detail": "Blur 7TV emotes not approved for listing on 7tv.app. Select a blurred emote to reveal it.",
+   "aliases": [
+    "unlisted emotes",
+    "blur 7tv",
+    "nsfw emotes",
+    "unapproved emotes"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Emotes",
    "title": "Emote words",
    "paths": [
     "chat_design.emote_words"
@@ -1829,6 +2018,24 @@
   {
    "page": "chat",
    "section": "Emote Effects",
+   "title": "Show emote modifier text",
+   "paths": [
+    "chat_design.show_emote_modifier_text"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Shows hidden emote modifier codes like w! or c! beside modified emotes while keeping their visual effects.",
+   "aliases": [
+    "modifier text",
+    "modifier codes",
+    "hidden modifiers",
+    "bttv modifier text",
+    "ffz modifier text"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Emote Effects",
    "title": "Giant emotes",
    "paths": [
     "chat_design.giant_emotes"
@@ -1930,6 +2137,26 @@
   {
    "page": "chat",
    "section": "Chat Input",
+   "title": "Default emote tab",
+   "paths": [
+    "chat_input.default_emote_tab"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Which tab the emote picker opens on first. Falls back to the channel's default when that tab isn't available.",
+   "aliases": [
+    "emote picker",
+    "emote tab",
+    "default tab",
+    "open tab",
+    "recent",
+    "favorites",
+    "7tv"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Chat Input",
    "title": "Inbox button",
    "paths": [
     "chat_input.inbox_button_side"
@@ -1983,6 +2210,23 @@
   },
   {
    "page": "chat",
+   "section": "Chat Input",
+   "title": "Hide bits balance",
+   "paths": [
+    "chat_input.hide_bits_balance"
+   ],
+   "nested": true,
+   "logo": null,
+   "detail": "Hides your bits balance on the wallet button and hover card while keeping channel points visible.",
+   "aliases": [
+    "bits",
+    "hide bits",
+    "bits balance",
+    "wallet"
+   ]
+  },
+  {
+   "page": "chat",
    "section": "Autocomplete",
    "title": "Emotes",
    "paths": [
@@ -2007,6 +2251,23 @@
     "colon",
     "as you type",
     "quiet suggestions"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Autocomplete",
+   "title": "Emote matching",
+   "paths": [
+    "chat_input.emote_colon_match_mode"
+   ],
+   "nested": true,
+   "logo": null,
+   "detail": "Match emote names from the start or anywhere inside when typing or after a colon.",
+   "aliases": [
+    "starts with",
+    "contains",
+    "colon matching",
+    "suggestion matching"
    ]
   },
   {
@@ -2119,6 +2380,25 @@
   {
    "page": "chat",
    "section": "Chat Behavior",
+   "title": "Stay paused while hovered",
+   "paths": [
+    "chat_render.pause_hold_while_hovered"
+   ],
+   "nested": true,
+   "logo": null,
+   "detail": "Keep chat paused for as long as your mouse stays over it, and start counting down only once it leaves.",
+   "aliases": [
+    "stay paused",
+    "hold while hovered",
+    "until mouse leaves",
+    "keep paused on hover",
+    "pause chat while hovered"
+   ],
+   "needs": "hover_pause"
+  },
+  {
+   "page": "chat",
+   "section": "Chat Behavior",
    "title": "Resume after",
    "paths": [
     "chat_render.pause_resume_ms"
@@ -2163,6 +2443,46 @@
   },
   {
    "page": "chat",
+   "section": "Chat Behavior",
+   "title": "Message batching",
+   "paths": [
+    "chat_render.batch_duration_ms"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Groups incoming messages over a short window so very fast chats stay easier to read while moderation and your own messages still appear right away.",
+   "aliases": [
+    "batching",
+    "batch duration",
+    "flush interval",
+    "chat throttle",
+    "slow down chat"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "Chat Header",
+   "title": "Show the bar",
+   "paths": [
+    "chat_header"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Show or hide the bar above chat, and choose what is on it and in what order: linked chats, look and filter, chat profile, closet, viewers, pinned message, translate, search and pop out.",
+   "aliases": [
+    "chat header",
+    "hide chat header",
+    "stream chat title",
+    "chat toolbar",
+    "chat widgets",
+    "search button",
+    "pop out button"
+   ],
+   "hidden_on_ios": true,
+   "needs": "chat_dock"
+  },
+  {
+   "page": "chat",
    "section": "Docked Chats",
    "title": "Menu style",
    "paths": [
@@ -2191,8 +2511,7 @@
     "spam",
     "duplicate messages",
     "copypasta"
-   ],
-   "hidden_on_ios": true
+   ]
   },
   {
    "page": "chat",
@@ -2204,8 +2523,7 @@
    "nested": true,
    "logo": null,
    "detail": "",
-   "aliases": [],
-   "hidden_on_ios": true
+   "aliases": []
   },
   {
    "page": "chat",
@@ -2217,8 +2535,7 @@
    "nested": true,
    "logo": null,
    "detail": "",
-   "aliases": [],
-   "hidden_on_ios": true
+   "aliases": []
   },
   {
    "page": "chat",
@@ -2230,8 +2547,7 @@
    "nested": true,
    "logo": null,
    "detail": "",
-   "aliases": [],
-   "hidden_on_ios": true
+   "aliases": []
   },
   {
    "page": "chat",
@@ -2243,8 +2559,7 @@
    "nested": true,
    "logo": null,
    "detail": "",
-   "aliases": [],
-   "hidden_on_ios": true
+   "aliases": []
   },
   {
    "page": "chat",
@@ -2256,8 +2571,7 @@
    "nested": true,
    "logo": null,
    "detail": "",
-   "aliases": [],
-   "hidden_on_ios": true
+   "aliases": []
   },
   {
    "page": "chat",
@@ -2269,8 +2583,7 @@
    "nested": true,
    "logo": null,
    "detail": "",
-   "aliases": [],
-   "hidden_on_ios": true
+   "aliases": []
   },
   {
    "page": "chat",
@@ -2661,6 +2974,20 @@
   {
    "page": "support",
    "section": "Account Data",
+   "title": "Chat translation",
+   "paths": [],
+   "nested": false,
+   "logo": null,
+   "hidden_on_ios": true,
+   "detail": "Chat is translated on this device, so no chat line is sent anywhere. Only the language files are downloaded, from StreamNook's server.",
+   "aliases": [
+    "translate",
+    "privacy"
+   ]
+  },
+  {
+   "page": "support",
+   "section": "Account Data",
    "title": "Privacy policy",
    "paths": [],
    "nested": false,
@@ -2895,6 +3222,23 @@
   {
    "page": "notifications",
    "section": "Notify me about",
+   "title": "Emote drops",
+   "paths": [
+    "live_notifications.show_emote_drop_notifications"
+   ],
+   "nested": false,
+   "detail": "When a new emote you can earn appears, and before one you started closes",
+   "logo": null,
+   "aliases": [
+    "emote catalog",
+    "limited-time emotes",
+    "emote rewards"
+   ],
+   "needs": "alert:emote_drops"
+  },
+  {
+   "page": "notifications",
+   "section": "Notify me about",
    "title": "New badges",
    "paths": [
     "live_notifications.show_badge_notifications"
@@ -2904,6 +3248,32 @@
    "logo": null,
    "aliases": [],
    "needs": "alert:badges"
+  },
+  {
+   "page": "notifications",
+   "section": "Notify me about",
+   "title": "Ending-soon badges",
+   "paths": [
+    "live_notifications.show_badge_ending_soon_notifications"
+   ],
+   "nested": false,
+   "detail": "Before an earnable badge you do not own closes",
+   "logo": null,
+   "aliases": [],
+   "needs": "alert:badge_ending_soon"
+  },
+  {
+   "page": "notifications",
+   "section": "Notify me about",
+   "title": "Reminder timing",
+   "paths": [
+    "live_notifications.badge_ending_soon_timing"
+   ],
+   "nested": true,
+   "detail": "When to warn before a badge closes",
+   "logo": null,
+   "aliases": [],
+   "needs": "alert:badge_ending_soon"
   },
   {
    "page": "notifications",
@@ -3003,6 +3373,23 @@
     "small notices"
    ],
    "needs": "notice:vod_resumed"
+  },
+  {
+   "page": "notifications",
+   "section": "Small notices",
+   "title": "Emote Chests",
+   "paths": [
+    "live_notifications.notice_legendary_chests"
+   ],
+   "nested": false,
+   "detail": "The strip above the chat box when an Emote Chest is waiting",
+   "logo": null,
+   "aliases": [
+    "legendary emotes",
+    "emote chest strip",
+    "small notices"
+   ],
+   "needs": "notice:legendary_chests"
   },
   {
    "page": "notifications",
@@ -3370,6 +3757,44 @@
   },
   {
    "page": "chat",
+   "section": "StreamNook",
+   "title": "Tier highlights",
+   "paths": [
+    "chat_highlights.streamnook_tier_highlights"
+   ],
+   "nested": false,
+   "detail": "Adds a subtle colored edge and wash to Ethereal (#1) and Mythic (#2-#10) StreamNook badge holders in chat, with no flash or sound.",
+   "logo": null,
+   "aliases": [
+    "ethereal",
+    "mythic",
+    "streamnook tier",
+    "member highlight",
+    "badge tier",
+    "streamnook"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "StreamNook",
+   "title": "StreamNook user alerts",
+   "paths": [
+    "chat_highlights.streamnook_user_notify"
+   ],
+   "nested": false,
+   "detail": "Tells you when another StreamNook member chats in a channel you have open but are not looking at, so you can jump to it.",
+   "logo": null,
+   "aliases": [
+    "streamnook user",
+    "background channel",
+    "member alert",
+    "cross channel",
+    "streamnook notify",
+    "streamnook"
+   ]
+  },
+  {
+   "page": "chat",
    "section": "Custom Commands",
    "title": "Custom commands",
    "paths": [
@@ -3501,6 +3926,45 @@
   },
   {
    "page": "moderation",
+   "section": "Removed Messages",
+   "title": "Action notices",
+   "paths": [
+    "moderation.show_mod_messages"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Announces mod actions inline: an extra row in chat when a mod times someone out, bans, or deletes a message.",
+   "aliases": [
+    "ban",
+    "banned",
+    "timeout",
+    "timed out",
+    "ban notice",
+    "timeout notice",
+    "mod notices",
+    "chatterino",
+    "deleted"
+   ]
+  },
+  {
+   "page": "moderation",
+   "section": "Removed Messages",
+   "title": "Hide strikethrough",
+   "paths": [
+    "moderation.ignore_clear_chat"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Banned, timed-out, and deleted messages stay exactly as they were, with no line through them.",
+   "aliases": [
+    "strikethrough",
+    "deleted",
+    "cleared",
+    "removed"
+   ]
+  },
+  {
+   "page": "moderation",
    "section": "User Cards",
    "title": "Timeout lengths",
    "paths": [
@@ -3548,6 +4012,23 @@
     "rename user",
     "nickname",
     "alias"
+   ]
+  },
+  {
+   "page": "chat",
+   "section": "User Cards",
+   "title": "Messages first",
+   "paths": [
+    "chat_design.user_card_opens_messages"
+   ],
+   "nested": false,
+   "logo": null,
+   "detail": "Opens on the person's recent chat history straight away. Off opens the profile first, with their badges and stats. Either way the card switches between the two.",
+   "aliases": [
+    "user card",
+    "profile card",
+    "recent messages",
+    "chat history"
    ]
   }
  ]

@@ -7,10 +7,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Check, X } from 'lucide-react';
+import { t as translate, useT } from '../../i18n';
+import { Rich } from '../../i18n/Rich';
 import { useAppStore } from '../../stores/AppStore';
 import { Logger } from '../../utils/logger';
 import {
-  EVOLUTION_CLOSED_TOAST,
+  AUTO_SWAP_DETAIL_KEY,
+  AUTO_SWAP_LABEL_KEY,
+  EVOLUTION_CLOSED_TOAST_KEY,
   endsLabel,
   equipEvolutionLane,
   getEvolutionBoard,
@@ -18,12 +22,13 @@ import {
   laneTarget,
   setEvolutionClosed,
   shownLane,
+  takesTurns,
+  useAutoSwap,
   type EvolutionBoard,
   type EvolutionLane,
   type EvolutionTrack,
 } from '../../services/evolution';
 
-// The last board this session, so returning to the tab paints at once.
 let lastBoard: EvolutionBoard | null = null;
 // How tall the section was the last time it had lines: while the board is on
 // its way it holds that much room, so the missing list under it never jumps
@@ -98,13 +103,14 @@ const LaneRow = ({
   onEquip: () => void;
   onClaim: (groupId: string, instanceId: string) => void;
 }) => {
+  const t = useT();
   const target = laneTarget(lane);
   if (!target) return null;
   const done = lane.current === null;
   const blocked = !done && lane.blocked_by !== null;
   const pickable = lane.can_equip && !equipped && !busy;
   const ready = target.ready_to_claim && target.instance_id;
-  const detail = laneDetail(lane, equipped);
+  const detail = laneDetail(lane, equipped, t);
   const showDays = !done && !blocked && (equipped || target.days_done > 0);
 
   return (
@@ -158,7 +164,40 @@ const LaneRow = ({
   );
 };
 
+const AutoSwapRow = () => {
+  const t = useT();
+  const [on, flip] = useAutoSwap();
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={t(AUTO_SWAP_LABEL_KEY)}
+      onClick={flip}
+      className="mt-2.5 flex w-full items-center gap-3 px-3 py-1 text-left active:opacity-70 transition-opacity"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] font-medium text-textPrimary">{t(AUTO_SWAP_LABEL_KEY)}</span>
+        <span className="mt-0.5 block text-[11.5px] leading-snug text-textMuted">{t(AUTO_SWAP_DETAIL_KEY)}</span>
+      </span>
+      <span
+        aria-hidden
+        className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${
+          on ? 'bg-accent' : 'bg-textPrimary/25'
+        }`}
+      >
+        <span
+          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.3)] transition-transform ${
+            on ? 'translate-x-5' : 'translate-x-1'
+          }`}
+        />
+      </span>
+    </button>
+  );
+};
+
 export function MobileEvolution() {
+  const t = useT();
   const [board, setBoard] = useState<EvolutionBoard | null>(lastBoard);
   const [pending, setPending] = useState<{ track: string; lane: string } | null>(null);
   const [placeholderPx] = useState(lastHeight);
@@ -200,7 +239,7 @@ export function MobileEvolution() {
       await equipEvolutionLane(track.track_id, lane.lane_id);
       await load(false);
     } catch (err) {
-      useAppStore.getState().addToast(typeof err === 'string' ? err : "Twitch didn't accept that. Try again in a moment.", 'error');
+      useAppStore.getState().addToast(typeof err === 'string' ? err : translate('m-mobile-evolution-equip-failed'), 'error');
     } finally {
       setPending(null);
     }
@@ -212,7 +251,7 @@ export function MobileEvolution() {
       await load(false);
     } catch (err) {
       Logger.warn('[MobileEvolution] Claim failed:', err);
-      useAppStore.getState().addToast("Couldn't claim that on Twitch. Try again in a moment.", 'error');
+      useAppStore.getState().addToast(translate('m-mobile-evolution-claim-failed'), 'error');
     }
   };
 
@@ -221,8 +260,8 @@ export function MobileEvolution() {
     setBoard((b) => (b ? (lastBoard = { ...b, tracks: b.tracks.filter((t) => t.track_id !== track.track_id) }) : b));
     try {
       await setEvolutionClosed(track.campaign_id, true);
-      useAppStore.getState().addToast(EVOLUTION_CLOSED_TOAST, 'info', {
-        label: 'Undo',
+      useAppStore.getState().addToast(translate(EVOLUTION_CLOSED_TOAST_KEY), 'info', {
+        label: translate('common-undo'),
         onClick: () => void setEvolutionClosed(track.campaign_id, false),
       });
     } catch (err) {
@@ -235,7 +274,7 @@ export function MobileEvolution() {
     return placeholderPx > 0 ? (
       <section className="pb-3" aria-hidden style={{ height: placeholderPx }}>
         <header className="pb-2.5">
-          <span className="missing-now-title">Evolution</span>
+          <span className="missing-now-title">{t('m-mobile-evolution-title')}</span>
           <p className="h-[17px]" />
         </header>
         {/* As many bars as lines fitted last time (about 59 px of header
@@ -260,21 +299,28 @@ export function MobileEvolution() {
           <section key={track.track_id} className="pb-3">
             <header className="pb-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="missing-now-title">Evolution</span>
+                <span className="missing-now-title">{t('m-mobile-evolution-title')}</span>
                 {/* A 36 px reach around a quiet 16 px mark, kept off the line height. */}
                 <button
                   type="button"
                   onClick={() => void close(track)}
-                  aria-label="Hide Evolution until the next Pokémon event"
+                  aria-label={t('m-mobile-evolution-hide')}
                   className="shrink-0 -my-2 -mr-2 p-2.5 text-textMuted active:opacity-60 transition-opacity"
                 >
                   <X size={16} />
                 </button>
               </div>
               <p className="text-[11.5px] text-textMuted truncate">
-                {progress ?? (active ? 'Evolving' : 'Pick a Pokémon to evolve · one at a time')}
-                {' · ends '}
-                <span className="font-medium text-textSecondary">{endsLabel(track.ends_ms)}</span>
+                <Rich
+                  id="m-mobile-evolution-status"
+                  args={{
+                    status:
+                      progress ??
+                      (active && active.current !== null ? t('m-mobile-evolution-evolving') : t('m-mobile-evolution-pick')),
+                    when: endsLabel(track.ends_ms),
+                  }}
+                  tags={{ b: (c) => <span className="font-medium text-textSecondary">{c}</span> }}
+                />
               </p>
             </header>
             <div className="flex flex-col gap-1.5">
@@ -289,6 +335,7 @@ export function MobileEvolution() {
                 />
               ))}
             </div>
+            {takesTurns(track) && <AutoSwapRow />}
           </section>
         );
       })}

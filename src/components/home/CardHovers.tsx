@@ -1,11 +1,6 @@
-// The Home live card's three hovers: the category pops out its box art, the
-// streamer's name opens a mini profile, and a title cut off at one line shows
-// whole.
-//
-// Why TS: presentation only. The profile's bio and follower count come from
-// Rust (`get_channel_about_data`, which keeps each answer five minutes, so the
-// profile window opened right after reads the same one), and the box art is
-// Twitch's own picture address filled in with the row's category id.
+// The Home live card's three hovers: category box art, streamer mini profile, a cut-off title shown whole.
+// Presentation only: the bio and follower count come from Rust (`get_channel_about_data`, cached five
+// minutes so the profile window opened right after reads the same answer).
 import { cloneElement, useEffect, useState, type FocusEvent, type MouseEvent, type ReactElement } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Tooltip, type TooltipChildProps } from '../ui/Tooltip';
@@ -17,19 +12,19 @@ import { isTwitchStream } from '../../utils/streamProvider';
 import { twitchBoxArt } from '../../utils/boxArt';
 import type { TwitchStream } from '../../types';
 import type { ChannelAboutData } from '../../types/panels';
+import { useT } from '../../i18n';
 
-const PartnerMark = () => (
-    <svg className="w-3 h-3 flex-shrink-0" viewBox="0 0 16 16" fill="#9146FF" aria-label="Partner">
-        <path fillRule="evenodd" d="M12.5 3.5 8 2 3.5 3.5 2 8l1.5 4.5L8 14l4.5-1.5L14 8l-1.5-4.5ZM7 11l4.5-4.5L10 5 7 8 5.5 6.5 4 8l3 3Z" clipRule="evenodd" />
-    </svg>
-);
+const PartnerMark = () => {
+    const t = useT();
+    return (
+        <svg className="w-3 h-3 flex-shrink-0" viewBox="0 0 16 16" fill="#9146FF" aria-label={t('card-hovers-partner')}>
+            <path fillRule="evenodd" d="M12.5 3.5 8 2 3.5 3.5 2 8l1.5 4.5L8 14l4.5-1.5L14 8l-1.5-4.5ZM7 11l4.5-4.5L10 5 7 8 5.5 6.5 4 8l3 3Z" clipRule="evenodd" />
+        </svg>
+    );
+};
 
-// ---------------------------------------------------------------------------
-// Category: its box art
-
-/** The category name, and over it the category's box art. Only Twitch rows
- *  carry a category id with art behind it; any other platform's category keeps
- *  the plain name label. */
+/** Only Twitch rows carry a category id with art behind it; any other platform's
+ *  category keeps the plain name label. */
 export function CategoryHover({ stream, children }: { stream: TwitchStream; children: ReactElement<TooltipChildProps> }) {
     const art = isTwitchStream(stream) && stream.game_id ? twitchBoxArt(stream.game_id) : '';
     if (!art) {
@@ -39,8 +34,7 @@ export function CategoryHover({ stream, children }: { stream: TwitchStream; chil
         <Tooltip
             content={
                 // Just the picture: the name is the line being hovered, so
-                // repeating it under the art says nothing new (Brandon
-                // 2026-12-04). aspect reserves the height before the picture
+                // repeating it under the art says nothing new. aspect reserves the height before the picture
                 // lands, so the tooltip measures right on its first paint.
                 <div className="aspect-[3/4] w-[132px] overflow-hidden rounded-[11px] bg-white/5">
                     <img src={art} alt={stream.game_name} draggable={false} className="h-full w-full object-cover" />
@@ -54,12 +48,6 @@ export function CategoryHover({ stream, children }: { stream: TwitchStream; chil
     );
 }
 
-// ---------------------------------------------------------------------------
-// Streamer: a mini profile
-
-/** The streamer's name and avatar, and over them a small profile: picture,
- *  name, followers, how long they have been live, and their bio. A click still
- *  opens the full profile. */
 export function StreamerHover({
     stream,
     avatar,
@@ -129,6 +117,7 @@ function StreamerPop({
     pending: Promise<ChannelAboutData | null> | null;
     twitch: boolean;
 }) {
+    const t = useT();
     // The card is drawn from what it was given when it opened, so a profile
     // that lands after that fills it in here.
     const [late, setLate] = useState<ChannelAboutData | null>(null);
@@ -145,10 +134,12 @@ function StreamerPop({
     const about = known ?? late;
     const picture = about?.profile_image_url || avatar;
     const bio = about?.description?.trim();
-    const uptime = formatStreamUptime(stream.started_at);
+    const uptime = formatStreamUptime(stream.started_at, t);
     const facts = [
-        about?.follower_count != null ? `${formatViewerCount(about.follower_count)} followers` : null,
-        uptime ? `Live for ${uptime}` : null,
+        about?.follower_count != null
+            ? t('card-hovers-followers', { count: about.follower_count, shown: formatViewerCount(about.follower_count) })
+            : null,
+        uptime ? t('card-hovers-live-for', { uptime }) : null,
     ].filter(Boolean);
 
     return (
@@ -194,9 +185,6 @@ function StreamerPop({
         </div>
     );
 }
-
-// ---------------------------------------------------------------------------
-// Title: the whole of it
 
 /** A stream title held to one line on the card. When the line cuts it off,
  *  hovering shows the whole title just above it, as wide as the line; a title

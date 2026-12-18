@@ -153,8 +153,8 @@ pub async fn get_user_badges_with_earned_unified(
         .await
 }
 
-/// Resolve ONLY a user's real chat-client (third-party) badges — their actual
-/// BTTV / FFZ / Chatterino / Homies / Moltorino / Limerino / JilChat / bChat / Chatsen / Chatty / DankChat badges — from
+/// Resolve ONLY a user's real chat-client (third-party) badges: their actual
+/// BTTV / FFZ / Chatterino / Homies / Moltorino / Limerino / JilChat / bChat / Chatsen / Chatty / DankChat / BadgeHQ / Chatlee badges from
 /// the prefetched provider databases. Cache-only (no Twitch token, no channel,
 /// no network), so chat can call it once per chatter without the per-user round
 /// trip the full unified path needs. display_badges / earned_badges come back
@@ -229,7 +229,7 @@ pub async fn prefetch_channel_badges_unified(channel_id: String) -> Result<(), S
     service.fetch_channel_badges(&channel_id, &token).await
 }
 
-/// Pre-fetch third-party badge databases (FFZ, Chatterino, Homies, Moltorino, Limerino, JilChat, bChat)
+/// Pre-fetch third-party badge databases (FFZ, Chatterino, Homies, Moltorino, Limerino, JilChat, bChat, BadgeHQ, Chatlee)
 #[tauri::command]
 pub async fn prefetch_third_party_badges() -> Result<(), String> {
     let service_lock = get_service().await?;
@@ -301,7 +301,7 @@ pub async fn get_global_badge_collection(
 }
 
 /// Get the full distinct badge set for every third-party chat client (FFZ,
-/// BetterTTV, Chatterino, Homies, Moltorino, Limerino, JilChat, bChat, Chatsen, Chatty, DankChat) for the browse gallery.
+/// BetterTTV, Chatterino, Homies, Moltorino, Limerino, JilChat, bChat, Chatsen, Chatty, DankChat, BadgeHQ, Chatlee) for the browse gallery.
 /// Pass the current user's Twitch ID to flag which badges they own.
 #[tauri::command]
 pub async fn get_all_third_party_badges(
@@ -332,7 +332,7 @@ pub async fn get_all_third_party_badges(
 }
 
 /// What the badge spotlight shows for a clicked third-party badge (FFZ,
-/// BetterTTV, Chatterino, Homies, Moltorino, Limerino, JilChat, bChat, Chatsen, Chatty, DankChat):
+/// BetterTTV, Chatterino, Homies, Moltorino, Limerino, JilChat, bChat, Chatsen, Chatty, DankChat, BadgeHQ, Chatlee):
 /// provider name and site, and whatever the in-memory feeds know about the
 /// badge (title, art, description, holder count, whether the viewer holds
 /// it). Accepts any of the badge id spaces (`ffz-3`, `ffz:ffz-3`, `3`); a
@@ -428,18 +428,32 @@ pub async fn get_badge_window(
 pub async fn get_evolution_board(
     app_handle: crate::rt::AppHandle,
     force: Option<bool>,
+    include_closed: Option<bool>,
 ) -> Result<crate::services::evolution::EvolutionBoard, String> {
-    Ok(crate::services::evolution::board(&app_handle, force.unwrap_or(false)).await)
+    Ok(crate::services::evolution::board(
+        &app_handle,
+        force.unwrap_or(false),
+        include_closed.unwrap_or(false),
+    )
+    .await)
 }
 
-/// Equip an evolution line on Twitch, as twitch.tv's Drops panel does.
+/// Equip an evolution line on Twitch, as twitch.tv's Drops panel does. The line
+/// picked here goes first each day when lines swap by themselves, and Autopilot
+/// is notified immediately so it tracks the newly equipped lane right away.
 #[tauri::command]
 pub async fn equip_evolution_lane(
     app_handle: crate::rt::AppHandle,
     track: String,
     lane: String,
 ) -> Result<(), String> {
-    crate::services::evolution::equip(&app_handle, &track, &lane).await
+    crate::services::evolution::equip(&app_handle, &track, &lane).await?;
+    super::settings::set_evolution_home(&app_handle, &track, &lane);
+    use tauri::Manager;
+    if let Some(state) = app_handle.try_state::<crate::models::settings::AppState>() {
+        state.plugin_host.push_drops_settings();
+    }
+    Ok(())
 }
 
 /// The live Drops campaign that awards a badge, when one is running, so a
@@ -1042,6 +1056,17 @@ mod window_tests {
         .map(|w| w.runs);
         assert!(announced.window.is_some());
         assert_eq!(badge.content_hash(), before);
+    }
+
+    #[test]
+    fn equip_evolution_lane_pushes_drops_settings_immediately() {
+        let src = include_str!("badge_service.rs").replace("\r\n", "\n");
+        let start = src.find("pub async fn equip_evolution_lane(").unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        let equip = body.find("evolution::equip(").unwrap();
+        let home = body.find("set_evolution_home(").unwrap();
+        let push = body.find("plugin_host.push_drops_settings()").unwrap();
+        assert!(equip < home && home < push);
     }
 }
 

@@ -9,27 +9,23 @@ import type { VodProgressSummary } from '../types';
 import { SevenTvAvatar } from './SevenTvAvatar';
 import { CardChip } from './ui/CardChip';
 import { ClampedTitle } from './home/CardHovers';
+import { useT } from '../i18n';
+import { useFormat } from '../i18n/format';
 
 /**
  * The one card every clip and VOD in the app is drawn with: Home's Continue
  * Watching rail and category Clips / Videos grids, and a channel profile's
- * Clips / Videos tabs.
- *
- * Shape: built like the live stream cards (Brandon 2026-12-04, "more
- * consistent"): a 16:9 picture in a 6px frame with concentric corners, its
- * chips (what kind it is, views or time left, how long) at the same 6px inset,
- * a watched track in the gap under it, and the text 10px from the card's edge.
- * The body is only what it is called and who made it. The hover affordance is
- * the live cards' own: the picture grows out to the card's edges.
+ * Clips / Videos tabs. Shaped like the live stream cards, with the same hover:
+ * the picture grows out to the card's edges.
  */
 
 export type { MediaKind };
 
-const KIND_LABEL: Record<MediaKind, { label: string; Icon: typeof Film }> = {
-  clip: { label: 'Clip', Icon: Scissors },
-  vod: { label: 'VOD', Icon: Film },
-  highlight: { label: 'Highlight', Icon: Sparkles },
-  upload: { label: 'Upload', Icon: Upload },
+const KIND_LABEL: Record<MediaKind, { labelKey: string; Icon: typeof Film }> = {
+  clip: { labelKey: 'media-card-kind-clip', Icon: Scissors },
+  vod: { labelKey: 'media-card-kind-vod', Icon: Film },
+  highlight: { labelKey: 'media-card-kind-highlight', Icon: Sparkles },
+  upload: { labelKey: 'media-card-kind-upload', Icon: Upload },
 };
 
 export interface MediaCardChannel {
@@ -40,7 +36,6 @@ export interface MediaCardChannel {
   /** The channel's 7TV cosmetics id, so its 7TV picture can stand in for
    *  `avatarUrl`. */
   sevenTvId?: string | null;
-  /** Twitch partner: draws the verified mark after the name. */
   partner?: boolean;
 }
 
@@ -62,7 +57,6 @@ export interface MediaCardProps {
   /** Top-right of the thumbnail: a reaction count, a dismiss button. */
   topRight?: ReactNode;
   channel: MediaCardChannel;
-  /** Optional click handler on the channel avatar/name to open their profile (SN-766). */
   onChannelClick?: () => void;
   /** Right end of the channel row, typically the date. */
   trailing?: ReactNode;
@@ -99,7 +93,9 @@ export function MediaCard({
   style,
   ariaLabel,
 }: MediaCardProps) {
-  const { label, Icon } = KIND_LABEL[kind];
+  const t = useT();
+  const fmt = useFormat();
+  const { labelKey, Icon } = KIND_LABEL[kind];
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -112,7 +108,7 @@ export function MediaCard({
     (viewCount !== undefined && (
       <>
         <UsersThree size={12} weight="bold" className="shrink-0 opacity-80" aria-hidden />
-        {viewCount.toLocaleString()}
+        {fmt.number(viewCount)}
       </>
     ));
 
@@ -155,7 +151,7 @@ export function MediaCard({
             highlights into past broadcasts stays scannable. */}
         <CardChip kind="neutral" className="pointer-events-none absolute left-1.5 top-1.5">
           <Icon size={10} strokeWidth={2.5} aria-hidden />
-          {label}
+          {t(labelKey)}
         </CardChip>
 
         {status === 'recording' ? <VodRecordingBadge status={status} /> : topRight}
@@ -176,9 +172,8 @@ export function MediaCard({
 
       {/* 10px from the card's edge (6px frame + 4px), the live cards' text. */}
       <div className="mt-1 px-1 pb-1 space-y-0.5 min-w-0">
-        {/* One line, always: the title is the least stable thing on the card,
-            and letting it wrap is what used to push the category off. When the
-            line cuts it, hovering shows the whole title. */}
+        {/* One line, always: a wrapping title would push the category off. When
+            the line cuts it, hovering shows the whole title. */}
         <ClampedTitle
           title={title}
           className="text-textPrimary font-medium text-sm line-clamp-1 min-h-5 transition-colors group-hover/card:text-accent"

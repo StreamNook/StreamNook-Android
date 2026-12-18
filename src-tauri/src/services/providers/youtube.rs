@@ -27,10 +27,14 @@ use crate::models::chat_layout::{
     Badge, ChatMessage, LayoutResult, MessageMetadata, MessageSegment,
 };
 use crate::models::settings::YouTubeChatView;
+use crate::services::i18n::{t, t_args};
+use crate::services::seventv_eventapi;
 use crate::services::youtube_auth_service;
+use crate::utils::capped::{capped, put_keeping, Capped};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use base64::Engine;
+use sn_i18n::FluentValue;
 use futures::FutureExt;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -201,16 +205,30 @@ impl ChatProvider for YouTubeProvider {
         // 7TV emotes for this channel, if its community uses them. Fetched at
         // connect (not on first message) so the set is ready before chat starts
         // flowing, and spawned so a slow 7TV can't delay the connection.
+        // Only while the chat is still open: marked under the connection lock, so
+        // one left during the resolve starts nothing.
         if let Some(uc) = resolved.meta.user_id.clone() {
-            let ident = id_lc.clone();
-            tokio::spawn(async move {
-                youtube_emotes::refresh(&ident, &uc).await;
-                // Live 7TV events for this channel (emote-set edits + present
-                // users' cosmetics). Skips itself if the channel isn't on 7TV,
-                // leaving the TTL refetch above as the only source, as before.
-                crate::services::seventv_eventapi::subscribe_channel_on(&ident, &uc, "youtube")
-                    .await;
-            });
+            let chat = {
+                let conns = self.conns.lock().await;
+                seventv_eventapi::want_channel_if(&id_lc, "youtube", || {
+                    let open = conns.contains_key(&id_lc);
+                    if open {
+                        youtube_emotes::open(&id_lc, &uc);
+                    }
+                    open
+                })
+            };
+            if let Some(chat) = chat {
+                let ident = id_lc.clone();
+                tokio::spawn(async move {
+                    youtube_emotes::refresh(&ident, &uc).await;
+                    // Live 7TV events for this channel (emote-set edits + present
+                    // users' cosmetics). Skips itself if the channel isn't on 7TV,
+                    // leaving the TTL refetch above as the only source, as before,
+                    // and when the chat was left while the emotes were fetched.
+                    seventv_eventapi::subscribe_wanted(&ident, &uc, "youtube", chat).await;
+                });
+            }
         }
 
         let task = {
@@ -248,10 +266,11 @@ impl ChatProvider for YouTubeProvider {
                     dec_bridge_users();
                 }
             }
+            crate::services::chat_history::ChatHistory::clear_channel(&key::make_key("youtube", &id_lc));
+            youtube_emotes::release(&id_lc);
             drop(conns);
             // Nothing reads this channel's 7TV set now, so its live feed goes too.
-            crate::services::seventv_eventapi::unsubscribe_channel_on(&id_lc, "youtube").await;
-            youtube_emotes::release(&id_lc);
+            seventv_eventapi::unsubscribe_channel_on(&id_lc, "youtube").await;
         }
         Ok(())
     }
@@ -270,37 +289,38 @@ impl ChatProvider for YouTubeProvider {
                 dec_bridge_users();
                 log::debug!("[youtube] released '{}' with window '{}'", id_lc, window);
             }
+            crate::services::chat_history::ChatHistory::clear_channel(&key::make_key("youtube", id_lc));
+            youtube_emotes::release(id_lc);
             dropped.push(id_lc.clone());
             false
         });
         // Outside the retain closure, which is synchronous.
         drop(conns);
         for id_lc in dropped {
-            crate::services::seventv_eventapi::unsubscribe_channel_on(&id_lc, "youtube").await;
-            youtube_emotes::release(&id_lc);
+            seventv_eventapi::unsubscribe_channel_on(&id_lc, "youtube").await;
             // The send cooldown cached as ROOMSTATE belongs to this connection.
             crate::services::irc_service::remove_provider_room_state(&key::make_key("youtube", &id_lc)).await;
         }
     }
 
     async fn send(&self, channel: &str, text: &str, _reply_to: Option<&str>) -> Result<SendOutcome> {
-        let drop = |reason: &str| SendOutcome {
+        let drop = |reason: String| SendOutcome {
             message_id: None,
             is_sent: false,
-            drop_reason: Some(reason.to_string()),
+            drop_reason: Some(reason),
         };
         if !youtube_auth_service::is_connected() {
-            return Ok(drop("Connect your YouTube account to send"));
+            return Ok(drop(t("rs-youtube-connect-to-send")));
         }
         let Some(meta) = channel_meta(channel) else {
-            return Ok(drop("YouTube chat is still connecting. Try again in a moment"));
+            return Ok(drop(t("rs-youtube-still-connecting")));
         };
         let (Some(channel_id), Some(video_id), Some(_)) = (
             meta.user_id.as_deref(),
             meta.video_id.as_deref(),
             meta.api_key.as_deref(),
         ) else {
-            return Ok(drop("YouTube channel isn't fully resolved yet"));
+            return Ok(drop(t("rs-youtube-channel-not-resolved")));
         };
         match super::youtube_send::send_text(&meta, channel_id, video_id, text).await {
             Ok(v) => {
@@ -322,7 +342,7 @@ impl ChatProvider for YouTubeProvider {
                         }
                         super::youtube_send::SendResponse::Refused(reason) => {
                             log::warn!("[YouTube] send answered 200 without posting: {}", reason);
-                            return Ok(drop(&reason));
+                            return Ok(drop(reason));
                         }
                     };
                 // The response carries the FULL rendered message (author, id, runs).
@@ -358,7 +378,7 @@ impl ChatProvider for YouTubeProvider {
             }
             // `send_text` has already logged YouTube's full answer; the viewer gets
             // the short reason only.
-            Err(reason) => Ok(drop(&reason)),
+            Err(reason) => Ok(drop(reason)),
         }
     }
 
@@ -408,17 +428,18 @@ fn watch_unconfirmed_send(channel_key: &str, text: &str) {
 /// POST an authenticated InnerTube live-chat request (send_message / moderate). Adds
 /// the user's session auth headers; merges `extra` (params / richMessage) into the
 /// standard `{context:{client}}` body. Errors on non-2xx or an `error` payload.
-async fn post_innertube_authed(
+async fn post_innertube_authed_once(
     endpoint: &str,
     api_key: &str,
     meta: &YouTubeChannelMeta,
-    extra: Value,
-) -> Result<Value> {
+    extra: &Value,
+) -> std::result::Result<Value, (bool, anyhow::Error)> {
     let headers = youtube_auth_service::auth_headers()
-        .ok_or_else(|| anyhow!("Sign into YouTube to do that"))?;
+        .ok_or_else(|| (false, anyhow!(t("rs-youtube-sign-in-required"))))?;
+    let client_version = meta.client_version.as_deref().unwrap_or("2.20240101.00.00");
     let mut client = json!({
         "clientName": "WEB",
-        "clientVersion": meta.client_version.as_deref().unwrap_or("2.20240101.00.00"),
+        "clientVersion": client_version,
         "hl": "en",
         "gl": "US",
     });
@@ -437,20 +458,48 @@ async fn post_innertube_authed(
     );
     let mut req = crate::services::http::client_unbounded()
         .post(url)
-        .header("User-Agent", USER_AGENT);
+        .header("User-Agent", USER_AGENT)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header("X-Youtube-Client-Name", "1")
+        .header("X-Youtube-Client-Version", client_version)
+        .header("X-Youtube-Bootstrap-Logged-In", "true");
+    if let Some(vd) = meta.visitor_data.as_deref().filter(|s| !s.is_empty()) {
+        req = req.header("X-Goog-Visitor-Id", vd);
+    }
     for (k, v) in headers {
         req = req.header(k, v);
     }
-    let resp = req.json(&body).send().await?;
+    let resp = req.json(&body).send().await.map_err(|e| (false, e.into()))?;
     let status = resp.status();
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        return Err(anyhow!("{} HTTP {}: {}", endpoint, status, v));
+        let is_unauth = status == reqwest::StatusCode::UNAUTHORIZED
+            || v.pointer("/error/status").and_then(|s| s.as_str()) == Some("UNAUTHENTICATED");
+        return Err((is_unauth, anyhow!("{} HTTP {}: {}", endpoint, status, v)));
     }
     if let Some(err) = v.get("error") {
-        return Err(anyhow!("{}: {}", endpoint, err));
+        let is_unauth = err.get("code").and_then(|c| c.as_u64()) == Some(401)
+            || err.get("status").and_then(|s| s.as_str()) == Some("UNAUTHENTICATED");
+        return Err((is_unauth, anyhow!("{}: {}", endpoint, err)));
     }
     Ok(v)
+}
+
+async fn post_innertube_authed(
+    endpoint: &str,
+    api_key: &str,
+    meta: &YouTubeChannelMeta,
+    extra: Value,
+) -> Result<Value> {
+    match post_innertube_authed_once(endpoint, api_key, meta, &extra).await {
+        Ok(v) => Ok(v),
+        Err((true, _)) if youtube_auth_service::recover_stale_session().await => {
+            post_innertube_authed_once(endpoint, api_key, meta, &extra)
+                .await
+                .map_err(|(_, e)| e)
+        }
+        Err((_, e)) => Err(e),
+    }
 }
 
 /// Pull the (channel id, video id, api key) a moderation call needs from the cached
@@ -462,13 +511,13 @@ fn mod_ctx(meta: &YouTubeChannelMeta) -> Result<(String, String, String)> {
         meta.api_key.clone(),
     ) {
         (Some(c), Some(v), Some(k)) => Ok((c, v, k)),
-        _ => Err(anyhow!("YouTube channel isn't fully resolved yet")),
+        _ => Err(anyhow!(t("rs-youtube-channel-not-resolved"))),
     }
 }
 
 /// Delete a single chat message (the `message_id` is the live-chat item id).
 pub async fn delete_message(channel: &str, message_id: &str) -> Result<()> {
-    let meta = channel_meta(channel).ok_or_else(|| anyhow!("YouTube channel not resolved"))?;
+    let meta = channel_meta(channel).ok_or_else(|| anyhow!(t("rs-youtube-channel-not-resolved")))?;
     let (channel_id, video_id, api_key) = mod_ctx(&meta)?;
     let params = remove_message_params(message_id, &channel_id, &video_id);
     post_innertube_authed("moderate", &api_key, &meta, json!({ "params": params })).await?;
@@ -482,7 +531,7 @@ pub async fn ban_user(
     target_channel_id: &str,
     duration_seconds: Option<u32>,
 ) -> Result<()> {
-    let meta = channel_meta(channel).ok_or_else(|| anyhow!("YouTube channel not resolved"))?;
+    let meta = channel_meta(channel).ok_or_else(|| anyhow!(t("rs-youtube-channel-not-resolved")))?;
     let (channel_id, video_id, api_key) = mod_ctx(&meta)?;
     let params = if duration_seconds.is_some() {
         timeout_params(target_channel_id, &channel_id, &video_id)
@@ -495,7 +544,7 @@ pub async fn ban_user(
 
 /// Lift a hide/ban on a user (unhide), addressed by their channel id.
 pub async fn unban_user(channel: &str, target_channel_id: &str) -> Result<()> {
-    let meta = channel_meta(channel).ok_or_else(|| anyhow!("YouTube channel not resolved"))?;
+    let meta = channel_meta(channel).ok_or_else(|| anyhow!(t("rs-youtube-channel-not-resolved")))?;
     let (channel_id, video_id, api_key) = mod_ctx(&meta)?;
     let params = hide_params(target_channel_id, &channel_id, &video_id, true);
     post_innertube_authed("moderate", &api_key, &meta, json!({ "params": params })).await?;
@@ -512,10 +561,9 @@ pub async fn unban_user(channel: &str, target_channel_id: &str) -> Result<()> {
 // direct-endpoint Delete on their own message, which reads exactly like a
 // moderator's Remove, so probing our own message made every viewer who had
 // chatted a "moderator".
-static CONTEXT_PARAMS: OnceLock<std::sync::Mutex<HashMap<String, (String, String)>>> =
-    OnceLock::new();
+static CONTEXT_PARAMS: OnceLock<std::sync::Mutex<Capped<(String, String)>>> = OnceLock::new();
 // Cached probe result per channel, so the gate doesn't re-probe every render.
-static CAN_MOD: OnceLock<std::sync::Mutex<HashMap<String, bool>>> = OnceLock::new();
+static CAN_MOD: OnceLock<std::sync::Mutex<Capped<bool>>> = OnceLock::new();
 
 /// When a moderation probe last FAILED, per channel.
 ///
@@ -524,7 +572,7 @@ static CAN_MOD: OnceLock<std::sync::Mutex<HashMap<String, bool>>> = OnceLock::ne
 /// at all is the opposite trap: the caller polls every 8s, so a session that
 /// reliably fails would re-probe forever. This is the middle: retry, but no more
 /// than once a minute.
-static CAN_MOD_FAILED_AT: OnceLock<std::sync::Mutex<HashMap<String, Instant>>> = OnceLock::new();
+static CAN_MOD_FAILED_AT: OnceLock<std::sync::Mutex<Capped<Instant>>> = OnceLock::new();
 const CAN_MOD_RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// Whether `author_id` is the signed-in account's own channel. Unknown (identity
@@ -540,10 +588,10 @@ fn store_context_params(channel_key: &str, params: &str, author_id: &str) {
     }
     let slug = key::parse_key(channel_key).channel;
     if let Ok(mut m) = CONTEXT_PARAMS
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .get_or_init(|| std::sync::Mutex::new(capped()))
         .lock()
     {
-        m.insert(slug, (params.to_string(), author_id.to_string()));
+        put_keeping(&mut m, slug, (params.to_string(), author_id.to_string()), youtube_emotes::is_shown);
     }
 }
 
@@ -552,10 +600,10 @@ fn store_context_params(channel_key: &str, params: &str, author_id: &str) {
 pub async fn can_moderate(channel: &str) -> bool {
     let slug = channel.to_lowercase();
     if let Some(b) = CAN_MOD
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .get_or_init(|| std::sync::Mutex::new(capped()))
         .lock()
         .ok()
-        .and_then(|m| m.get(&slug).copied())
+        .and_then(|mut m| m.get(&slug).copied())
     {
         return b;
     }
@@ -564,10 +612,10 @@ pub async fn can_moderate(channel: &str) -> bool {
     }
     // Recently failed: don't re-probe on every 8s tick from the composer.
     if let Some(true) = CAN_MOD_FAILED_AT
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .get_or_init(|| std::sync::Mutex::new(capped()))
         .lock()
         .ok()
-        .map(|m| {
+        .map(|mut m| {
             m.get(&slug)
                 .is_some_and(|at| at.elapsed() < CAN_MOD_RETRY_AFTER)
         })
@@ -581,10 +629,10 @@ pub async fn can_moderate(channel: &str) -> bool {
         return false;
     };
     let Some((params, author_id)) = CONTEXT_PARAMS
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .get_or_init(|| std::sync::Mutex::new(capped()))
         .lock()
         .ok()
-        .and_then(|m| m.get(&slug).cloned())
+        .and_then(|mut m| m.get(&slug).cloned())
     else {
         return false; // no message seen yet — can't probe
     };
@@ -608,19 +656,19 @@ pub async fn can_moderate(channel: &str) -> bool {
         Err(e) => {
             log::debug!("[youtube] moderation probe for '{}' failed: {}", slug, e);
             if let Ok(mut m) = CAN_MOD_FAILED_AT
-                .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+                .get_or_init(|| std::sync::Mutex::new(capped()))
                 .lock()
             {
-                m.insert(slug, Instant::now());
+                m.put(slug, Instant::now());
             }
             return false;
         }
     };
     if let Ok(mut m) = CAN_MOD
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .get_or_init(|| std::sync::Mutex::new(capped()))
         .lock()
     {
-        m.insert(slug, is_mod);
+        m.put(slug, is_mod);
     }
     is_mod
 }
@@ -818,16 +866,15 @@ pub struct YouTubeChannelMeta {
     pub visitor_data: Option<String>,
 }
 
-static YT_META: OnceLock<std::sync::Mutex<HashMap<String, (YouTubeChannelMeta, Instant)>>> =
-    OnceLock::new();
+static YT_META: OnceLock<std::sync::Mutex<Capped<(YouTubeChannelMeta, Instant)>>> = OnceLock::new();
 
-fn yt_meta_cache() -> &'static std::sync::Mutex<HashMap<String, (YouTubeChannelMeta, Instant)>> {
-    YT_META.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+fn yt_meta_cache() -> &'static std::sync::Mutex<Capped<(YouTubeChannelMeta, Instant)>> {
+    YT_META.get_or_init(|| std::sync::Mutex::new(capped()))
 }
 
 fn store_meta(id_lc: &str, meta: YouTubeChannelMeta) {
     if let Ok(mut m) = yt_meta_cache().lock() {
-        m.insert(id_lc.to_string(), (meta, Instant::now()));
+        put_keeping(&mut m, id_lc.to_string(), (meta, Instant::now()), youtube_emotes::is_shown);
     }
 }
 
@@ -840,7 +887,7 @@ pub fn channel_meta(identifier: &str) -> Option<YouTubeChannelMeta> {
     yt_meta_cache()
         .lock()
         .ok()
-        .and_then(|m| m.get(&identifier.to_lowercase()).map(|(meta, _)| meta.clone()))
+        .and_then(|mut m| m.get(&identifier.to_lowercase()).map(|(meta, _)| meta.clone()))
 }
 
 /// The cached metadata only if it is younger than `max_age`.
@@ -850,7 +897,7 @@ pub fn channel_meta(identifier: &str) -> Option<YouTubeChannelMeta> {
 /// by the who's-live poller for the rest of the session. Callers that care about
 /// liveness use this and re-resolve on `None`.
 pub fn channel_meta_fresh(identifier: &str, max_age: Duration) -> Option<YouTubeChannelMeta> {
-    yt_meta_cache().lock().ok().and_then(|m| {
+    yt_meta_cache().lock().ok().and_then(|mut m| {
         m.get(&identifier.to_lowercase())
             .filter(|(_, stored)| stored.elapsed() < max_age)
             .map(|(meta, _)| meta.clone())
@@ -862,18 +909,18 @@ pub fn channel_meta_fresh(identifier: &str, max_age: Duration) -> Option<YouTube
 // reconnect that re-derives the channel from the lowercased composite key — still
 // resolves a case-sensitive video/channel id correctly. (@handles are
 // case-insensitive at YouTube, so they're unaffected either way.)
-static ORIG_CASE: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
+static ORIG_CASE: OnceLock<std::sync::Mutex<Capped<String>>> = OnceLock::new();
 
 fn canonical_identifier(channel: &str) -> String {
     let lc = channel.to_lowercase();
     let Ok(mut map) = ORIG_CASE
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .get_or_init(|| std::sync::Mutex::new(capped()))
         .lock()
     else {
         return channel.to_string();
     };
-    if channel != lc {
-        map.entry(lc.clone()).or_insert_with(|| channel.to_string());
+    if channel != lc && !map.contains(&lc) {
+        put_keeping(&mut map, lc.clone(), channel.to_string(), youtube_emotes::is_shown);
     }
     map.get(&lc).cloned().unwrap_or_else(|| channel.to_string())
 }
@@ -1064,10 +1111,10 @@ async fn parse_watch_page(
         .and_then(|d| d.pointer("/contents/twoColumnWatchNextResults"))
         .is_some();
     if is_watch && !is_currently_live(html) {
-        return Err(anyhow!(
-            "'{}' isn't live right now (or its chat is unavailable)",
-            identifier
-        ));
+        return Err(anyhow!(t_args(
+            "rs-youtube-not-live",
+            &[("channel", FluentValue::from(identifier))]
+        )));
     }
 
     let live_chat_renderer = initial.as_ref().and_then(|d| {
@@ -1091,10 +1138,10 @@ async fn parse_watch_page(
             if let Some(reason) = conversation_bar_message(initial.as_ref()) {
                 return Err(anyhow!("YouTube: {}", reason));
             }
-            return Err(anyhow!(
-                "'{}' isn't live right now (or its chat is unavailable)",
-                identifier
-            ));
+            return Err(anyhow!(t_args(
+                "rs-youtube-not-live",
+                &[("channel", FluentValue::from(identifier))]
+            )));
         }
         return Ok(WatchOutcome::BrowseShell);
     };
@@ -1187,7 +1234,7 @@ fn conversation_bar_message(initial: Option<&Value>) -> Option<String> {
 /// live video off a channel browse shell, which carries no reliable "this one is
 /// live" marker: the live stream is normally surfaced at the top, but a channel
 /// trailer or pinned upload can precede it, so the caller probes the first few.
-fn candidate_video_ids(html: &str, max: usize) -> Vec<String> {
+pub(super) fn candidate_video_ids(html: &str, max: usize) -> Vec<String> {
     let marker = "\"videoId\":\"";
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1208,7 +1255,7 @@ fn candidate_video_ids(html: &str, max: usize) -> Vec<String> {
 /// Whether a scraped watch page is a stream that is live right now (not an ended
 /// broadcast's VOD, whose replay chat we must not attach to). Used to gate the
 /// /watch?v= fallback so a browse shell's non-live grid item is rejected.
-fn is_currently_live(html: &str) -> bool {
+pub(super) fn is_currently_live(html: &str) -> bool {
     extract_json(html, "ytInitialPlayerResponse")
         .as_ref()
         .map(|p| {
@@ -1234,52 +1281,74 @@ fn is_currently_live(html: &str) -> bool {
 /// that happens we recover candidate video ids from the browse page and re-fetch their
 /// watch pages directly, accepting the first one that is live right now.
 async fn resolve_live_video(http: &reqwest::Client, identifier: &str) -> Result<Resolved> {
-    let html = fetch_youtube_html(http, &live_page_url(identifier), identifier).await?;
-    match parse_watch_page(http, &html, identifier).await? {
-        WatchOutcome::Resolved(resolved) => return Ok(resolved),
-        WatchOutcome::BrowseShell => {}
+    let live_url = live_page_url(identifier);
+    let html = fetch_youtube_html(http, &live_url, identifier).await?;
+    let mut initial_err: Option<anyhow::Error> = None;
+    match parse_watch_page(http, &html, identifier).await {
+        Ok(WatchOutcome::Resolved(resolved)) => return Ok(resolved),
+        Ok(WatchOutcome::BrowseShell) => {}
+        Err(e) => {
+            // If /live is already genuinely live (e.g. members-only or chat disabled),
+            // surface that real error immediately; if /live landed on an upcoming
+            // waiting room (not currently live), fall through to /live candidates +
+            // /streams so chat stays aligned with video on multi-live channels (SN-718).
+            if is_currently_live(&html) {
+                return Err(e);
+            }
+            initial_err = Some(e);
+        }
     }
 
-    // /live handed us the channel browse shell instead of the live watch page. The
-    // browse page has no reliable "this video is live" marker, so probe the first few
-    // distinct video ids (the live stream is normally at the top, but a trailer/pinned
-    // upload can precede it). Accept the first that is live now — its watch page always
-    // carries the chat token; the is-live gate stops us attaching to a past stream's
-    // replay chat when a non-live grid item comes first.
+    // /live handed us a browse shell or a non-live upcoming waiting room. Probe
+    // distinct candidate video ids from /live first, then /streams if none is live.
     let not_live = || {
-        anyhow!(
-            "'{}' isn't live right now (or its chat is unavailable)",
-            identifier
-        )
+        anyhow!(t_args(
+            "rs-youtube-not-live",
+            &[("channel", FluentValue::from(identifier))]
+        ))
     };
-    let candidates = candidate_video_ids(&html, 3);
-    if candidates.is_empty() {
-        return Err(not_live());
-    }
-    for vid in candidates {
-        let watch_url = format!("https://www.youtube.com/watch?v={}", vid);
-        let Ok(watch_html) = fetch_youtube_html(http, &watch_url, identifier).await else {
-            continue;
-        };
-        if !is_currently_live(&watch_html) {
-            continue;
+    let mut candidates = candidate_video_ids(&html, 5);
+    let probe = |vids: Vec<String>| async move {
+        for vid in vids {
+            let watch_url = format!("https://www.youtube.com/watch?v={}", vid);
+            let Ok(watch_html) = fetch_youtube_html(http, &watch_url, identifier).await else {
+                continue;
+            };
+            if !is_currently_live(&watch_html) {
+                continue;
+            }
+            match parse_watch_page(http, &watch_html, identifier).await {
+                Ok(WatchOutcome::Resolved(resolved)) => {
+                    log::info!(
+                        "[YouTube] '{}' chat resolved via /watch?v={} after /live browse/upcoming probe",
+                        identifier,
+                        vid
+                    );
+                    return Ok(Some(resolved));
+                }
+                Ok(WatchOutcome::BrowseShell) => continue,
+                Err(e) => return Err(e),
+            }
         }
-        match parse_watch_page(http, &watch_html, identifier).await {
-            Ok(WatchOutcome::Resolved(resolved)) => {
-                log::info!(
-                    "[YouTube] '{}' resolved via /watch?v={} after /live returned a browse shell",
-                    identifier,
-                    vid
-                );
+        Ok(None)
+    };
+    if let Some(resolved) = probe(candidates.clone()).await? {
+        return Ok(resolved);
+    }
+    if let Some(base) = live_url.strip_suffix("/live") {
+        let streams_url = format!("{base}/streams");
+        if let Ok(streams_html) = fetch_youtube_html(http, &streams_url, identifier).await {
+            let unseen: Vec<String> = candidate_video_ids(&streams_html, 5)
+                .into_iter()
+                .filter(|v| !candidates.contains(v))
+                .collect();
+            candidates.extend(unseen.iter().cloned());
+            if let Some(resolved) = probe(unseen).await? {
                 return Ok(resolved);
             }
-            // A live candidate whose watch page still won't parse (e.g. members-only
-            // playability): surface that reason rather than a misleading "not live".
-            Ok(WatchOutcome::BrowseShell) => continue,
-            Err(e) => return Err(e),
         }
     }
-    Err(not_live())
+    Err(initial_err.unwrap_or_else(not_live))
 }
 
 /// The watch page's bootstrap live-chat continuation — the token get_live_chat
@@ -1803,16 +1872,20 @@ impl SeenIds {
     }
 }
 
-/// The renderer id of an `addChatItemAction`, used to suppress a replayed backlog.
-/// Moderation actions carry no item id and are never suppressed.
+/// The renderer id of an `addChatItemAction` or `replaceChatItemAction`, used
+/// to suppress a replayed backlog. Moderation actions and held-message
+/// `liveChatPlaceholderItemRenderer` placeholders carry no item id so they
+/// never poison `seen` before a mod approves the held message (SN-667).
 fn action_item_id(action: &Value) -> Option<&str> {
-    action
-        .pointer("/addChatItemAction/item")?
-        .as_object()?
-        .values()
-        .next()?
-        .get("id")?
-        .as_str()
+    let item = action
+        .pointer("/addChatItemAction/item")
+        .or_else(|| action.pointer("/replaceChatItemAction/replacementItem"))?;
+    let map = item.as_object()?;
+    let (renderer_key, renderer) = map.iter().next()?;
+    if renderer_key == "liveChatPlaceholderItemRenderer" {
+        return None;
+    }
+    renderer.get("id")?.as_str()
 }
 
 /// Stream forever: run the live chat poll, and if it ends (stream over / token
@@ -2082,7 +2155,10 @@ fn action_keys(action: &Value) -> Vec<String> {
 }
 
 async fn process_action(action: &Value, channel_key: &str, backlog: bool) {
-    if let Some(item) = action.pointer("/addChatItemAction/item") {
+    if let Some(item) = action
+        .pointer("/addChatItemAction/item")
+        .or_else(|| action.pointer("/replaceChatItemAction/replacementItem"))
+    {
         if let Some(mut msg) = parse_item(item, channel_key) {
             msg.metadata.from_backfill = backlog;
             // Confirms a send whose answer came back without its posted row.
@@ -2304,7 +2380,10 @@ fn parse_gift_redemption(r: &Value, channel_key: &str) -> ChatMessage {
     // The runs read "was gifted a membership by <gifter>", so the recipient's
     // name has to be prepended for the line to make sense on its own.
     let system = if plain.is_empty() {
-        format!("{} was gifted a membership", display)
+        t_args(
+            "rs-youtube-gifted-membership",
+            &[("name", FluentValue::from(display))],
+        )
     } else {
         format!("{} {}", display, plain)
     };
@@ -2374,9 +2453,15 @@ fn parse_paid(r: &Value, channel_key: &str, kind: &str) -> ChatMessage {
         .unwrap_or("");
     let (currency, amount_num) = parse_money(amount_str);
     let label = if kind == "supersticker" {
-        format!("Super Sticker · {}", amount_str)
+        t_args(
+            "rs-youtube-super-sticker",
+            &[("amount", FluentValue::from(amount_str))],
+        )
     } else {
-        format!("Super Chat · {}", amount_str)
+        t_args(
+            "rs-youtube-super-chat",
+            &[("amount", FluentValue::from(amount_str))],
+        )
     };
     // The user's comment (empty for many super chats / all stickers).
     let (segments, comment) = parse_runs(r.get("message"));
@@ -2392,7 +2477,23 @@ fn parse_paid(r: &Value, channel_key: &str, kind: &str) -> ChatMessage {
         .pointer("/authorName/simpleText")
         .and_then(|x| x.as_str())
         .unwrap_or("");
-    let system = format!("{} from {}", label, display);
+    let system = if kind == "supersticker" {
+        t_args(
+            "rs-youtube-super-sticker-from",
+            &[
+                ("amount", FluentValue::from(amount_str)),
+                ("name", FluentValue::from(display)),
+            ],
+        )
+    } else {
+        t_args(
+            "rs-youtube-super-chat-from",
+            &[
+                ("amount", FluentValue::from(amount_str)),
+                ("name", FluentValue::from(display)),
+            ],
+        )
+    };
     let mut msg = base_message(r, channel_key, segments, plain, color, Some((kind, system)));
     // Activity-feed fields: the amount (currency + number) + the raw comment, so the
     // feed shows the value pill + the message (the producer reads these `sc-*` tags).
@@ -2446,7 +2547,7 @@ fn parse_membership(r: &Value, channel_key: &str) -> ChatMessage {
     let milestone = runs_text(r.get("headerPrimaryText"));
     let header = runs_text(r.get("headerSubtext"))
         .or_else(|| milestone.clone())
-        .unwrap_or_else(|| "New member".to_string());
+        .unwrap_or_else(|| t("rs-youtube-new-member"));
     let (segments, plain) = parse_runs(r.get("message"));
     // A milestone's own comment is a chat line like any other: the channel's
     // 7TV emotes apply to it too.
@@ -2473,20 +2574,34 @@ fn parse_membership(r: &Value, channel_key: &str) -> ChatMessage {
 fn parse_gift_membership(r: &Value, channel_key: &str) -> ChatMessage {
     // The announcement header lives under a nested membership renderer.
     let inner = r.pointer("/header/liveChatSponsorshipsHeaderRenderer");
-    let primary = runs_text(inner.and_then(|h| h.get("primaryText")))
-        .unwrap_or_else(|| "gifted memberships".to_string());
+    let raw_primary = runs_text(inner.and_then(|h| h.get("primaryText")));
     // YouTube embeds the count in the header text ("Gifted 5 memberships" /
     // "Sent 1 <channel> gift memberships"); the count is the first integer (it
     // precedes the channel name), so pull that out for the activity row.
-    let count = primary
-        .split(|c: char| !c.is_ascii_digit())
-        .find_map(|w| w.parse::<u64>().ok())
+    let count = raw_primary
+        .as_deref()
+        .and_then(|p| {
+            p.split(|c: char| !c.is_ascii_digit())
+                .find_map(|w| w.parse::<u64>().ok())
+        })
         .unwrap_or(1);
     let display = inner
         .and_then(|h| h.pointer("/authorName/simpleText"))
         .and_then(|x| x.as_str())
         .unwrap_or("");
-    let system = format!("{} {}", display, primary);
+    let (primary, system) = match raw_primary {
+        Some(p) => {
+            let sys = format!("{} {}", display, p);
+            (p, sys)
+        }
+        None => (
+            t("rs-youtube-gifted-memberships"),
+            t_args(
+                "rs-youtube-gifted-memberships-by",
+                &[("name", FluentValue::from(display))],
+            ),
+        ),
+    };
     let segs = vec![MessageSegment::Text { content: primary.clone() }];
     // Build off the inner header (it carries the gifter's name/badges/id).
     let mut msg = base_message(
@@ -2656,6 +2771,7 @@ fn bake_seventv(segments: Vec<MessageSegment>, channel_key: &str) -> Vec<Message
                         modifier_flags: None,
                         is_personal: None,
                         local_path: None,
+                        is_unlisted: e.is_unlisted,
                     });
                 }
                 None => buf.push_str(word),
@@ -2749,6 +2865,7 @@ fn parse_runs(message: Option<&Value>) -> (Vec<MessageSegment>, String) {
                     modifier_flags: None,
                     is_personal: None,
                     local_path: None,
+                    is_unlisted: false,
                 });
             }
         }
@@ -2836,7 +2953,7 @@ fn parse_badges(author_badges: Option<&Value>) -> Vec<Badge> {
                 image_url_2x: None,
                 image_url_4x: None,
                 title: Some(if tooltip.is_empty() {
-                    "Member".to_string()
+                    t("rs-youtube-badge-member")
                 } else {
                     tooltip.to_string()
                 }),
@@ -2859,7 +2976,11 @@ fn parse_badges(author_badges: Option<&Value>) -> Vec<Badge> {
                 image_url_2x: None,
                 image_url_4x: None,
                 title: Some(if tooltip.is_empty() {
-                    name.to_string()
+                    match icon {
+                        "MODERATOR" => t("rs-youtube-badge-moderator"),
+                        "VERIFIED" => t("rs-youtube-badge-verified"),
+                        _ => t("rs-youtube-badge-owner"),
+                    }
                 } else {
                     tooltip.to_string()
                 }),
@@ -2884,6 +3005,28 @@ fn member_months(tooltip: &str) -> String {
 /// Read a JSON string value that immediately follows a `"key":"` marker, up to the
 /// next quote. Used for flat ytcfg values (API key, client version, visitorData)
 /// whose values contain no embedded quotes.
+#[cfg(test)]
+mod cache_bound_tests {
+    use super::*;
+    use crate::utils::capped::CAP;
+
+    #[test]
+    fn what_is_remembered_per_channel_is_bounded_and_an_open_chats_survives() {
+        assert_eq!(yt_meta_cache().lock().unwrap().cap().get(), CAP);
+
+        youtube_emotes::open("@yt-cap-open", "UCytcapopen");
+        assert_eq!(canonical_identifier("@YT-Cap-Open"), "@YT-Cap-Open");
+        for i in 0..CAP * 2 {
+            canonical_identifier(&format!("@YT-Cap-{i}"));
+        }
+        assert_eq!(canonical_identifier("@yt-cap-open"), "@YT-Cap-Open", "a reconnect still finds the case it was added with");
+        youtube_emotes::release("@yt-cap-open");
+        let known = ORIG_CASE.get().unwrap().lock().unwrap();
+        assert_eq!(known.len(), CAP);
+        assert!(!known.contains("@yt-cap-0"));
+    }
+}
+
 #[cfg(test)]
 mod absolutize_tests {
     use super::absolutize_url;
@@ -3593,6 +3736,22 @@ mod parity_tests {
         let msg = parse_membership(&new_member, "youtube:chan");
         assert_eq!(msg.tags.get("msg-id").map(String::as_str), Some("membership"));
         assert!(msg.tags.get("msg-param-milestone").is_none());
+    }
+
+    #[test]
+    fn action_item_id_skips_placeholders_and_reads_replacements() {
+        let placeholder = json!({
+            "addChatItemAction": {
+                "item": { "liveChatPlaceholderItemRenderer": { "id": "held-42" } }
+            }
+        });
+        assert_eq!(action_item_id(&placeholder), None);
+        let approved = json!({
+            "replaceChatItemAction": {
+                "replacementItem": { "liveChatTextMessageRenderer": { "id": "held-42" } }
+            }
+        });
+        assert_eq!(action_item_id(&approved), Some("held-42"));
     }
 }
 

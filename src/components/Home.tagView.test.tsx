@@ -1,12 +1,8 @@
 // @vitest-environment happy-dom
-// SN-298: Home's side of the Tag page and the search Tags mode. The Tag view
-// renders on the 'tag' tab and survives the automatic tab choice; the
-// orphaned-search guard never returns to an empty Tag page; the tab strip and a
-// category pill forget the Tag forward step; the search dropdown opens on focus
-// with a Channels / Categories / Tags pill row whose presses keep the bar open;
-// Enter runs the shown mode by one resolved branch, Tags first; a Tags pick, a
-// suggestion, "Tags on these streams" and a replayed 'tags' recent open the Tag
-// page and write no search state.
+// SN-298: Home's side of the Tag page and the search Tags mode: the Tag view
+// survives the automatic tab choice, the search dropdown has a Channels /
+// Categories / Tags pill row, and Enter runs the shown mode by one resolved
+// branch, Tags first, writing no search state for a Tags pick.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MotionGlobalConfig } from 'framer-motion';
 import { act } from 'react';
@@ -86,7 +82,8 @@ vi.mock('../utils/platform', async (importOriginal) => ({
 import Home from './Home';
 import { useAppStore } from '../stores/AppStore';
 import { loadRecentSearches } from '../utils/searchHistory';
-import { ENTER_HINT } from '../utils/streamTags';
+import { ENTER_HINT_KEYS } from '../utils/streamTags';
+import { t } from '../i18n';
 
 const initialState = useAppStore.getState();
 const ALPHA: TwitchCategory = { id: '1', name: 'Alpha', box_art_url: '' };
@@ -213,7 +210,6 @@ describe('the Tag view in Home', () => {
     await mount();
     expect(host.textContent).toContain('Streams tagged');
     expect(callsOf('get_streams_by_tags')[0]?.args).toEqual({ tags: ['English'], cursor: null, limit: 30 });
-    // No tab in the strip is highlighted on the Tag page.
     expect(host.querySelectorAll('.glaze-selected')).toHaveLength(0);
     await setStore({ isAuthenticated: true, followedStreams: [stream('1', 'alpha')] });
     expect(useAppStore.getState().homeActiveTab).toBe('tag');
@@ -274,9 +270,9 @@ describe('the search pill row', () => {
     await setStore({ homeActiveTab: 'recommended' });
     await mount();
     await openSearch();
-    expect(pillLabels()).toEqual(['Channels', 'Categories', 'Tags']);
-    expect(pill('Channels')?.getAttribute('aria-pressed')).toBe('true');
-    for (const label of ['Categories', 'Tags', 'Channels']) {
+    expect(pillLabels()).toEqual(['All', 'Channels', 'Categories', 'Tags']);
+    expect(pill('All')?.getAttribute('aria-pressed')).toBe('true');
+    for (const label of ['Channels', 'Categories', 'Tags', 'All']) {
       const ev = await mouseDown(pill(label));
       expect(ev.defaultPrevented).toBe(true);
       expect(dropdown()).not.toBeNull();
@@ -382,7 +378,7 @@ describe('the search Tags mode', () => {
     await sleep(300);
     await enter();
     expect(openTag).not.toHaveBeenCalled();
-    expect(document.body.querySelector('[data-search-pills]')?.textContent).toContain(ENTER_HINT.invalid);
+    expect(document.body.querySelector('[data-search-pills]')?.textContent).toContain(t(ENTER_HINT_KEYS.invalid));
   });
 
   it("a suggestion row's mouse down opens the Tag page", async () => {

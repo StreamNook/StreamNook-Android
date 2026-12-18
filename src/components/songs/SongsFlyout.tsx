@@ -1,18 +1,7 @@
-// The player's Songs control: one glazed split button. The note identifies the
-// song playing (it reads "Stop listening", with bars that move with the
-// stream's sound, while a capture runs); the small arrow beside it opens the
-// Songs popover: Identify this song, the four latest songs, and All your
-// songs. Opening the popover records nothing. The arrow works on every
-// platform, including the one where identifying is closed (macOS), so Your
-// songs is always one click from the player.
-//
-// The popover is portaled to the page's body with fixed placement, since a
-// frosted menu inside the player's glazed cluster would only blur the cluster
-// (memory: menus over video are glass-flyout, portaled out). The player keeps
-// its overlay up while it is open by finding it on the document
-// (songsPopover.ts songsFlyoutOpen). It opens and closes by opacity and
-// transform only; the Motion setting drops the movement and keeps the fade
-// (MotionScope's MotionConfig).
+// The player's Songs control: a glazed split button whose arrow opens the popover
+// (Identify this song, the four latest songs, All your songs). The arrow works on
+// every platform, including macOS where identifying is closed. The popover is
+// portaled to the body with fixed placement, since a frosted menu inside the glazed cluster would only blur the cluster.
 import './songsScroll.css';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -20,6 +9,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronDown, ChevronRight, Loader2, Music } from 'lucide-react';
 import { useOutsidePress } from '../../hooks/useOutsidePress';
 import { useAppStore } from '../../stores/AppStore';
+import { useT } from '../../i18n';
+import { useFormat } from '../../i18n/format';
 import { subscribeTheme, themeVersion } from '../../themes';
 import { readSurface, rowTint } from '../../utils/coverTint';
 import { Logger } from '../../utils/logger';
@@ -33,11 +24,8 @@ import { Tooltip } from '../ui/Tooltip';
 import { ACCENT_BUTTON, ACCENT_FILL } from '../ui/glazeButtons';
 import { flyoutZIndex, placeFlyout, SONGS_FLYOUT_ATTR, type Placement } from './songsPopover';
 
-/** Recent songs the popover shows. */
 const RECENT = 4;
-/** The house easing for these moves. */
 const EASE = [0.2, 0.8, 0.2, 1] as const;
-/** The Your songs heading, in Inter (loaded app-wide). */
 const HEADING: CSSProperties = {
   fontFamily: '"Inter", var(--app-font, sans-serif)',
   fontWeight: 780,
@@ -46,9 +34,7 @@ const HEADING: CSSProperties = {
 
 const noListening = (): Listening | null => null;
 const serverVersion = () => 0;
-const songsCount = (n: number) => (n === 1 ? '1 song' : `${n.toLocaleString('en-US')} songs`);
 
-/** A recent song's cover, or the music mark when it has none or it will not load. */
 function RecentCover({ src, fallback }: { src: string | null; fallback?: string }) {
   const [step, setStep] = useState(0);
   const url = step === 0 ? src : step === 1 ? (fallback ?? null) : null;
@@ -74,24 +60,22 @@ function RecentCover({ src, fallback }: { src: string | null; fallback?: string 
 }
 
 export interface SongsFlyoutBodyProps {
-  /** The latest songs, newest first. */
+  /** Newest first. */
   recent: SongRow[];
-  /** Songs in Your songs; null when the list could not be read. */
+  /** Null when the list could not be read. */
   total: number | null;
-  /** Identifying works here (macOS closes the audio tap it listens through). */
+  /** False on macOS, which closes the audio tap it listens through. */
   supported: boolean;
-  /** Why it does not, shown in place of the hint. */
+  /** Shown in place of the hint when identifying is not supported. */
   refusal: string;
-  /** A listening runs in this window. */
   listening: boolean;
-  /** A recent row's hover tint (null keeps the ordinary hover). */
+  /** Null keeps the ordinary hover. */
   tintFor: (row: SongRow) => string | null;
   onIdentify: () => void;
   onOpenSong: (key: string) => void;
   onOpenAll: () => void;
 }
 
-/** What the popover holds. */
 export function SongsFlyoutBody({
   recent,
   total,
@@ -103,14 +87,16 @@ export function SongsFlyoutBody({
   onOpenSong,
   onOpenAll,
 }: SongsFlyoutBodyProps) {
+  const t = useT();
+  const fmt = useFormat();
   return (
     <>
       <div className="flex shrink-0 items-baseline gap-3 px-4 pb-2.5 pt-4">
         <h2 className="text-[18px] leading-[23px] text-textPrimary" style={HEADING}>
-          Your songs
+          {t('songs-panel-title')}
         </h2>
         {!!total && (
-          <span className="ml-auto text-[12px] font-medium tabular-nums text-textMuted">{songsCount(total)}</span>
+          <span className="ml-auto text-[12px] font-medium tabular-nums text-textMuted">{t('songs-panel-count', { count: total })}</span>
         )}
       </div>
       <div className="shrink-0 border-b border-borderSubtle px-3 pb-3.5">
@@ -122,20 +108,20 @@ export function SongsFlyoutBody({
           style={ACCENT_FILL}
         >
           {listening ? <ListeningBars small className="text-white" /> : <Music size={18} aria-hidden="true" />}
-          {listening ? 'Listening in' : 'Identify this song'}
+          {listening ? t('songs-flyout-listening-in') : t('songs-flyout-identify')}
         </button>
         <p className="mt-2.5 px-2 text-center text-[12px] leading-[17px] text-textMuted [text-wrap:balance]">
-          {supported ? 'Listens to the stream for a few seconds' : refusal}
+          {supported ? t('songs-flyout-listens-hint') : refusal}
         </p>
       </div>
       {total === 0 ? (
-        <p className="px-4 pb-6 pt-5 text-center text-[13.5px] font-medium text-textSecondary">No songs yet</p>
+        <p className="px-4 pb-6 pt-5 text-center text-[13.5px] font-medium text-textSecondary">{t('songs-panel-none-yet')}</p>
       ) : (
         <>
           {recent.length > 0 && (
             <div className="sn-songs-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-2">
               <h3 className="flex h-9 items-end px-3 pb-1.5 text-[11.5px] font-semibold uppercase leading-4 tracking-[0.06em] text-textMuted">
-                Recent
+                {t('songs-flyout-recent')}
               </h3>
               {recent.map((row) => {
                 const tint = tintFor(row);
@@ -152,7 +138,7 @@ export function SongsFlyoutBody({
                       <span className="truncate text-[14px] font-semibold leading-[19px] text-textPrimary">{row.title}</span>
                       <span className="truncate text-[13px] leading-[18px] text-textSecondary">{row.artist}</span>
                     </span>
-                    <span className="shrink-0 self-start pt-0.5 text-[12px] tabular-nums text-textMuted">{heardAgo(row.last_ms)}</span>
+                    <span className="shrink-0 self-start pt-0.5 text-[12px] tabular-nums text-textMuted">{heardAgo(row.last_ms, t, fmt)}</span>
                   </button>
                 );
               })}
@@ -163,7 +149,7 @@ export function SongsFlyoutBody({
             onClick={onOpenAll}
             className="flex h-[52px] shrink-0 items-center gap-2 border-t border-borderSubtle px-4 text-left outline-none transition-colors duration-150 focus-visible:bg-glass-hover [@media(hover:hover)]:hover:bg-glass-hover"
           >
-            <span className="flex-1 text-[13.5px] font-semibold text-textPrimary">All your songs</span>
+            <span className="flex-1 text-[13.5px] font-semibold text-textPrimary">{t('songs-flyout-all')}</span>
             <ChevronRight size={17} className="text-textMuted" aria-hidden="true" />
           </button>
         </>
@@ -175,13 +161,11 @@ export function SongsFlyoutBody({
 // The last answer, so a popover opened again shows at once (the player's
 // overlay row, and this with it, unmounts while the overlay is hidden).
 let lastPage: { rows: SongRow[]; total: number | null } | null = null;
-/** How long a first open waits for its songs before it shows without them. */
 const FIRST_WAIT_MS = 250;
 
 export interface SongsFlyoutProps {
-  /** Where it opens, or null while it is closed. */
   placement: Placement | null;
-  /** The arrow that opens it: a press on it is not outside. */
+  /** A press on it is not outside. */
   arrowRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   onIdentify: () => void;
@@ -189,10 +173,8 @@ export interface SongsFlyoutProps {
   refusal: string;
 }
 
-/** The popover: portaled, fixed, closed by a press outside it, Escape, the
- *  window losing focus or going out of view, a resize, a full-screen toggle,
- *  or anything chosen in it. */
 export function SongsFlyout({ placement, arrowRef, onClose, onIdentify, supported, refusal }: SongsFlyoutProps) {
+  const t = useT();
   const open = placement !== null;
   const flyoutRef = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(lastPage);
@@ -202,8 +184,7 @@ export function SongsFlyout({ placement, arrowRef, onClose, onIdentify, supporte
   const fullscreen = useAppStore((s) => s.isPlayerFullscreen);
   const pressedInside = useOutsidePress(open, [flyoutRef, arrowRef], onClose);
 
-  // Heard first, then asked, so a change between the two is not missed; every
-  // change while open asks again, and only the latest answer counts.
+  // Heard first, then asked, so a change between the two is not missed.
   useEffect(() => {
     if (!open) return;
     let alive = true;
@@ -231,10 +212,7 @@ export function SongsFlyout({ placement, arrowRef, onClose, onIdentify, supporte
     };
   }, [open]);
 
-  // Escape closes it (focus stays on the arrow, so the window hears it first,
-  // and the same press leaves full screen alone); so do the window losing
-  // focus or going out of view, and a resize or full-screen toggle, which move
-  // what it hangs from.
+  // Focus stays on the arrow, so the window hears Escape first and the same press leaves full screen alone.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -284,7 +262,7 @@ export function SongsFlyout({ placement, arrowRef, onClose, onIdentify, supporte
           ref={flyoutRef}
           {...{ [SONGS_FLYOUT_ATTR]: '' }}
           role="dialog"
-          aria-label="Your songs"
+          aria-label={t('songs-panel-title')}
           onPointerDownCapture={pressedInside}
           // The player's own right-click menu stays shut.
           onContextMenu={(e) => e.stopPropagation()}
@@ -325,8 +303,8 @@ export interface SongsSplitButtonProps {
   refusal: string;
 }
 
-/** The note and the arrow in one glazed control, and the popover it opens. */
 export function SongsSplitButton({ onIdentify, supported, refusal }: SongsSplitButtonProps) {
+  const t = useT();
   const listening = useSyncExternalStore(subscribeListening, getListening, noListening);
   const [placement, setPlacement] = useState<Placement | null>(null);
   const splitRef = useRef<HTMLDivElement>(null);
@@ -344,12 +322,11 @@ export function SongsSplitButton({ onIdentify, supported, refusal }: SongsSplitB
   const noteLabel = !supported
     ? refusal
     : capturing
-      ? 'Stop listening'
+      ? t('songs-flyout-stop-listening')
       : finding
-        ? 'Looking it up'
-        : 'Identify song';
+        ? t('songs-flyout-looking-up')
+        : t('songs-flyout-identify-song');
   const open = placement !== null;
-  // The note, the bars and the spinner cross-fade in one place.
   const noteKey = capturing ? `bars-${listening.id}` : finding ? 'finding' : 'note';
 
   return (
@@ -357,7 +334,7 @@ export function SongsSplitButton({ onIdentify, supported, refusal }: SongsSplitB
       <Tooltip content={noteLabel} side="bottom">
         <button
           type="button"
-          aria-label={supported ? noteLabel : 'Identify song'}
+          aria-label={supported ? noteLabel : t('songs-flyout-identify-song')}
           onClick={capturing ? cancelListening : onIdentify}
           disabled={!supported || finding}
           className={`group flex aspect-square items-center justify-center p-2 ${finding ? 'cursor-wait' : ''} ${!supported ? 'cursor-default opacity-40' : ''}`}
@@ -384,11 +361,11 @@ export function SongsSplitButton({ onIdentify, supported, refusal }: SongsSplitB
           </span>
         </button>
       </Tooltip>
-      <Tooltip content="Your songs" side="bottom" disabled={open}>
+      <Tooltip content={t('songs-panel-title')} side="bottom" disabled={open}>
         <button
           ref={arrowRef}
           type="button"
-          aria-label="Your songs"
+          aria-label={t('songs-panel-title')}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={toggle}

@@ -1,21 +1,23 @@
 import { useEffect, useRef } from 'react';
 import { Timer, UsersThree } from 'phosphor-react';
+import { useT } from '../i18n';
+import { useFormat } from '../i18n/format';
 import { useAppStore } from '../stores/AppStore';
 import { unwatchChannel, useChannelState, watchChannel } from '../stores/channelStateStore';
+import { combinedViewerNote, displayedViewerCount } from '../utils/sharedViewers';
 import { formatUptimeClock } from '../utils/streamStats';
 import { streamProvider } from '../utils/streamProvider';
-import { TogetherChip } from './SharedViewers';
+import { Tooltip } from './ui/Tooltip';
 
 /**
- * Viewer count and stream uptime for Compact View. Compact View sets
- * chatPlacement to 'hidden', which unmounts ChatWidget entirely, and with it
- * the chat header's watch on the channel and the ticker that normally live
- * there. This holds its own watch on Rust's channel state so the numbers,
- * Shared Viewership included, stay visible without opening chat.
- *
- * Self-contained on purpose: the title bar must not re-render once a second.
+ * Viewer count and stream uptime for Compact View, which unmounts ChatWidget
+ * and with it the chat header's watch and ticker. Holds its own watch on
+ * Rust's channel state, self-contained so the title bar never re-renders
+ * once a second.
  */
 const CompactStreamStats = () => {
+    const t = useT();
+    const fmt = useFormat();
     const currentStream = useAppStore((s) => s.currentStream);
     const uptimeRef = useRef<HTMLSpanElement | null>(null);
 
@@ -37,10 +39,11 @@ const CompactStreamStats = () => {
 
     // Until Rust's first answer lands, show the count the store captured when
     // the stream started, so entering Compact View never flashes an empty slot.
-    const viewerCount = channelState?.viewers_at != null
+    const rawViewerCount = channelState?.viewers_at != null
         ? channelState.viewer_count
         : currentStream?.viewer_count ?? null;
-    const collab = userLogin ? (channelState?.collab ?? null) : null;
+    const viewerCount = displayedViewerCount(rawViewerCount, channelState?.collab);
+    const viewerNote = combinedViewerNote(rawViewerCount, channelState?.collab);
 
     // Write the clock straight into the span rather than through state, so a
     // 1 Hz tick never re-renders the title bar. Held by its own ref, like the
@@ -58,19 +61,16 @@ const CompactStreamStats = () => {
 
     return (
         <>
-            {viewerCount !== null && collab && (
-                <TogetherChip
-                    variant="header"
-                    collab={collab}
-                    onOpenChannel={(login) => void useAppStore.getState().startStream(login)}
-                    allowMultiNook
-                />
-            )}
             {viewerCount !== null && (
-                <div className="flex items-center gap-1 text-xs text-textSecondary">
-                    <UsersThree size={13} weight="fill" />
-                    <span className="tabular-nums">{viewerCount.toLocaleString()}</span>
-                </div>
+                <Tooltip content={viewerNote ?? t('viewers-watching-now')} side="bottom">
+                    <div
+                        className="flex items-center gap-1 text-xs text-textSecondary"
+                        aria-label={viewerNote ?? t('viewers-count', { count: viewerCount })}
+                    >
+                        <UsersThree size={13} weight="fill" />
+                        <span className="tabular-nums">{fmt.number(viewerCount)}</span>
+                    </div>
+                </Tooltip>
             )}
             {startedAt && (
                 <div className="flex items-center gap-1 text-xs text-textSecondary">

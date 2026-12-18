@@ -3,13 +3,10 @@ import { useAppStore } from '../stores/AppStore';
 import { useAccountRosterStore } from '../stores/accountRosterStore';
 import { createSignInPrompt, twitchSignInReason } from '../utils/twitchSignIn';
 import { IS_MOBILE } from '../utils/platform';
+import { t as translate } from '../i18n';
 
 /**
- * Tells the viewer, until they act on it, that Twitch needs them to sign in
- * again, whenever Rust says so (the reason on the roster's Twitch row). The
- * toast stays until it is dismissed or a sign-in clears the reason; the title
- * bar and the signed-out walls keep saying it either way.
- *
+ * The toast stays until it is dismissed or a sign-in clears the reason.
  * Mount ONCE, in the main window (and the phone shell): one prompt per app, not
  * one per window.
  */
@@ -28,7 +25,7 @@ function signInPrompt() {
       useAppStore.getState().addToast(
         text,
         'warning',
-        { label: 'Sign in', onClick: () => void useAppStore.getState().loginToTwitch() },
+        { label: translate('common-sign-in'), onClick: () => void useAppStore.getState().loginToTwitch() },
         { sticky: true, id },
       );
       return id;

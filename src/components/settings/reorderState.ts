@@ -1,18 +1,17 @@
-// The gesture rules of a reorderable list (Settings > Chat > Badge order,
-// SN-296), as one pure reducer: a keyboard pick, a pointer drag, and
-// select-and-swap. ReorderList.tsx feeds it events and draws its state; it
-// never decides anything itself. An action that does not apply in the current
-// mode returns the same state object, so a stray event changes nothing.
+// The gesture rules of a reorderable list (Settings > Chat > Badge order, SN-296), as
+// one pure reducer. An action that does not apply in the current mode returns the same
+// state object, so a stray event changes nothing.
 import type { InertiaOptions } from 'framer-motion';
 import { moveTier, swapTiers } from '../../utils/badgeOrder';
+import type { TranslateFn } from '../../i18n';
 
 export type ReorderMode =
   | { readonly kind: 'idle' }
-  /** Picked up from the keyboard; `snapshot` is the order before the pick. */
+  /** `snapshot` is the order before the pick. */
   | { readonly kind: 'picked'; readonly id: string; readonly snapshot: readonly string[] }
-  /** Dragged with a pointer; `snapshot` is the order before the drag. */
+  /** `snapshot` is the order before the drag. */
   | { readonly kind: 'dragging'; readonly id: string; readonly snapshot: readonly string[] }
-  /** Selected for a swap: the next grip or row pressed trades places with it. */
+  /** The next grip or row pressed trades places with it. */
   | { readonly kind: 'selected'; readonly id: string };
 
 export interface ReorderState {
@@ -20,7 +19,6 @@ export interface ReorderState {
   readonly mode: ReorderMode;
 }
 
-/** What the list asks to be written: one relative edit. */
 export type ReorderIntent =
   | { readonly kind: 'move'; readonly id: string; readonly to: number }
   | { readonly kind: 'swap'; readonly a: string; readonly b: string };
@@ -38,7 +36,6 @@ export type ReorderAction =
   | { readonly type: 'tapGrip'; readonly id: string }
   | { readonly type: 'tapRow'; readonly id: string };
 
-/** What the live region says; `announceText` turns it into words. */
 export type ReorderAnnounce =
   | { readonly kind: 'picked' | 'moved' | 'dropped' | 'restored'; readonly id: string; readonly position: number }
   | { readonly kind: 'selected'; readonly id: string }
@@ -56,7 +53,6 @@ export interface ReorderResult {
  *  jump while motion is off. Its `InertiaOptions` type names no `type`, hence the cast. */
 export const INSTANT_SNAP = { type: false } as unknown as InertiaOptions;
 
-/** The list's glide: rows sliding into place, and the preview's badges. */
 export const REORDER_SPRING = { type: 'spring', stiffness: 520, damping: 38, mass: 0.7 } as const;
 
 const IDLE: ReorderMode = Object.freeze({ kind: 'idle' as const });
@@ -163,22 +159,31 @@ export function reorderReduce(state: ReorderState, action: ReorderAction): Reord
   }
 }
 
-/** The live region's words for one announcement (DESIGN-C 3.6, exact strings). */
-export function announceText(a: ReorderAnnounce, labelOf: (id: string) => string, total: number): string {
+export function announceText(
+  a: ReorderAnnounce,
+  labelOf: (id: string) => string,
+  total: number,
+  t: TranslateFn,
+): string {
   switch (a.kind) {
     case 'picked':
-      return `${labelOf(a.id)} picked up, position ${a.position} of ${total}.`;
+      return t('reorder-state-picked', { name: labelOf(a.id), position: a.position, total });
     case 'moved':
-      return `${labelOf(a.id)} moved to position ${a.position} of ${total}.`;
+      return t('reorder-state-moved', { name: labelOf(a.id), position: a.position, total });
     case 'dropped':
-      return `${labelOf(a.id)} dropped at position ${a.position} of ${total}.`;
+      return t('reorder-state-dropped', { name: labelOf(a.id), position: a.position, total });
     case 'restored':
-      return `Move canceled. ${labelOf(a.id)} is back at position ${a.position} of ${total}.`;
+      return t('reorder-state-restored', { name: labelOf(a.id), position: a.position, total });
     case 'selected':
-      return `${labelOf(a.id)} selected. Choose another row to swap with.`;
+      return t('reorder-state-selected', { name: labelOf(a.id) });
     case 'swapped':
-      return `${labelOf(a.id)} and ${labelOf(a.other)} swapped. ${labelOf(a.id)} is at position ${a.position} of ${total}.`;
+      return t('reorder-state-swapped', {
+        name: labelOf(a.id),
+        other: labelOf(a.other),
+        position: a.position,
+        total,
+      });
     case 'swapCanceled':
-      return 'Swap canceled.';
+      return t('reorder-state-swap-canceled');
   }
 }

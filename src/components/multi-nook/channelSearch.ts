@@ -216,19 +216,64 @@ export function rankResults(twitch: ChannelItem[], others: ChannelItem[]): Chann
   return [...twitch.slice(0, TWITCH_LEAD), ...others, ...twitch.slice(TWITCH_LEAD)];
 }
 
-/** Read a channel the user typed by hand. Accepts the app's own `provider:channel`
- *  form, so typing `kick:xqc` adds a Kick channel instead of a Twitch channel
- *  literally named "kick:xqc".
+const WATCH_URL_RE = /^(?:https?:\/\/)?(?:www\.|m\.)?(?:twitch\.tv|kick\.com|youtube\.com|youtu\.be|tiktok\.com)\//i;
+
+/** True when the input looks like a pasted stream watch URL. */
+export function isWatchUrl(raw: string): boolean {
+  return WATCH_URL_RE.test(raw.trim());
+}
+
+/** Read a channel the user typed or pasted by hand. Accepts watch URLs
+ *  (twitch.tv/name, kick.com/slug, youtube.com/watch?v=... / youtu.be/... / @handle,
+ *  tiktok.com/@user), leading `@` on bare Twitch logins, and the app's own
+ *  `provider:channel` form (e.g. `kick:xqc`).
  *
- *  parseKey alone is not enough: it reads an unrecognised prefix as a legacy
- *  Twitch login and hands back the whole string, colon included. Anything still
- *  containing a colon after parsing was therefore NOT a provider form, so it is
- *  rejected rather than guessed at. */
+ *  Rejects multi-word queries, punctuation, and unrecognised colon prefixes so
+ *  normal search phrases never turn into broken "+ Add ..." tiles. */
 export function parseTypedChannel(raw: string): { provider: ProviderId; channel: string } | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const { provider, channel } = parseKey(trimmed);
+
+  // Match pasted watch URLs before colon checks so `https://...` works seamlessly.
+  const twitchUrl = trimmed.match(/^(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\/([a-zA-Z0-9_]+)(?:[/?#]|$)/i);
+  if (twitchUrl) {
+    const login = twitchUrl[1].toLowerCase();
+    if (!['videos', 'directory', 'downloads', 'settings', 'moderator', 'popout', 'u', 'p'].includes(login)) {
+      return { provider: 'twitch', channel: login };
+    }
+    return null;
+  }
+  const kickUrl = trimmed.match(/^(?:https?:\/\/)?(?:www\.)?kick\.com\/([a-zA-Z0-9_-]+)(?:[/?#]|$)/i);
+  if (kickUrl) {
+    const slug = kickUrl[1].toLowerCase();
+    if (!['categories', 'browse', 'following', 'video', 'videos'].includes(slug)) {
+      return { provider: 'kick', channel: slug };
+    }
+    return null;
+  }
+  const ytWatch = trimmed.match(/^(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?(?:[^#]*&)?v=|live\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/i);
+  if (ytWatch) {
+    return { provider: 'youtube', channel: ytWatch[1] };
+  }
+  const ytHandle = trimmed.match(/^(?:https?:\/\/)?(?:www\.|m\.)?youtube\.com\/(@[a-zA-Z0-9._-]+)(?:[/?#]|$)/i);
+  if (ytHandle) {
+    return { provider: 'youtube', channel: ytHandle[1] };
+  }
+  const tiktokUrl = trimmed.match(/^(?:https?:\/\/)?(?:www\.|m\.)?tiktok\.com\/@([a-zA-Z0-9._-]+)(?:[/?#]|$)/i);
+  if (tiktokUrl) {
+    return { provider: 'tiktok', channel: tiktokUrl[1].toLowerCase() };
+  }
+
+  const normalized = !trimmed.includes(':') ? trimmed.replace(/^@+/, '') : trimmed;
+  if (!normalized || /\s/.test(normalized)) return null;
+  const { provider, channel } = parseKey(normalized);
   if (!channel || channel.includes(':')) return null;
+
+  if (provider === 'twitch' && !/^[a-z0-9_]{1,25}$/i.test(channel)) return null;
+  if (provider === 'kick' && !/^[a-z0-9_-]{1,50}$/i.test(channel)) return null;
+  if (provider === 'youtube' && !/^(@[a-zA-Z0-9._-]+|[a-zA-Z0-9_-]{6,})$/.test(channel)) return null;
+  if (provider === 'tiktok' && !/^@?[a-z0-9._-]+$/i.test(channel)) return null;
+
   return { provider, channel };
 }
 
@@ -241,6 +286,8 @@ export interface ChannelSearchOptions {
   /** Also suggest offline favorites and follows (chat pickers: offline chat
    *  is the same room). Off for surfaces that need something to watch. */
   includeOffline?: boolean;
+  /** False while the picker is closed: no list is built for a surface nobody sees. */
+  active?: boolean;
 }
 
 /**
@@ -258,7 +305,12 @@ export interface ChannelSearchOptions {
  * composite is exactly the kind of change that must not compile until every
  * caller has been looked at.
  */
-export function useChannelSearch({ excludeKeys, providers = ['twitch'], includeOffline = false }: ChannelSearchOptions) {
+export function useChannelSearch({
+  excludeKeys,
+  providers = ['twitch'],
+  includeOffline = false,
+  active = true,
+}: ChannelSearchOptions) {
   const followedStreams = useAppStore((s) => s.followedStreams);
   const favoriteChannels = useAppStore((s) => (includeOffline ? s.settings.favorite_channels : undefined));
   const offlineFollows = useAppStore((s) => (includeOffline ? s.offlineFollowedChannels : undefined));
@@ -292,16 +344,17 @@ export function useChannelSearch({ excludeKeys, providers = ['twitch'], includeO
   // app-local and live in followsStore, because those platforms expose no
   // followed-channels API to us. Both feed one list.
   const followingItems = useMemo(() => {
+    if (!active) return [];
     const twitch = wantsTwitch ? followedStreams.map(streamToItem) : [];
     const others = Object.values(providerLive)
       .filter((row) => row.is_live && providerSig.split(',').includes(row.provider))
       .sort((a, b) => b.viewer_count - a.viewer_count)
       .map(streamToItem);
     return filterFollowing([...twitch, ...others], excludeKeys, query);
-  }, [followedStreams, providerLive, providerSig, wantsTwitch, excludeKeys, query]);
+  }, [active, followedStreams, providerLive, providerSig, wantsTwitch, excludeKeys, query]);
 
   const offlineItems = useMemo(() => {
-    if (!includeOffline) return [];
+    if (!active || !includeOffline) return [];
     // Everything live anywhere we know of, so a favorite that went live is
     // never offered as offline.
     const liveKeys = new Set<string>([
@@ -318,7 +371,7 @@ export function useChannelSearch({ excludeKeys, providers = ['twitch'], includeO
       query,
       providers: providerSig.split(',') as ProviderId[],
     });
-  }, [includeOffline, followedStreams, providerLive, favoritesLive, favoriteChannels, offlineFollows, lastBroadcasts, excludeKeys, query, providerSig]);
+  }, [active, includeOffline, followedStreams, providerLive, favoritesLive, favoriteChannels, offlineFollows, lastBroadcasts, excludeKeys, query, providerSig]);
 
   const searchItems = useMemo(() => {
     const followingKeys = new Set([...followingItems, ...offlineItems].map(itemKey));

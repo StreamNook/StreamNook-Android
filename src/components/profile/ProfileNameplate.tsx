@@ -1,21 +1,13 @@
-// A member's StreamNook page as one quiet plate under their name: the mark,
-// "streamnook.app/" dimmed, then their name. Pressing the plate opens the page.
-// On the desktop it is the fixed dark plate (name in their rank color, an arrow,
-// and a square at its end that copies the link); on the phone it is a glazed
-// capsule with nothing but the link, like the phone's other floating controls.
-//
-// One line always. When the plate runs out of room the dimmed prefix goes first
-// (it wraps into a clipped second line), then the name ellipsizes. It never
-// wraps and never moves anything down: a slot that is not needed collapses and a
-// plate that arrives late opens its slot (height and opacity only, which
-// Interface > Motion collapses to instant). The desktop plate's floor, edge and
-// muted text are fixed colors (plateStyle.ts), so Glassiness and a light theme
-// leave it alone; the phone capsule is the glaze, which follows both.
+// A member's StreamNook page as one quiet plate under their name; pressing it opens the page. Desktop: the fixed
+// dark plate (rank-colored name, an arrow, a copy-link square); phone: a glazed capsule with only the link.
+// One line always: the dimmed prefix goes first, then the name ellipsizes. Nothing moves down: slots collapse or open
+// (height and opacity only). The desktop plate's colors are fixed (plateStyle.ts), so Glassiness and a light theme leave it alone.
 import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Check, Copy } from 'lucide-react';
 import { ExternalAnchor } from '../ui/ExternalAnchor';
 import streamnookMark from '../../assets/streamnook-logo-128.webp';
 import { Logger } from '../../utils/logger';
+import { useT } from '../../i18n';
 import type { PageLink } from '../../types/profileView';
 import type { PlateSlot } from './profileLink';
 import {
@@ -112,6 +104,7 @@ function Words({ link, nameColor, prefixClass, prefixColor }: {
 /** The phone's capsule: the link and nothing else, glazed like the phone's
  *  other floating controls. Reserved, it is the empty capsule of a fixed width. */
 function PhonePlate({ slot, link }: { slot: PlateSlot; link: PageLink | null }) {
+  const t = useT();
   const height = PLATE_SIZE.phone;
   const shown = slot === 'shown' && link !== null;
   return (
@@ -119,7 +112,7 @@ function PhonePlate({ slot, link }: { slot: PlateSlot; link: PageLink | null }) 
       {shown && link ? (
         <ExternalAnchor
           href={link.href}
-          aria-label={`Open ${link.name}'s StreamNook page`}
+          aria-label={t('profile-nameplate-open-page', { name: link.name })}
           className={`${PHONE_GLAZE} flex w-fit min-w-0 max-w-full items-center gap-2 px-3.5 text-textPrimary ${PRESS}`}
           style={{ height }}
         >
@@ -133,11 +126,12 @@ function PhonePlate({ slot, link }: { slot: PlateSlot; link: PageLink | null }) 
 }
 
 function DesktopPlate({ slot, link }: { slot: PlateSlot; link: PageLink | null }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), PLATE_COPIED_MS);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setCopied(false), PLATE_COPIED_MS);
+    return () => window.clearTimeout(timer);
   }, [copied]);
 
   const height = PLATE_SIZE.desktop;
@@ -174,7 +168,7 @@ function DesktopPlate({ slot, link }: { slot: PlateSlot; link: PageLink | null }
           <>
             <ExternalAnchor
               href={link.href}
-              aria-label={`Open ${link.name}'s StreamNook page`}
+              aria-label={t('profile-nameplate-open-page', { name: link.name })}
               className={`flex min-w-0 flex-[0_1_auto] items-center gap-2 pl-[10px] pr-2.5 ${PRESS}`}
               style={{ borderTopLeftRadius: PLATE_RADIUS, borderBottomLeftRadius: PLATE_RADIUS }}
             >
@@ -185,7 +179,7 @@ function DesktopPlate({ slot, link }: { slot: PlateSlot; link: PageLink | null }
             <button
               type="button"
               onClick={() => void copy()}
-              aria-label="Copy link"
+              aria-label={t('common-copy-link')}
               className={`flex shrink-0 items-center justify-center ${PRESS}`}
               style={{ width: height, borderTopRightRadius: PLATE_RADIUS, borderBottomRightRadius: PLATE_RADIUS }}
             >
@@ -196,7 +190,7 @@ function DesktopPlate({ slot, link }: { slot: PlateSlot; link: PageLink | null }
               )}
             </button>
             <span className="sr-only" aria-live="polite">
-              {copied ? 'Link copied' : ''}
+              {copied ? t('profile-nameplate-link-copied') : ''}
             </span>
           </>
         )}

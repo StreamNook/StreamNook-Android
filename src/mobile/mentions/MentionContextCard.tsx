@@ -3,6 +3,7 @@
 // on Dismiss or when you leave that chat. In the top-of-chat stack (SN-284) it
 // is the `mention_context` card: one line, or the whole message when opened.
 import React from 'react';
+import { useT } from '../../i18n';
 import { useOutsidePress } from '../../hooks/useOutsidePress';
 import { CaretDown, X } from 'phosphor-react';
 import { agoLabel } from '../../utils/lastLive';
@@ -13,13 +14,13 @@ import { dismissContextCard, KIND_LABEL, type MentionEntry } from './mentionInbo
 
 export const MentionContextCard: React.FC<{
   entry: MentionEntry;
-  /** The card's slot in the stack; absent, it draws as the standalone card. */
   stack?: StackCardControl;
   measure?: (kind: StackKind, form: 'strip' | 'open' | 'line', height: number) => void;
   /** Whether the card opens once as it appears. False where opening it would move
    *  the chat by itself (the lower third: a toggle there grows the chat). */
   autoOpen?: boolean;
 }> = ({ entry, stack, measure, autoOpen = true }) => {
+  const t = useT();
   useCardPresence(stack, stack ? entry.id : null);
   // The message the viewer just opened is what they came for: the card opens
   // once as it appears (a fold after that is theirs).
@@ -32,9 +33,8 @@ export const MentionContextCard: React.FC<{
     openedFor.current = entry.id;
     if (!isOpen) toggle?.();
   }, [autoOpen, placed, isOpen, toggle, entry.id]);
-  // Rust hands over the readable color the chat row shows.
   const color = entry.sender_color ?? undefined;
-  const when = agoLabel(new Date(entry.at_ms).toISOString()) ?? '';
+  const when = agoLabel(new Date(entry.at_ms).toISOString(), t) ?? '';
   const rootRef = React.useRef<HTMLDivElement>(null);
   const markInside = useOutsidePress(true, [rootRef], dismissContextCard);
   if (stack && (!stack.placed || stack.form === 'folded')) return null;
@@ -53,14 +53,14 @@ export const MentionContextCard: React.FC<{
         </span>
         <span className="shrink-0 whitespace-nowrap text-[12px] text-textMuted">{KIND_LABEL[entry.kind]}</span>
         <span className="flex-1" />
-        <span className="shrink-0 text-[11px] text-textMuted">Older than chat history</span>
+        <span className="shrink-0 text-[11px] text-textMuted">{t('m-mention-context-card-older')}</span>
         <CaretDown size={12} weight="bold" className="shrink-0 self-center text-textSecondary" />
       </button>
       <button
         type="button"
         onClick={dismissContextCard}
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-textMuted active:text-textPrimary"
-        aria-label="Dismiss"
+        aria-label={t('common-dismiss')}
       >
         <X size={15} weight="bold" />
       </button>
@@ -74,7 +74,7 @@ export const MentionContextCard: React.FC<{
     >
       <div className="flex-1 min-w-0">
         <div className="text-[11.5px] font-semibold uppercase tracking-wide text-textMuted leading-[16px]">
-          Older than chat history
+          {t('m-mention-context-card-older')}
         </div>
         <div className="flex items-baseline gap-1.5 min-w-0 mt-1 leading-[18px]">
           <span
@@ -91,7 +91,7 @@ export const MentionContextCard: React.FC<{
         </div>
         {entry.removed ? (
           <div className="text-[13.5px] leading-[19px] italic text-textMuted mt-0.5">
-            Message deleted by a moderator
+            {t('m-mention-context-card-deleted')}
           </div>
         ) : (
           <div className="text-[13.5px] leading-[19px] text-textSecondary mt-0.5 line-clamp-3 break-words [overflow-wrap:anywhere]">
@@ -102,7 +102,7 @@ export const MentionContextCard: React.FC<{
       <button
         onClick={dismissContextCard}
         className="shrink-0 -mr-1.5 -mt-2 w-8 h-8 flex items-center justify-center rounded-full text-textMuted active:text-textPrimary"
-        aria-label="Dismiss"
+        aria-label={t('common-dismiss')}
       >
         <X size={15} weight="bold" />
       </button>

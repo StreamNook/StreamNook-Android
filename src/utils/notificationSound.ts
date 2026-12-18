@@ -32,11 +32,8 @@ export const BUILT_IN_SOUNDS: SoundId[] = [
   'morse', 'pager', 'flip', 'arcade', 'gadget', 'ringtone', 'granvals',
 ];
 
-/** One note of a retro tone: pitch in Hz, start and length in seconds. */
 type Note = [hz: number, at: number, len: number];
 
-/** The retro set: short phone and handheld style beeps, each a run of plain
- *  notes on one waveform. */
 const RETRO: Record<RetroId, { wave: OscillatorType; notes: Note[] }> = {
   // "SMS" in Morse: ... -- ...
   morse: (() => {
@@ -122,7 +119,26 @@ function playRetro(ctx: AudioContext, out: AudioNode, id: RetroId): void {
 }
 
 let globalAudioContext: AudioContext | null = null;
+let globalLimiter: AudioNode | null = null;
 let audioUnlockInstalled = false;
+
+/** Route Web Audio notification voices through a shared limiter so concurrent
+ *  sounds never sum above safe output level (SN-714). */
+function getOutputNode(ctx: AudioContext): AudioNode {
+  if (globalLimiter && globalLimiter.context === ctx) return globalLimiter;
+  if (typeof ctx.createDynamicsCompressor === 'function') {
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -8;
+    comp.knee.value = 6;
+    comp.ratio.value = 12;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.15;
+    comp.connect(ctx.destination);
+    globalLimiter = comp;
+    return comp;
+  }
+  return ctx.destination;
+}
 
 function ensureAudioUnlock(): void {
   if (audioUnlockInstalled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
@@ -165,7 +181,6 @@ function runWithRunningContext(ctx: AudioContext, play: (running: AudioContext) 
   play(ctx);
 }
 
-/** Any sound reference: a built-in tone id or a custom `file:<id>`. */
 export type SoundRef = SoundId | string;
 
 /** A volume setting (percent of the sound's own level, 0-200) as a gain
@@ -216,8 +231,6 @@ function playFile(id: string, path: string, scale: number): void {
       if (active.error || name === 'NotSupportedError') {
         if (fileAudio.get(id) === active) fileAudio.delete(id);
       }
-      // If a custom sound file is missing, blocked by asset scope, or failed
-      // to decode, fall back to a soft built-in tone instead of silent pings.
       if (name !== 'NotAllowedError') {
         playSound('boop', Math.round(scale * 100));
       }
@@ -250,7 +263,7 @@ export function playSound(soundId: SoundRef | undefined | null, volume?: number 
       try {
         const volumeNode = running.createGain();
         volumeNode.gain.value = scale;
-        volumeNode.connect(running.destination);
+        volumeNode.connect(getOutputNode(running));
         playRetro(running, volumeNode, soundId as RetroId);
       } catch (error) {
         Logger.warn('Could not play notification sound:', error);
@@ -269,7 +282,7 @@ export function playSound(soundId: SoundRef | undefined | null, volume?: number 
       volumeNode.gain.value = scale;
       oscillator.connect(gainNode);
       gainNode.connect(volumeNode);
-      volumeNode.connect(running.destination);
+      volumeNode.connect(getOutputNode(running));
 
       const t = running.currentTime;
 
@@ -346,12 +359,45 @@ export function playSound(soundId: SoundRef | undefined | null, volume?: number 
 // notification center carry the count.
 const NOTIFICATION_SOUND_GAP_MS = 2000;
 let lastNotificationSoundAt = 0;
+let activeNotificationUntil = 0;
+
+function soundDurationMs(soundId: SoundRef | undefined | null): number {
+  if (!soundId) return 300;
+  if (Object.hasOwn(RETRO, soundId)) {
+    const notes = RETRO[soundId as RetroId].notes;
+    const end = notes.reduce((max, [, at, len]) => Math.max(max, at + len), 0);
+    return Math.ceil(end * 1000);
+  }
+  switch (soundId) {
+    case 'gentle': return 700;
+    case 'soft': return 500;
+    case 'whisper': return 250;
+    case 'tick': return 150;
+    default: return 300;
+  }
+}
 
 export function playNotificationSound(soundId: SoundRef | undefined | null, volume?: number | null): void {
   const now = Date.now();
-  if (now - lastNotificationSoundAt < NOTIFICATION_SOUND_GAP_MS) return;
+  if (now - lastNotificationSoundAt < NOTIFICATION_SOUND_GAP_MS || now < activeNotificationUntil) return;
+  const picked = soundId || 'boop';
   lastNotificationSoundAt = now;
-  playSound(soundId || 'boop', volume);
+  activeNotificationUntil = now + Math.max(NOTIFICATION_SOUND_GAP_MS, soundDurationMs(picked));
+  playSound(picked, volume);
+}
+
+/** Automation notify sounds share a burst gate and active-sound window so
+ *  multiple go-live automations (or built-in + automation sounds on the same
+ *  poll) never stack on top of each other (SN-714). */
+const AUTOMATION_SOUND_GAP_MS = 1500;
+let lastAutomationSoundAt = 0;
+export function playAutomationSound(soundId: SoundRef | undefined | null, volume?: number | null): void {
+  if (!soundId) return;
+  const now = Date.now();
+  if (now - lastAutomationSoundAt < AUTOMATION_SOUND_GAP_MS || now < activeNotificationUntil) return;
+  lastAutomationSoundAt = now;
+  activeNotificationUntil = now + Math.max(AUTOMATION_SOUND_GAP_MS, soundDurationMs(soundId));
+  playSound(soundId, volume);
 }
 
 /** The settings Test button's sound: the picked tone at the picked volume on
@@ -363,10 +409,8 @@ export function playTestNotificationSound(
   playSound(prefs.sound_type || 'boop', prefs.sound_volume);
 }
 
-// Per-key cooldown tracking. Skipping plays inside the cooldown window avoids
-// audio spam in fast chats where the same phrase matches many messages in a
-// row. The key is caller-defined (typically a phrase id) so different keys
-// don't share a cooldown.
+// Skipping plays inside the cooldown avoids audio spam in fast chats where one phrase
+// matches many messages in a row; different keys never share a cooldown.
 const lastPlayedAt = new Map<string, number>();
 const DEFAULT_COOLDOWN_MS = 3000;
 // Older messages (history backfill, reconnect replay) shouldn't fire sounds —
@@ -378,7 +422,6 @@ export interface SoundPlayOptions {
   key: string;
   soundId: SoundRef | null | undefined;
   cooldownMs?: number;
-  /** True when the message came from history backfill rather than live IRC. */
   fromBackfill?: boolean;
   /** Local arrival clock stamped by Rust (`received_at_ms`); immune to NTP skew. */
   receivedAtMs?: number | null;
@@ -395,7 +438,6 @@ export function playSoundThrottled({
   sentAtMs,
 }: SoundPlayOptions): void {
   if (!soundId || fromBackfill) return;
-  // Streamer mode: no pings on stream.
   if (isStreamerModeActive()) return;
   const ageAnchor =
     receivedAtMs != null && Number.isFinite(receivedAtMs)

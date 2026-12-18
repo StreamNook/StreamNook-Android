@@ -4,6 +4,7 @@ import { ProviderMark } from './ProviderLogo';
 import { Tooltip } from './ui/Tooltip';
 import { useOutsidePress } from '../hooks/useOutsidePress';
 import { PROVIDERS, WATCHABLE_PROVIDERS, type ProviderId } from '../types/providers';
+import { useT } from '../i18n';
 import { setSuggestOff, suggestOn, toggledOff, useSuggestOff } from '../utils/suggestPlatforms';
 
 // The badge fold's motion (chat/BadgeFold.tsx), so both pop-outs feel alike.
@@ -47,17 +48,10 @@ const SIZES = {
 } as const;
 
 /**
- * Which platforms the All view searches and suggests from, inside the search
- * bar. Closed, the platforms that are on sit as a stack of coins; a short
- * hover (or a click, which keeps it open) fans every platform out of the
- * stack, and a press turns one on or off. At least one stays on. The choice
- * is Rust's (`set_suggest_platforms`), so the sidebar's Recommended list and
- * Home's Discover grid follow it too.
- *
- * `onChange` hears each press: the platforms now off, and the one turned back
- * on (null when one was turned off), so results on screen can follow.
- * `align="end"` is for a stack at a row's right end (the sidebar's Recommended
- * header): the logos fan out leftward, staying inside the row.
+ * Which platforms the All view searches and suggests from. At least one stays on. The choice
+ * is Rust's (`set_suggest_platforms`), so the sidebar's Recommended list and Home's Discover
+ * grid follow it too. `onChange` gets the platforms now off and the one turned back on (null
+ * when one was turned off).
  */
 export function PlatformStackPicker({
   onChange,
@@ -68,6 +62,7 @@ export function PlatformStackPicker({
   size?: keyof typeof SIZES;
   align?: 'start' | 'end';
 }) {
+  const t = useT();
   const s = SIZES[size];
   const dir: 1 | -1 = align === 'end' ? -1 : 1;
   const off = useSuggestOff();
@@ -140,7 +135,7 @@ export function PlatformStackPicker({
       <button
         ref={stackRef}
         type="button"
-        aria-label={`Platforms on: ${names}`}
+        aria-label={t('platform-stack-picker-on', { names })}
         aria-expanded={open}
         onMouseDown={(e) => e.preventDefault()}
         onPointerMove={(e) => {
@@ -173,7 +168,7 @@ export function PlatformStackPicker({
         {open && (
           <motion.div
             role="group"
-            aria-label="Platforms to search and suggest from"
+            aria-label={t('platform-stack-picker-group')}
             className={`sn-popover absolute top-1/2 z-10 flex items-center gap-0.5 rounded-[10px] p-0.5 ${align === 'end' ? 'right-0' : 'left-0'}`}
             style={{ transformOrigin: align === 'end' ? 'right center' : 'left center' }}
             variants={STRIP}

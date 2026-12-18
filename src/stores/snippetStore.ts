@@ -1,19 +1,9 @@
 // snippetStore: the command palette's snippets, as this window presents them.
 //
-//   customSnippets  user-authored entries layered on top of the built-in
-//                   library. Same shape as built-in; their ids are prefixed
-//                   `custom.` so they can't collide.
-//   favoriteIds     snippet ids (built-in OR custom) the user has starred.
-//                   Favorites float to the top of the Snippets section.
-//   aliases         snippet id -> user-typed shortcut. Typing the alias in the
-//                   palette boosts that snippet above normal title matches.
-//                   Case-insensitive.
-//
 // The data lives in settings (`settings.snippets`, models/settings.rs), so a
 // backup carries it and every window reads one copy. A write patches that one
 // key; Rust announces it, and other windows re-read it. This window never sends
-// the rest of settings, so it cannot revert what another window saved. The
-// three localStorage keys it used to live in are imported once, then removed.
+// the rest of settings, so it cannot revert what another window saved.
 
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
@@ -23,6 +13,7 @@ import { patchSettings, SENDER_ID, SETTINGS_UPDATED_EVENT, type SettingsUpdatedP
 import { settingsOnceLoaded } from '../utils/settingsOnceLoaded';
 import { BUILTIN_SNIPPET_IDS, type Snippet } from '../utils/commandPaletteCopypastas';
 import type { Settings, SnippetSettings } from '../types';
+import { t as translate } from '../i18n';
 
 const LEGACY_CUSTOM = 'streamnook.snippets.custom.v1';
 const LEGACY_FAVORITES = 'streamnook.snippets.favorites.v1';
@@ -48,8 +39,6 @@ interface SnippetStoreState {
 }
 
 type SnippetView = Pick<SnippetStoreState, 'customSnippets' | 'favoriteIds' | 'aliases'>;
-
-// ---------- Settings <-> view ------------------------------------------------
 
 function isStored(s: unknown): s is SnippetSettings['custom'][number] {
   return (
@@ -85,7 +74,6 @@ export function viewOf(stored: Partial<SnippetSettings> | null | undefined): Sni
   };
 }
 
-/** The stored section for a view. */
 export function storedOf(view: SnippetView): SnippetSettings {
   return {
     custom: view.customSnippets.map(({ id, title, category, content, keywords }) =>
@@ -104,15 +92,12 @@ function viewOfState(state: SnippetView): SnippetView {
   return { customSnippets: state.customSnippets, favoriteIds: state.favoriteIds, aliases: state.aliases };
 }
 
-/** Show `view` now and save it. */
 function commit(view: SnippetView): SnippetView {
   patchSettings({ snippets: storedOf(view) }).catch((err) => {
     Logger.warn('[snippetStore] save failed:', err);
   });
   return view;
 }
-
-// ---------- Zustand store ---------------------------------------------------
 
 export const useSnippetStore = create<SnippetStoreState>((set, get) => ({
   customSnippets: [],
@@ -126,7 +111,7 @@ export const useSnippetStore = create<SnippetStoreState>((set, get) => ({
     const id = `custom.${slugify(input.title)}.${Math.random().toString(36).slice(2, 6)}`;
     const snippet: CustomSnippet = {
       id,
-      title: input.title.trim() || 'Untitled',
+      title: input.title.trim() || translate('snippet-store-untitled'),
       category: input.category,
       content: input.content,
       keywords: input.keywords?.trim() || undefined,
@@ -156,8 +141,6 @@ export const useSnippetStore = create<SnippetStoreState>((set, get) => ({
   removeCustomSnippet: (id) => {
     set((state) => {
       const customSnippets = state.customSnippets.filter((s) => s.id !== id);
-      // Tidy up favorite + alias rows that point at the deleted snippet so
-      // they don't accumulate as ghost entries in storage.
       const favoriteIds = new Set(state.favoriteIds);
       favoriteIds.delete(id);
       const aliases = new Map(state.aliases);
@@ -197,8 +180,6 @@ export const useSnippetStore = create<SnippetStoreState>((set, get) => ({
 
   getAlias: (id) => get().aliases.get(id),
 }));
-
-// ---------- Loading and cross-window sync ----------------------------------
 
 function readLegacy(): SnippetSettings | null {
   try {
@@ -249,7 +230,6 @@ export async function reloadSnippetStore(loaded?: Promise<Settings | null>): Pro
 
 let started = false;
 
-/** Load once per window and follow saves made in other windows. */
 export function startSnippetSync(): void {
   if (started) return;
   started = true;
@@ -260,8 +240,6 @@ export function startSnippetSync(): void {
   }).catch((err) => Logger.warn('[snippetStore] sync listener failed:', err));
 }
 
-// ---------- Helpers --------------------------------------------------------
-
 function slugify(s: string): string {
   return s
     .toLowerCase()
@@ -270,7 +248,4 @@ function slugify(s: string): string {
     .slice(0, 32);
 }
 
-/** Helper for places that need the "is this ID built-in?" check without
- *  reaching into the copypasta module — re-exported here so the snippet
- *  settings page has one import surface for everything snippet-related. */
 export { BUILTIN_SNIPPET_IDS };

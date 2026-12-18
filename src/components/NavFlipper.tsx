@@ -2,55 +2,36 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { tagForwardFits, tagReturnTarget, useAppStore, type TagPageReturn } from '../stores/AppStore';
 import { Tooltip } from './ui/Tooltip';
+import { useT, type TranslateFn } from '../i18n';
 
 /** Back from the Tag page says where it lands. */
-function tagBackLabel(to: TagPageReturn): string {
+function tagBackLabel(to: TagPageReturn, t: TranslateFn): string {
   switch (to.tab) {
     case 'following':
-      return 'Back to Following';
+      return t('nav-flipper-back-following');
     case 'recommended':
-      return 'Back to Discover';
+      return t('nav-flipper-back-discover');
     case 'browse':
-      return 'Back to Categories';
+      return t('nav-flipper-back-categories');
     case 'category':
-      return to.category?.name ? `Back to ${to.category.name}` : 'Back to category';
+      return to.category?.name
+        ? t('nav-flipper-back-to-name', { name: to.category.name })
+        : t('nav-flipper-back-category');
     case 'search':
-      return 'Back to search';
+      return t('nav-flipper-back-search');
     default:
-      return 'Back';
+      return t('common-back');
   }
 }
 
-/** The app's one navigation control: back and forward, in the title bar,
- *  wherever you happen to be.
- *
- *  It replaces a single button that swapped its own icon with the state — a
- *  house when you could leave, a TV when you could come back — and a separate
- *  floating back arrow that lived over the category hero. Both worked, and both
- *  had to be READ before they could be used: the same pixels meant different
- *  things depending on where you already were, and the second one moved
- *  depending on which view you were in. A flipper's halves never change
- *  meaning, and this one never changes place.
- *
- *  The path it walks, outermost first:
- *
- *      browse  <->  category  <->  (Home)  <->  stream
- *
- *  Another platform's category (Kick), drilled into on its Categories tab, is
- *  the category step too. The Tag page (SN-298) is one more step in from
- *  wherever it was opened: back leaves it for there, forward re-enters it.
- *
- *  Back always steps out, forward always steps back in, and the two retrace
- *  the same route. The rules live in `navigateBack` / `navigateForward` on the
- *  store rather than here, because Home owns the category and the player owns
- *  the stream, and a control in the title bar can see neither.
- *
- *  The unavailable half stays in place rather than disappearing, so the control
- *  never changes width and the live half never slides out from under the
- *  pointer between clicks. */
+/** The app's one navigation control: back and forward in the title bar.
+ *  Path, outermost first: browse <-> category <-> (Home) <-> stream, with the
+ *  Tag page (SN-298) one step in from wherever it was opened.
+ *  The unavailable half stays in place so the control never changes width. */
 const NavFlipper = () => {
   // Actions are stable for the store's lifetime, so take them without
   // subscribing; state goes through a shallow-compared selector.
+  const t = useT();
   const { navigateBack, navigateForward } = useAppStore.getState();
   const {
     isHomeActive,
@@ -97,13 +78,17 @@ const NavFlipper = () => {
   if (!canBack && !canForward) return null;
 
   const backLabel = watching
-    ? 'Keep browsing'
+    ? t('nav-flipper-keep-browsing')
     : onTagPage
-      ? tagBackLabel(tagReturnTarget(tagReturn, isAuthenticated))
-      : 'Back to browse';
+      ? tagBackLabel(tagReturnTarget(tagReturn, isAuthenticated), t)
+      : t('nav-flipper-back-browse');
   // A category copy that is still waiting for its name (a link before its answer) has no name to say.
-  const reenterLabel = reenter ? (reenter.name ? `Back to ${reenter.name}` : 'Back to category') : null;
-  const forwardLabel = tagForward ? 'Back to tagged streams' : (reenterLabel ?? 'Return to stream');
+  const reenterLabel = reenter
+    ? reenter.name
+      ? t('nav-flipper-back-to-name', { name: reenter.name })
+      : t('nav-flipper-back-category')
+    : null;
+  const forwardLabel = tagForward ? t('nav-flipper-back-tagged') : (reenterLabel ?? t('nav-flipper-return-stream'));
 
   return (
     <div className="chrome-glaze nav-flipper">

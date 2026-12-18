@@ -1,24 +1,12 @@
-// The "Chat Clients" tab of the Badges overlay: every badge a third-party chat
-// client hands its developers and supporters (FFZ, Chatterino, Homies,
-// Moltorino, Chatsen, Chatty, DankChat), one framed section per client.
-//
-// Data is the Rust gallery (`get_all_third_party_badges`): one entry per
-// DISTINCT badge with a holder count and whether the signed-in viewer holds
-// it. BetterTTV rides the same command but has its own tab, so it is not in
-// the provider list below.
-//
-// Layout follows the house glass rules: a `.glass-panel`
-// frames each client, tiles are `.glass-tile` buttons that open the badge's
-// spotlight card (the header keeps the "open site" button), colour lives on
-// the mark, and the only accent is the owned ring. ~46 tiles across seven
-// clients, so nothing collapses; search narrows within every section.
+// The "Chat Clients" tab of the Badges overlay: every badge a third-party chat client hands
+// its developers and supporters, one framed section per client.
+// Data is the Rust gallery (`get_all_third_party_badges`). BetterTTV rides the same command
+// but has its own tab, so it is not in the provider list below.
 
+import { useState } from 'react';
 import { Check, ExternalLink } from 'lucide-react';
+import { Medal } from 'phosphor-react';
 import { Tooltip } from './ui/Tooltip';
-// Each client's own mark, bundled like the Chatterino and BetterTTV logos
-// already were (sourced 2026-09-07 from each project's site or repo icon;
-// 64 px, alpha, trimmed). Brand surfaces use the product's own mark, not a
-// generic stand-in (Design_System.md).
 import chatterinoLogo from '../assets/chatterino-logo.svg';
 import homiesLogo from '../assets/homies-logo.png';
 import moltorinoLogo from '../assets/moltorino-logo.svg';
@@ -29,9 +17,12 @@ import ffzLogo from '../assets/ffz-logo.png';
 import dankchatLogo from '../assets/dankchat-logo.png';
 import chatsenLogo from '../assets/chatsen-logo.png';
 import chattyLogo from '../assets/chatty-logo.png';
+import badgehqLogo from '../assets/badgehq-logo.png';
+import chatleeLogo from '../assets/chatlee-logo.png';
 import { Logger } from '../utils/logger';
 import { openBadgeSpotlight } from '../stores/badgeSpotlightStore';
 import { thirdPartyBadgeRef } from '../utils/badgeSpotlight';
+import { useT } from '../i18n';
 
 export type ChatClientProvider =
   | 'ffz'
@@ -44,7 +35,9 @@ export type ChatClientProvider =
   | 'bchat'
   | 'chatsen'
   | 'chatty'
-  | 'dankchat';
+  | 'dankchat'
+  | 'badgehq'
+  | 'chatlee';
 
 /** One distinct third-party chat-client badge (mirrors Rust ThirdPartyGalleryBadge). */
 export interface ChatClientBadge {
@@ -63,7 +56,7 @@ interface ProviderMeta {
   key: Exclude<ChatClientProvider, 'bttv'>;
   label: string;
   /** One line under the name: who gets these and from where. */
-  blurb: string;
+  blurbKey: string;
   homepage: string;
   logo: string;
 }
@@ -74,72 +67,86 @@ const PROVIDERS: ProviderMeta[] = [
   {
     key: 'chatterino',
     label: 'Chatterino',
-    blurb: 'Developers, contributors and supporters of the Chatterino desktop client.',
+    blurbKey: 'chat-clients-gallery-blurb-chatterino',
     homepage: 'https://chatterino.com/',
     logo: chatterinoLogo,
   },
   {
     key: 'homies',
     label: 'Homies',
-    blurb: 'The Chatterino Homies fork: its developers, founders and supporters.',
+    blurbKey: 'chat-clients-gallery-blurb-homies',
     homepage: 'https://chatterinohomies.com/',
     logo: homiesLogo,
   },
   {
     key: 'moltorino',
     label: 'Moltorino',
-    blurb: 'Supporter tiers from the Moltorino fork of Chatterino.',
+    blurbKey: 'chat-clients-gallery-blurb-moltorino',
     homepage: 'https://moltorino.com/',
     logo: moltorinoLogo,
   },
   {
     key: 'limerino',
     label: 'Limerino',
-    blurb: 'A native Twitch chat app for iPhone.',
+    blurbKey: 'chat-clients-gallery-blurb-limerino',
     homepage: 'https://limerino.com/',
     logo: limerinoLogo,
   },
   {
     key: 'jilchat',
     label: 'JilChat',
-    blurb: 'A Twitch chat app for iPhone, and a Chatterino fork.',
+    blurbKey: 'chat-clients-gallery-blurb-jilchat',
     homepage: 'https://jil.chat/',
     logo: jilchatLogo,
   },
   {
     key: 'bchat',
     label: 'bChat',
-    blurb: 'Admins and supporters of the bChat stream chat overlay.',
+    blurbKey: 'chat-clients-gallery-blurb-bchat',
     homepage: 'https://bchat.itsbr0dyy.dev/',
     logo: bchatLogo,
   },
   {
     key: 'ffz',
     label: 'FrankerFaceZ',
-    blurb: 'FrankerFaceZ developer, supporter and bot badges.',
+    blurbKey: 'chat-clients-gallery-blurb-ffz',
     homepage: 'https://www.frankerfacez.com/badges',
     logo: ffzLogo,
   },
   {
     key: 'dankchat',
     label: 'DankChat',
-    blurb: 'Badges from the DankChat Android client.',
+    blurbKey: 'chat-clients-gallery-blurb-dankchat',
     homepage: 'https://github.com/flex3r/DankChat',
     logo: dankchatLogo,
   },
   {
     key: 'chatsen',
     label: 'Chatsen',
-    blurb: 'Patreon tiers from the Chatsen mobile client.',
+    blurbKey: 'chat-clients-gallery-blurb-chatsen',
     homepage: 'https://chatsen.app',
     logo: chatsenLogo,
   },
   {
     key: 'chatty',
     label: 'Chatty',
-    blurb: 'Chatty supporter colours, plus the FrankerFaceZ badges it re-hosts.',
+    blurbKey: 'chat-clients-gallery-blurb-chatty',
     homepage: 'https://chatty.github.io',
     logo: chattyLogo,
+  },
+  {
+    key: 'badgehq',
+    label: 'BadgeHQ',
+    blurbKey: 'chat-clients-gallery-blurb-badgehq',
+    homepage: 'https://www.badgehq.xyz',
+    logo: badgehqLogo,
+  },
+  {
+    key: 'chatlee',
+    label: 'Chatlee',
+    blurbKey: 'chat-clients-gallery-blurb-chatlee',
+    homepage: 'https://chatlee.lol',
+    logo: chatleeLogo,
   },
 ];
 
@@ -170,15 +177,21 @@ function ProviderMark({ meta }: { meta: ProviderMeta }) {
 }
 
 function BadgeTile({ badge }: { badge: ChatClientBadge }) {
+  const t = useT();
+  const sources = [badge.image_4x, badge.image_2x, badge.image_1x].filter(
+    (url, idx, arr): url is string => Boolean(url) && arr.indexOf(url) === idx,
+  );
+  const [srcIndex, setSrcIndex] = useState(0);
+  const currentSrc = sources[srcIndex];
   const holders =
     badge.user_count > 0
-      ? `${badge.user_count.toLocaleString()} holder${badge.user_count === 1 ? '' : 's'}`
+      ? t('badge-spotlight-holders', { count: badge.user_count })
       : null;
   return (
     <Tooltip
       content={
         <div className="text-center">
-          <div className="font-semibold">{badge.title}{badge.owned ? ' · Yours' : ''}</div>
+          <div className="font-semibold">{badge.title}{badge.owned ? ` · ${t('chat-clients-gallery-yours')}` : ''}</div>
           {holders && <div className="mt-0.5 text-[11px] text-textSecondary">{holders}</div>}
         </div>
       }
@@ -198,17 +211,23 @@ function BadgeTile({ badge }: { badge: ChatClientBadge }) {
             <Check size={10} strokeWidth={3} className="text-background" />
           </div>
         )}
-        {/* A dead upstream image (it happens: DankChat's "Top Supporter" 404s
-            today) collapses to an empty box instead of the browser's broken
-            glyph, so the title still identifies the badge. */}
-        <img
-          src={badge.image_4x || badge.image_2x || badge.image_1x}
-          alt={badge.title}
-          className="h-12 w-12 object-contain"
-          loading="lazy"
-          draggable={false}
-          onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }}
-        />
+        {currentSrc ? (
+          <img
+            src={currentSrc}
+            alt={badge.title}
+            className="h-12 w-12 object-contain"
+            loading="lazy"
+            draggable={false}
+            onError={() => setSrcIndex((i) => i + 1)}
+          />
+        ) : (
+          <div
+            aria-hidden="true"
+            className="flex h-12 w-12 items-center justify-center rounded-lg border border-borderSubtle bg-textPrimary/[0.04] text-textMuted"
+          >
+            <Medal size={20} weight="duotone" />
+          </div>
+        )}
         {/* Some titles are one unbreakable word ("maxVerstappenOnHisWay...");
             overflow-wrap lets the clamp actually clamp them. */}
         <span
@@ -224,6 +243,7 @@ function BadgeTile({ badge }: { badge: ChatClientBadge }) {
 }
 
 function ProviderSection({ meta, badges }: { meta: ProviderMeta; badges: ChatClientBadge[] }) {
+  const t = useT();
   const owned = badges.filter((b) => b.owned).length;
   return (
     <section className="glass-panel p-4">
@@ -233,22 +253,22 @@ function ProviderSection({ meta, badges }: { meta: ProviderMeta; badges: ChatCli
           <div className="flex items-baseline gap-2">
             <h3 className="text-sm font-semibold text-textPrimary">{meta.label}</h3>
             <span className="text-[11px] tabular-nums text-textMuted">
-              {badges.length} badge{badges.length === 1 ? '' : 's'}
+              {t('chat-clients-gallery-badge-count', { count: badges.length })}
             </span>
           </div>
-          <p className="truncate text-xs text-textSecondary">{meta.blurb}</p>
+          <p className="truncate text-xs text-textSecondary">{t(meta.blurbKey)}</p>
         </div>
         {owned > 0 && (
           <span className="glass-badge flex flex-shrink-0 items-center gap-1 px-2 py-1 text-[11px] tabular-nums text-accent">
             <Check size={12} />
-            {owned} yours
+            {t('chat-clients-gallery-owned-count', { count: owned })}
           </span>
         )}
-        <Tooltip content={`Open ${meta.label}`} side="top">
+        <Tooltip content={t('chat-clients-gallery-open', { name: meta.label })} side="top">
           <button
             onClick={() => openExternal(meta.homepage)}
             className="glass-button flex h-8 w-8 flex-shrink-0 items-center justify-center text-textSecondary hover:text-textPrimary"
-            aria-label={`Open ${meta.label}`}
+            aria-label={t('chat-clients-gallery-open', { name: meta.label })}
           >
             <ExternalLink size={14} />
           </button>
@@ -264,12 +284,13 @@ function ProviderSection({ meta, badges }: { meta: ProviderMeta; badges: ChatCli
 }
 
 export function ChatClientsGallery({ badges, query, loading, error, onRetry }: ChatClientsGalleryProps) {
+  const t = useT();
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="text-center">
           <div className="mx-auto mb-4 h-12 w-12 animate-spin rounded-full border-b-2 border-accent" />
-          <p className="text-textSecondary">Loading chat-client badges...</p>
+          <p className="text-textSecondary">{t('chat-clients-gallery-loading')}</p>
         </div>
       </div>
     );
@@ -281,7 +302,7 @@ export function ChatClientsGallery({ badges, query, loading, error, onRetry }: C
         <div className="text-center">
           <p className="mb-4 text-red-400">{error}</p>
           <button onClick={onRetry} className="glass-button px-4 py-2 text-accent">
-            Retry
+            {t('common-retry')}
           </button>
         </div>
       </div>
@@ -299,7 +320,7 @@ export function ChatClientsGallery({ badges, query, loading, error, onRetry }: C
     return (
       <div className="flex h-full items-center justify-center">
         <p className="text-textSecondary">
-          {q ? `No chat-client badges match "${query.trim()}"` : 'No chat-client badges found'}
+          {q ? t('chat-clients-gallery-no-match', { query: query.trim() }) : t('chat-clients-gallery-none')}
         </p>
       </div>
     );
@@ -308,8 +329,7 @@ export function ChatClientsGallery({ badges, query, loading, error, onRetry }: C
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <p className="px-1 text-xs text-textMuted">
-        Badges other chat clients award their developers and supporters. When a holder chats, the
-        badge shows beside their name in StreamNook.
+        {t('chat-clients-gallery-intro')}
       </p>
       {sections.map(({ meta, badges: shown }) => (
         <ProviderSection key={meta.key} meta={meta} badges={shown} />

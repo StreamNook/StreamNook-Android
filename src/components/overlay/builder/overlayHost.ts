@@ -1,14 +1,10 @@
-// What the overlay builder needs from wherever it runs.
-//
-// The same builder runs in the desktop app (Settings > Stream Overlay) and on
-// streamnook.app/overlays, synced one way from here like the renderer. The few
-// things that differ between the two are behind this interface: how a request
-// reaches the overlays API (Rust holds the Twitch token on desktop; the site uses
-// its session cookie), how a channel link is looked up, and which feed drives the
-// live preview. Nothing in the builder imports Tauri; a test keeps it that way.
+// What the overlay builder needs from wherever it runs: the desktop app or streamnook.app/overlays,
+// synced one way from here. How requests reach the overlays API (Rust holds the Twitch token on desktop;
+// the site uses its session cookie), how channel links resolve, and the live preview feed differ.
+// Nothing in the builder imports Tauri; a test keeps it that way.
 
 import { createContext, useContext, type ComponentType } from 'react';
-import type { OverlayStyle } from '../overlayConfig';
+import type { EventCategory, OverlayStyle } from '../overlayConfig';
 import type { ImportedOverlayFile } from './profileSync';
 import type { ProviderId } from '../../../types/providers';
 
@@ -57,6 +53,9 @@ export interface OverlayHost {
    *  null. The site uses it for sources it can't preview signed out; its
    *  action (signing in) makes the line a button. Absent: no line. */
   livePreviewNote?(sources: OverlaySourceRef[]): LivePreviewNote | null;
+  /** A chat event category's name in the app's language. Absent: the
+   *  builder's English names (the site is English-only). */
+  eventCategoryLabel?(category: EventCategory, provider: ProviderId): string;
   /** The live-chat preview feed. `overlayId` is the published overlay being
    *  edited, when there is one (the site's relay feed is keyed by it). */
   LivePreview: ComponentType<{

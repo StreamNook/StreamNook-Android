@@ -1,22 +1,17 @@
 // The phone's way down for the keyboard, everywhere at once. Scrolling never
-// closes it (people scroll chat while they type), so:
-// - A tap outside the field puts it away (outsideTap.ts), the tap pressing
-//   nothing else except where it is plainly meant for what it lands on; a
-//   drag on the chat list that reaches the composer pulls it down.
-// - Enter in a single-line field puts the keyboard away once the field has
-//   done its own work with it (search, add, save); Android's keys otherwise
-//   leave it up.
-// - A multi-line field, where Enter adds a line, gets a hide-keyboard pill
-//   riding the top of the keyboard while it has focus. A field with its own
-//   button (the chat composer) opts out with data-keyboard-hide="own".
-// Mounted once, beside the tab bar, which every screen keeps mounted.
+// closes it (people scroll chat while they type): a tap outside the field does
+// (outsideTap.ts), Enter in a single-line field does once the field has done its
+// own work, and a multi-line field gets a hide-keyboard pill (a field with its
+// own button opts out with data-keyboard-hide="own"). Mounted once, beside the tab bar.
 import React, { useEffect, useState } from 'react';
 import { KeyboardHideIcon } from './KeyboardHideIcon';
 import { installKeyboardTaps } from './outsideTap';
+import { useT } from '../../i18n';
 
 const SINGLE_LINE = new Set(['text', 'search', 'email', 'url', 'tel', 'number', 'password']);
 
 export const KeyboardDismiss: React.FC = () => {
+  const t = useT();
   const [editor, setEditor] = useState<HTMLTextAreaElement | null>(null);
 
   useEffect(() => installKeyboardTaps(), []);
@@ -56,7 +51,7 @@ export const KeyboardDismiss: React.FC = () => {
       // Held on the press, so the field keeps the keyboard until the tap lands.
       onPointerDown={(e) => e.preventDefault()}
       onClick={() => editor.blur()}
-      aria-label="Hide keyboard"
+      aria-label={t('keyboard-dismiss-hide')}
       className="sn-touch fixed right-3 z-[9100] flex h-9 w-11 items-center justify-center rounded-full chrome-glaze text-textSecondary active:opacity-70"
       style={{ bottom: 'calc(var(--sn-kb, 0px) + var(--sn-safe-b, 0px) + 8px)' }}
     >

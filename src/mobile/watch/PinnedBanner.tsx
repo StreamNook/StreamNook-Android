@@ -5,10 +5,9 @@
 // bordered, blurred box. Two stacked containers also meant the sender's name was
 // printed twice, once in each.
 //
-// Downward on purpose: this replaced a thin line that opened a bottom sheet, and
-// a sheet rising from the bottom of the screen to reveal something docked at the
-// TOP of chat is the wrong mental model. Content should come out of the thing
-// you tapped.
+// Downward on purpose: a sheet rising from the bottom of the screen to reveal
+// something docked at the TOP of chat is the wrong mental model. Content should
+// come out of the thing you tapped.
 import React from 'react';
 import { useOutsidePress } from '../../hooks/useOutsidePress';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -18,13 +17,14 @@ import { PinnedChatter } from '../../components/chat/PinnedChatter';
 import { useChannelChatMeta } from '../../stores/chatConnectionStore';
 import { usePinStore } from '../../stores/pinStore';
 import { Logger } from '../../utils/logger';
+import { useT } from '../../i18n';
 import { useChatTabsStore } from '../chat/chatTabsStore';
 import { isModeratorFrom } from '../chat/modActions';
 import { StackCard } from '../../components/chat/ChatOverlayStack';
 import { FadeScroller } from '../../components/chat/FadeScroller';
 import { BANNER_STYLE, GLAZE_BANNER } from '../../components/ui/glazeButtons';
 import { pinnedStackId } from '../../components/chat/PinnedBar';
-import type { StackCardControl, StackKind } from '../../components/chat/chatTopStack';
+import { openCardCap, type StackCardControl, type StackKind } from '../../components/chat/chatTopStack';
 
 export interface PinnedItem {
   id: string;
@@ -58,7 +58,9 @@ const NAME_SHADOW = { textShadow: 'var(--pin-name-shadow, 0 1px 2px rgba(0,0,0,0
 
 // Unpin, as the desktop's pinned card offers it: moderators and the
 // broadcaster only, read off your own badges in the room on screen.
-const UnpinButton: React.FC<{ broadcasterId: string; messageId: string }> = ({ broadcasterId, messageId }) => (
+const UnpinButton: React.FC<{ broadcasterId: string; messageId: string }> = ({ broadcasterId, messageId }) => {
+  const t = useT();
+  return (
   <button
     type="button"
     onClick={async () => {
@@ -70,12 +72,13 @@ const UnpinButton: React.FC<{ broadcasterId: string; messageId: string }> = ({ b
       }
     }}
     className="shrink-0 -my-1 -mr-1 p-1.5 rounded-lg text-textSecondary/70 active:text-red-400 active:bg-red-500/15 transition-colors"
-    aria-label="Unpin message"
-    title="Unpin message"
+    aria-label={t('pinned-banner-unpin')}
+    title={t('pinned-banner-unpin')}
   >
     <PushPinSlash size={14} weight="bold" />
   </button>
-);
+  );
+};
 
 export const PinnedBanner: React.FC<Props> = ({
   pins,
@@ -107,7 +110,7 @@ export const PinnedBanner: React.FC<Props> = ({
   if (pins.length === 0) return null;
   const [first, ...rest] = pins;
   // Held to the height Rust gave it, the glass takes that as its max-height and its body scrolls.
-  const cap = stack && stack.placed && stack.form === 'open' && stack.height > 0 ? stack.height : 0;
+  const cap = openCardCap(stack);
 
   // Hidden: nothing over chat while folded, as on the desktop. The composer
   // menu's "Pinned message" opens it (the desktop's is the pin in its header).
@@ -115,7 +118,6 @@ export const PinnedBanner: React.FC<Props> = ({
   if (stack && (!stack.placed || stack.form === 'folded')) return null;
 
   const box = (
-    // The single container. Everything below lives inside this one box.
     <div
       ref={rootRef}
       onPointerDownCapture={markInside}

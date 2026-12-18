@@ -1,13 +1,7 @@
 // @vitest-environment happy-dom
-// SN-298: the desktop Tag page. It asks 30 rows for its tags, never draws an
-// older set's answer, retries a failed first page once, draws the failure and
-// its "Try again", keeps rows when a later page fails, words its empty states,
-// refuses a sixth tag with a shake and a hint, and its header never moves the
-// grid: a fixed height, a chip line that scrolls sideways under the wheel, the
-// "Add a tag" slot outside that line as the dropdown's containing block, and a
-// dismissal by outside press or Escape. happy-dom has no layout, so "the grid
-// does not move" is proven by structure: the same header node, the same rows,
-// the hint slot always laid out, and the dropdown absolutely placed.
+// SN-298: the desktop Tag page. happy-dom has no layout, so "the grid does not
+// move" is proven by structure: the same header node, the same rows, the hint
+// slot always laid out, and the dropdown absolutely placed.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MotionGlobalConfig } from 'framer-motion';
@@ -47,7 +41,8 @@ class FakeObserver {
 import { invoke } from '@tauri-apps/api/core';
 import type { TwitchStream } from '../../types';
 import { useAppStore } from '../../stores/AppStore';
-import { ENTER_HINT, TAG_COPY } from '../../utils/streamTags';
+import { ENTER_HINT_KEYS, TAG_COPY_KEYS } from '../../utils/streamTags';
+import { t } from '../../i18n';
 import { TagPage, type CardTagRow } from './TagPage';
 
 type Ask = { cmd: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void };
@@ -107,7 +102,7 @@ const header = () => host.querySelector('[data-tag-header]') as HTMLElement;
 const chipLine = () => host.querySelector('[data-tag-chip-line]') as HTMLElement;
 const slot = () => host.querySelector('[data-tag-add-slot]') as HTMLElement;
 const hintSlot = () => host.querySelector('[data-tag-hint]') as HTMLElement;
-const addButton = () => Array.from(slot().querySelectorAll('button')).find((b) => b.textContent?.includes(TAG_COPY.addTag));
+const addButton = () => Array.from(slot().querySelectorAll('button')).find((b) => b.textContent?.includes(t(TAG_COPY_KEYS.addTag)));
 const boxInput = () => slot().querySelector('input');
 const buttonNamed = (name: string) => Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === name);
 const click = (el: Element | null | undefined) =>
@@ -143,7 +138,6 @@ describe('the Tag page list', () => {
   });
 
   it('never draws the answer for the old tags under the new ones', async () => {
-    // Fails without the keyed list: rows for "English" drew under "Speedrun".
     await mount(['English']);
     await mount(['Speedrun']);
     await answerPage(1, [row('new')], null);
@@ -152,17 +146,16 @@ describe('the Tag page list', () => {
   });
 
   it('retries a failed first page once after 3 s, then shows the error row and its Try again', async () => {
-    // Fails without the retry step: one hiccup drew the error at once, or nothing ever did.
     await mount(['English']);
     await refusePage(0);
-    expect(host.textContent).not.toContain(TAG_COPY.failTitle);
+    expect(host.textContent).not.toContain(t(TAG_COPY_KEYS.failTitle));
     expect(host.querySelector('.animate-spin')).not.toBeNull();
     await wait(3000);
     expect(pages()).toHaveLength(2);
     await refusePage(1);
-    expect(host.textContent).toContain(TAG_COPY.failTitle);
-    expect(host.textContent).toContain(TAG_COPY.failBody);
-    await click(buttonNamed(TAG_COPY.tryAgain));
+    expect(host.textContent).toContain(t(TAG_COPY_KEYS.failTitle));
+    expect(host.textContent).toContain(t(TAG_COPY_KEYS.failBody));
+    await click(buttonNamed(t(TAG_COPY_KEYS.tryAgain)));
     expect(pages()).toHaveLength(3);
     await answerPage(2, [row('a')], null);
     expect(shownRows()).toEqual(['a']);
@@ -175,27 +168,26 @@ describe('the Tag page list', () => {
     expect(pages()[1].args).toEqual({ tags: ['English'], cursor: 'gql:c1', limit: 30 });
     await refusePage(1);
     expect(shownRows()).toEqual(['a']);
-    expect(host.textContent).toContain(TAG_COPY.failMore);
-    await click(buttonNamed(TAG_COPY.tryAgain));
+    expect(host.textContent).toContain(t(TAG_COPY_KEYS.failMore));
+    await click(buttonNamed(t(TAG_COPY_KEYS.tryAgain)));
     expect(pages()[2].args).toEqual({ tags: ['English'], cursor: 'gql:c1', limit: 30 });
     await answerPage(2, [row('b')], null);
     expect(shownRows()).toEqual(['a', 'b']);
-    expect(host.textContent).toContain(TAG_COPY.end);
+    expect(host.textContent).toContain(t(TAG_COPY_KEYS.end));
   });
 
   it('words the empty page for one tag and for several', async () => {
     await mount(['English']);
     await answerPage(0, [], null);
-    expect(host.textContent).toContain(TAG_COPY.emptyOne);
+    expect(host.textContent).toContain(t(TAG_COPY_KEYS.emptyOne));
     await mount(['English', 'Chill']);
     await answerPage(1, [], null);
-    expect(host.textContent).toContain(TAG_COPY.emptyMany);
+    expect(host.textContent).toContain(t(TAG_COPY_KEYS.emptyMany));
   });
 });
 
 describe('picks on the Tag page', () => {
   it('removing the last chip asks the store for no tags (which goes back)', async () => {
-    // Fails without the remove button wired to setTagPageTags.
     await mount(['English']);
     await click(host.querySelector('[aria-label="Remove English"]'));
     expect(setTags).toHaveBeenCalledWith([]);
@@ -209,13 +201,12 @@ describe('picks on the Tag page', () => {
   });
 
   it('refuses a sixth tag: one shake of the chip line and "Up to 5 tags" for 2 s', async () => {
-    // Fails without the refusal: a sixth tag was asked for, or nothing told you why it was not.
     await mount(['A', 'B', 'C', 'D', 'E']);
     await answerPage(0, [row('a')], null);
     await act(async () => seen.tagRow!.onToggle('Sixth'));
     expect(setTags).not.toHaveBeenCalled();
     expect(chipLine().className).toContain('sn-refuse-shake');
-    expect(hintSlot().textContent).toBe(TAG_COPY.tooMany);
+    expect(hintSlot().textContent).toBe(t(TAG_COPY_KEYS.tooMany));
     expect(hintSlot().style.opacity).toBe('1');
     await wait(2000);
     expect(hintSlot().style.opacity).toBe('0');
@@ -233,12 +224,11 @@ describe('picks on the Tag page', () => {
   });
 
   it('an Enter that finds nothing says why in the hint slot, for 2 s', async () => {
-    // Fails without ENTER_HINT: Enter did nothing with no word on screen.
     await mount(['English']);
     await click(addButton());
     await type(boxInput()!, 'x'.repeat(26));
     await key(boxInput()!, 'Enter');
-    expect(hintSlot().textContent).toBe(ENTER_HINT.invalid);
+    expect(hintSlot().textContent).toBe(t(ENTER_HINT_KEYS.invalid));
     expect(hintSlot().style.opacity).toBe('1');
     await wait(2000);
     expect(hintSlot().style.opacity).toBe('0');
@@ -283,7 +273,7 @@ describe('the Tag page header', () => {
     await key(boxInput()!, 'Escape');
     await act(async () => seen.tagRow!.onToggle('Sixth'));
     expect(hintSlot()).toBe(hint);
-    expect(hintSlot().textContent).toBe(TAG_COPY.tooMany);
+    expect(hintSlot().textContent).toBe(t(TAG_COPY_KEYS.tooMany));
     expect(h.children.length).toBe(rows);
   });
 
@@ -316,7 +306,6 @@ describe('the Tag page header', () => {
 
 describe('closing the Add a tag box', () => {
   it('closes on a press outside, stays open on a press inside', async () => {
-    // Fails without useOutsidePress: the box stayed open over the grid (tap-outside rule).
     await mount(['English']);
     await click(addButton());
     await act(async () => {

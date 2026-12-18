@@ -13,6 +13,7 @@ import ThemeCreator from './ThemeCreator';
 import ThemeColorPicker from '../ThemeColorPicker';
 import { LanguagePicker } from '../ui/LanguagePicker';
 import { useT } from '../../i18n';
+import { useFormat } from '../../i18n/format';
 import type { CustomTheme } from '../../types';
 
 const getCategoryIcon = (categoryId: string) => {
@@ -45,6 +46,7 @@ interface ThemeCardProps {
 // the tile and the app say so themselves. It keeps its height when empty, so
 // the suggestions under it never move.
 const CustomFontLine = ({ typed }: { typed: string }) => {
+    const t = useT();
     const status = useSyncExternalStore(subscribeCustomFontStatus, getCustomFontStatus);
     const name = sanitizeFontFamily(typed);
     const state = name && status.family.toLowerCase() === name.toLowerCase() ? status.state : 'idle';
@@ -53,13 +55,11 @@ const CustomFontLine = ({ typed }: { typed: string }) => {
             {state === 'loading' && (
                 <>
                     <span className="h-3 w-3 shrink-0 animate-spin rounded-full border border-textMuted/40 border-t-textMuted" aria-hidden />
-                    <span className="truncate">Loading {status.family}{'…'}</span>
+                    <span className="truncate">{t('theme-settings-font-loading', { family: status.family })}</span>
                 </>
             )}
-            {state === 'not_found' && <span className="truncate">No Google Font named {status.family}</span>}
-            {state === 'unreachable' && (
-                <span className="truncate">Couldn{'’'}t reach Google Fonts. Try again when you{'’'}re online.</span>
-            )}
+            {state === 'not_found' && <span className="truncate">{t('theme-settings-font-not-found', { family: status.family })}</span>}
+            {state === 'unreachable' && <span className="truncate">{t('theme-settings-font-unreachable')}</span>}
         </p>
     );
 };
@@ -71,6 +71,7 @@ const ThemeCard = (props: ThemeCardProps) => (IS_MOBILE ? <PhoneThemeCard {...pr
  *  by screen readers rather than printed. A custom theme's edit button shows
  *  outright, since a touch never hovers. */
 const PhoneThemeCard = ({ theme, isSelected, onSelect, isCustom, onEdit }: ThemeCardProps) => {
+    const t = useT();
     const { palette } = theme;
     const swatches = [palette.accent, palette.highlight.pink, palette.highlight.purple, palette.highlight.blue, palette.highlight.green];
     return (
@@ -106,7 +107,7 @@ const PhoneThemeCard = ({ theme, isSelected, onSelect, isCustom, onEdit }: Theme
             {isCustom && onEdit && (
                 <button
                     onClick={onEdit}
-                    aria-label={`Edit ${theme.name}`}
+                    aria-label={t('theme-settings-edit-named', { name: theme.name })}
                     className="absolute bottom-0.5 right-0.5 flex h-7 w-7 items-center justify-center"
                 >
                     <Edit2 size={12} style={{ color: palette.textSecondary }} />
@@ -117,7 +118,9 @@ const PhoneThemeCard = ({ theme, isSelected, onSelect, isCustom, onEdit }: Theme
 };
 
 const DesktopThemeCard = ({ theme, isSelected, onSelect, isCustom, onEdit }: ThemeCardProps) => {
+    const t = useT();
     const { palette } = theme;
+    const translatedDesc = isCustom ? theme.description : t.or(`theme-desc-${theme.id}`, theme.description);
 
     return (
         <button
@@ -134,33 +137,32 @@ const DesktopThemeCard = ({ theme, isSelected, onSelect, isCustom, onEdit }: The
                 backgroundColor: palette.background,
             }}
         >
-            {/* Color Preview */}
             <div className="flex gap-1.5 mb-2">
-                <Tooltip content="Accent" side="top">
+                <Tooltip content={t('theme-creator-color-accent')} side="top">
                 <div
                     className="w-4 h-4 rounded-full"
                     style={{ backgroundColor: palette.accent }}
                 />
                 </Tooltip>
-                <Tooltip content="Pink" side="top">
+                <Tooltip content={t('theme-creator-color-pink')} side="top">
                 <div
                     className="w-4 h-4 rounded-full"
                     style={{ backgroundColor: palette.highlight.pink }}
                 />
                 </Tooltip>
-                <Tooltip content="Purple" side="top">
+                <Tooltip content={t('theme-creator-color-purple')} side="top">
                 <div
                     className="w-4 h-4 rounded-full"
                     style={{ backgroundColor: palette.highlight.purple }}
                 />
                 </Tooltip>
-                <Tooltip content="Blue" side="top">
+                <Tooltip content={t('theme-creator-color-blue')} side="top">
                 <div
                     className="w-4 h-4 rounded-full"
                     style={{ backgroundColor: palette.highlight.blue }}
                 />
                 </Tooltip>
-                <Tooltip content="Green" side="top">
+                <Tooltip content={t('theme-creator-color-green')} side="top">
                 <div
                     className="w-4 h-4 rounded-full"
                     style={{ backgroundColor: palette.highlight.green }}
@@ -168,7 +170,6 @@ const DesktopThemeCard = ({ theme, isSelected, onSelect, isCustom, onEdit }: The
                 </Tooltip>
             </div>
 
-            {/* Theme Info */}
             <div className="mb-1 flex items-center justify-between">
                 <h4
                     className="font-semibold text-sm"
@@ -177,7 +178,7 @@ const DesktopThemeCard = ({ theme, isSelected, onSelect, isCustom, onEdit }: The
                     {theme.name}
                 </h4>
                 {isCustom && onEdit && (
-                    <Tooltip content="Edit theme" side="top">
+                    <Tooltip content={t('theme-settings-edit-theme')} side="top">
                     <button
                         onClick={(e) => {
                             e.stopPropagation();
@@ -195,25 +196,22 @@ const DesktopThemeCard = ({ theme, isSelected, onSelect, isCustom, onEdit }: The
                 className="text-xs leading-relaxed line-clamp-2"
                 style={{ color: palette.textSecondary }}
             >
-                {theme.description}
+                {translatedDesc}
             </p>
 
-            {/* Selection Indicator */}
             {isSelected && (
                 <div className="absolute top-2 right-2 w-5 h-5 rounded-full bg-accent flex items-center justify-center">
                     <Check size={12} className="text-background" strokeWidth={3} />
                 </div>
             )}
 
-            {/* Custom Badge */}
             {isCustom && (
                 /* glass-exempt: a label on the theme's own preview swatch. */
                 <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-medium bg-accent/20 text-accent">
-                    Custom
+                    {t.or('settings-opt-custom', 'Custom')}
                 </div>
             )}
 
-            {/* Hover effect overlay */}
             <div
                 className="absolute inset-0 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
                 style={{
@@ -226,6 +224,7 @@ const DesktopThemeCard = ({ theme, isSelected, onSelect, isCustom, onEdit }: The
 
 const ThemeSettings = () => {
     const t = useT();
+    const fmt = useFormat();
     const settings = useAppStore((s) => s.settings);
     const { updateSettings } = useAppStore.getState();
     const resetFor = useSettingReset();
@@ -322,9 +321,7 @@ const ThemeSettings = () => {
             ? getOledTheme(settings.oled_accent)
             : getThemeByIdWithCustom(themeId, customThemes);
         if (theme) {
-            // Apply theme immediately
             applyTheme(theme);
-            // Save to settings
             updateSettings({ ...settings, theme: themeId });
         }
     };
@@ -384,18 +381,14 @@ const ThemeSettings = () => {
         let newCustomThemes: CustomTheme[];
 
         if (existingIndex >= 0) {
-            // Update existing
             newCustomThemes = [...customThemes];
             newCustomThemes[existingIndex] = theme;
         } else {
-            // Add new
             newCustomThemes = [...customThemes, theme];
         }
 
-        // Apply the theme
-        applyTheme(customThemeToTheme(theme));
+        applyTheme(customThemeToTheme(theme, t, fmt));
 
-        // Save to settings
         updateSettings({
             ...settings,
             theme: theme.id,
@@ -409,7 +402,6 @@ const ThemeSettings = () => {
     const handleDeleteCustomTheme = (themeId: string) => {
         const newCustomThemes = customThemes.filter((t) => t.id !== themeId);
         
-        // If the deleted theme was active, switch to default
         const newActiveTheme = currentThemeId === themeId ? 'winters-glass' : currentThemeId;
         const themeToApply = getThemeById(newActiveTheme) || themes[0];
         applyTheme(themeToApply);
@@ -460,8 +452,8 @@ const ThemeSettings = () => {
                 className="w-full accent-accent cursor-pointer"
             />
             <div className="flex items-center justify-between text-[10px] text-textMuted">
-                <span>Solid</span>
-                <span>Frosted glass</span>
+                <span>{t.or('settings-theme-solid', 'Solid')}</span>
+                <span>{t.or('settings-theme-frosted-glass', 'Frosted glass')}</span>
             </div>
         </>
     );
@@ -472,7 +464,7 @@ const ThemeSettings = () => {
                 {FONT_OPTIONS.map((font) => {
                     const isSelected = currentFontId === font.id;
                     return (
-                        <Tooltip key={font.id} content={font.description} side="top">
+                        <Tooltip key={font.id} content={t(font.descriptionKey)} side="top">
                             <button
                                 onClick={() => handleFontChange(font.id)}
                                 // translateZ(0) lifts the tile onto its own compositor
@@ -504,7 +496,7 @@ const ThemeSettings = () => {
                 {/* Custom: same tile language as the presets: once a name
                     is typed, the tile label IS the preview, in that face. */}
                 <Tooltip
-                    content={IS_MOBILE ? 'Type any free font from Google Fonts.' : 'Type any font name. Free fonts load automatically, and fonts installed on this PC work too.'}
+                    content={IS_MOBILE ? t('theme-settings-custom-font-tip-phone') : t('theme-settings-custom-font-tip-desktop')}
                     side="top"
                 >
                     <button
@@ -523,7 +515,7 @@ const ThemeSettings = () => {
                                 fontWeight: 400,
                             }}
                         >
-                            {isCustomFont && customFontDraft ? customFontDraft : 'Custom'}
+                            {isCustomFont && customFontDraft ? customFontDraft : t('common-custom')}
                         </span>
                         {isCustomFont && (
                             <Check size={14} className="text-accent flex-shrink-0" strokeWidth={3} />
@@ -534,12 +526,12 @@ const ThemeSettings = () => {
             {isCustomFont && (
                 <div className="space-y-2.5 pt-0.5">
                     <div>
-                        <label className="text-xs text-textMuted mb-1 block">Font name</label>
+                        <label className="text-xs text-textMuted mb-1 block">{t('theme-settings-font-name')}</label>
                         <input
                             value={customFontDraft}
                             onChange={(e) => handleCustomFontChange(e.target.value)}
-                            placeholder="e.g. Poppins"
-                            aria-label="Custom font name"
+                            placeholder={t('theme-settings-font-placeholder')}
+                            aria-label={t('theme-settings-font-aria')}
                             spellCheck={false}
                             autoComplete="off"
                             style={{ fontFamily: customFontDraft ? customFontStack(customFontDraft) : undefined }}
@@ -566,8 +558,8 @@ const ThemeSettings = () => {
                     </div>
                     <p className="text-xs text-textMuted leading-relaxed">
                         {IS_MOBILE
-                            ? 'Any free font from fonts.google.com works, just type its exact name. It is kept on this phone after the first time.'
-                            : 'Any free font from fonts.google.com works, just type its exact name. Fonts installed on this PC work too, with no download.'}
+                            ? t('theme-settings-font-help-phone')
+                            : t('theme-settings-font-help-desktop')}
                     </p>
                 </div>
             )}
@@ -580,7 +572,7 @@ const ThemeSettings = () => {
                 {OLED_ACCENT_PRESETS.map((preset) => {
                     const isSel = liveOledAccent.toLowerCase() === preset.value.toLowerCase();
                     return (
-                        <Tooltip key={preset.value} content={preset.name} side="top">
+                        <Tooltip key={preset.value} content={t(preset.nameKey)} side="top">
                             <button
                                 onClick={() => handleOledAccentChange(preset.value)}
                                 className={`w-7 h-7 rounded-full border transition-transform hover:scale-110 ${
@@ -593,7 +585,7 @@ const ThemeSettings = () => {
                 })}
             </div>
             <ThemeColorPicker
-                label="Custom color"
+                label={t('theme-settings-custom-color')}
                 color={{ value: liveOledAccent, opacity: 100 }}
                 showOpacity={false}
                 onChange={(c) => handleOledAccentChange(c.value)}
@@ -602,7 +594,7 @@ const ThemeSettings = () => {
     );
 
     const customThemeCards = customThemes.map((customTheme) => {
-        const runtimeTheme = customThemeToTheme(customTheme);
+        const runtimeTheme = customThemeToTheme(customTheme, t, fmt);
         return (
             <ThemeCard
                 key={customTheme.id}
@@ -629,7 +621,6 @@ const ThemeSettings = () => {
             );
         });
 
-    // Show creator view
     if (isCreating) {
         return (
             <ThemeCreator
@@ -677,7 +668,7 @@ const ThemeSettings = () => {
                                 className="flex items-center gap-1.5 px-3 py-1.5 glass-button text-[13px] font-medium"
                             >
                                 <Plus size={14} />
-                                Create Theme
+                                {t.or('settings-theme-create', 'Create Theme')}
                             </button>
                         }
                     />
@@ -711,34 +702,42 @@ const ThemeSettings = () => {
                 </SettingsSection>
 
                 {customThemes.length > 0 && (
-                    <SettingsSection label="Your Themes" description="Your own creations">
+                    <SettingsSection
+                        label="Your Themes"
+                        shownLabel={t.or('settings-theme-your-themes', 'Your Themes')}
+                        description={t.or('settings-theme-your-creations', 'Your own creations')}
+                    >
                         <div className="grid grid-cols-3 gap-2.5 py-4">{customThemeCards}</div>
                     </SettingsSection>
                 )}
 
                 {themeCategories.map((category) => {
-                    const categoryThemes = availableThemes.filter((t) => t.category === category.id);
+                    const categoryThemes = availableThemes.filter((th) => th.category === category.id);
                     if (categoryThemes.length === 0) return null;
                     return (
-                        <SettingsSection key={category.id} label={category.name} description={category.description}>
+                        <SettingsSection
+                            key={category.id}
+                            label={category.name}
+                            shownLabel={t.or(`theme-cat-${category.id}`, category.name)}
+                            description={t.or(`theme-cat-${category.id}-desc`, category.description)}
+                        >
                             <div className="grid grid-cols-3 gap-2.5 py-4">{themeCardsFor(categoryThemes)}</div>
                         </SettingsSection>
                     );
                 })}
 
-                <GroupFooter className="px-4">Create a custom theme to match your setup exactly.</GroupFooter>
+                <GroupFooter className="px-4">{t.or('settings-theme-custom-tip', 'Create a custom theme to match your setup exactly.')}</GroupFooter>
             </div>
         );
     }
 
     return (
         <div className="space-y-5">
-            {/* Header Row */}
             <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2">
                     <Palette size={18} className="text-accent" />
                     <h3 className="text-base font-semibold text-textPrimary">
-                        Theme
+                        {t.or('settings-section-theme', 'Theme')}
                         {resetTheme && <ResetArrow onReset={resetTheme} />}
                     </h3>
                 </div>
@@ -757,7 +756,7 @@ const ThemeSettings = () => {
                         className="flex items-center gap-2 px-3 py-1.5 glass-button text-sm font-medium"
                     >
                         <Plus size={14} />
-                        Create Theme
+                        {t.or('settings-theme-create', 'Create Theme')}
                     </button>
                 </div>
             </div>
@@ -769,7 +768,7 @@ const ThemeSettings = () => {
                     <div className="flex items-center gap-2">
                         <Droplets size={16} className="text-accent" />
                         <h4 className="text-sm font-semibold text-textPrimary">
-                            Glassiness
+                            {t.or('settings-section-glassiness', 'Glassiness')}
                             {resetGlass && <ResetArrow onReset={resetGlass} />}
                         </h4>
                     </div>
@@ -777,7 +776,10 @@ const ThemeSettings = () => {
                 </div>
                 {glassSlider}
                 <p className="text-xs text-textMuted">
-                    How see-through and frosted every surface is, for every theme. 100% is the signature glass; 0% removes all transparency and blur for a completely flat, solid look.
+                    {t.or(
+                        'settings-theme-glassiness-desc',
+                        'How see-through and frosted every surface is, for every theme. 100% is the signature glass; 0% removes all transparency and blur for a completely flat, solid look.',
+                    )}
                 </p>
                 {/* Linux only: blur stays on everywhere else, where it costs
                     nothing noticeable. */}
@@ -785,17 +787,20 @@ const ThemeSettings = () => {
                     <div className="flex items-center justify-between gap-3 pt-1">
                         <div className="min-w-0">
                             <p className="text-sm text-textPrimary">
-                                Blur behind glass
+                                {t.or('settings-row-blur-behind-glass', 'Blur behind glass')}
                                 {resetBlur && <ResetArrow onReset={resetBlur} />}
                             </p>
                             <p className="text-xs text-textMuted">
-                                Frosts whatever shows through your glass. Turn it off if the app feels slow.
+                                {t.or(
+                                    'settings-row-blur-behind-glass-desc',
+                                    'Frosts whatever shows through your glass. Turn it off if the app feels slow.',
+                                )}
                             </p>
                         </div>
                         <Toggle
                             enabled={glassBlur}
                             onChange={() => updateSettings({ ...settings, glass_blur: !glassBlur })}
-                            ariaLabel="Blur behind glass"
+                            ariaLabel={t.or('settings-row-blur-behind-glass', 'Blur behind glass')}
                             disabled={liveGlass === 0}
                         />
                     </div>
@@ -809,20 +814,23 @@ const ThemeSettings = () => {
                 <div className="flex items-center gap-2">
                     <Type size={16} className="text-accent" />
                     <h4 className="text-sm font-semibold text-textPrimary">
-                        Font
+                        {t.or('settings-section-font', 'Font')}
                         {fontChanged && <ResetArrow onReset={() => handleFontChange(DEFAULT_FONT_ID)} />}
                     </h4>
                 </div>
                 {fontPicker}
             </div>
 
-            {/* Custom Themes Section */}
             {customThemes.length > 0 && (
                 <div className="space-y-3">
                     <div className="flex items-center gap-2">
                         <PaintBucket size={16} className="text-accent" />
-                        <h4 className="text-sm font-semibold text-textSecondary">Your Themes</h4>
-                        <span className="text-xs text-textMuted">Your own creations</span>
+                        <h4 className="text-sm font-semibold text-textSecondary">
+                            {t.or('settings-theme-your-themes', 'Your Themes')}
+                        </h4>
+                        <span className="text-xs text-textMuted">
+                            {t.or('settings-theme-your-creations', 'Your own creations')}
+                        </span>
                     </div>
 
                     <div className="grid grid-cols-3 gap-3">
@@ -831,17 +839,20 @@ const ThemeSettings = () => {
                 </div>
             )}
 
-            {/* Theme Categories */}
             {themeCategories.map((category) => {
-                const categoryThemes = availableThemes.filter((t) => t.category === category.id);
+                const categoryThemes = availableThemes.filter((th) => th.category === category.id);
                 if (categoryThemes.length === 0) return null;
 
                 return (
                     <div key={category.id} className="space-y-3">
                         <div className="flex items-center gap-2">
                             <span className="text-textMuted">{getCategoryIcon(category.id)}</span>
-                            <h4 className="text-sm font-semibold text-textSecondary">{category.name}</h4>
-                            <span className="text-xs text-textMuted">{category.description}</span>
+                            <h4 className="text-sm font-semibold text-textSecondary">
+                                {t.or(`theme-cat-${category.id}`, category.name)}
+                            </h4>
+                            <span className="text-xs text-textMuted">
+                                {t.or(`theme-cat-${category.id}-desc`, category.description)}
+                            </span>
                         </div>
 
                         <div className="grid grid-cols-3 gap-3">
@@ -856,12 +867,14 @@ const ThemeSettings = () => {
                                 <div className="flex items-center gap-2">
                                     <Droplets size={16} className="text-accent" />
                                     <h4 className="text-sm font-semibold text-textPrimary">
-                                        OLED accent
+                                        {t.or('settings-row-oled-accent', 'OLED accent')}
                                         {oledAccentChanged && (
                                             <ResetArrow onReset={() => handleOledAccentChange(DEFAULT_OLED_ACCENT)} />
                                         )}
                                     </h4>
-                                    <span className="text-xs text-textMuted">The glow color on pure black</span>
+                                    <span className="text-xs text-textMuted">
+                                        {t.or('settings-theme-oled-glow-desc', 'The glow color on pure black')}
+                                    </span>
                                 </div>
                                 {oledPicker}
                             </div>
@@ -870,11 +883,10 @@ const ThemeSettings = () => {
                 );
             })}
 
-            {/* Theme Tips */}
             <div className="p-3 rounded-lg bg-surface/50 border border-borderSubtle mb-4">
                 <p className="text-xs text-textMuted flex items-center gap-2">
                     <Sparkles size={14} />
-                    Create a custom theme to match your setup exactly.
+                    {t.or('settings-theme-custom-tip', 'Create a custom theme to match your setup exactly.')}
                 </p>
             </div>
         </div>

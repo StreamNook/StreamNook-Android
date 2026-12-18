@@ -6,11 +6,9 @@
 // video, which leaves room for the composer and nothing else. The right split
 // between picture size and how much chat you can read is a preference, not
 // something geometry can decide.
-//
-// The video never distorts: it is `object-contain`, so shrinking its pane just
-// adds bars on whichever axis has the surplus.
 import React, { useCallback, useRef } from 'react';
 import { hapticStep, hapticTick } from '../ui/haptics';
+import { useT } from '../../i18n';
 
 interface Props {
   /** `x` when chat sits beside the player, `y` when it sits below. */
@@ -24,11 +22,9 @@ interface Props {
   minPlayer: number;
   /** Hinge centre in CSS px, when one crosses along this axis. */
   snapAt?: number | null;
-  /** Tapping the seam without dragging returns to the natural split. */
   onReset: () => void;
 }
 
-/** Within this many px of the hinge, the split takes the seam exactly. */
 const SNAP_PX = 20;
 
 export const SplitHandle: React.FC<Props> = ({
@@ -40,16 +36,14 @@ export const SplitHandle: React.FC<Props> = ({
   snapAt,
   onReset,
 }) => {
+  const t = useT();
   const snapped = useRef(false);
 
   const apply = useCallback(
     (clientPos: number, origin: number) => {
-      // Position of the divider measured from the container's start edge.
       let playerSize = clientPos - origin;
 
       if (snapAt != null && Math.abs(playerSize - snapAt) <= SNAP_PX) {
-        // One tick as it takes the seam, so the snap is felt rather than
-        // only seen. Repeats are suppressed while it stays snapped.
         if (!snapped.current) {
           snapped.current = true;
           hapticTick();
@@ -129,7 +123,7 @@ export const SplitHandle: React.FC<Props> = ({
       className={`shrink-0 relative flex items-center justify-center touch-none ${
         horizontal ? 'w-full h-4 cursor-row-resize' : 'h-full w-4 cursor-col-resize'
       }`}
-      aria-label="Resize player and chat, tap to reset"
+      aria-label={t('split-handle-resize')}
     >
       {/* The hit area also has to be bigger than the seam looks, so the finger
           has ~40px to land on while the layout seam stays thin. */}

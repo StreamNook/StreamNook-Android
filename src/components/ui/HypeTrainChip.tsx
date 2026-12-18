@@ -2,15 +2,14 @@ import type { CSSProperties } from 'react';
 import type { HypeTrainLookData } from '../../types';
 import { badgeLook } from '../../utils/hypeTrainLook';
 import { CardChip } from './CardChip';
+import { useT } from '../../i18n';
 
 export interface HypeTrainBadgeInfo {
   level: number;
   isGolden?: boolean;
-  /** The kind of train (Rust's look): the chip's color and word. */
   look?: HypeTrainLookData;
 }
 
-/** The hype train glyph the chips wear. */
 export const HypeTrainGlyph = ({ className = 'w-2.5 h-2.5' }: { className?: string }) => (
   <svg className={className} viewBox="0 0 15 13" fill="none" aria-hidden>
     <path
@@ -22,9 +21,6 @@ export const HypeTrainGlyph = ({ className = 'w-2.5 h-2.5' }: { className?: stri
   </svg>
 );
 
-/** A stream card's hype train chip: the kind's color (Rust's `badge`) as the
- *  glaze's accent and its word ("HEIST 5"), or the plain purple "LVL 5" and
- *  the golden one, as before kinds existed. */
 export const HypeTrainChip = ({
   info,
   glyphClassName,
@@ -36,14 +32,15 @@ export const HypeTrainChip = ({
   style?: CSSProperties;
   flat?: boolean;
 }) => {
+  const t = useT();
   const { color, word } = badgeLook(info.look, info.level);
-  const name = info.look?.name ?? 'Hype train';
+  const name = info.look?.name ?? t('hype-train-chip-name');
   return (
     <CardChip
       kind={info.isGolden && !color ? 'hype-golden' : 'hype'}
       flat={flat}
       style={{ ...(color ? ({ '--color-accent': color } as CSSProperties) : {}), ...style }}
-      aria-label={`${name} level ${info.level}`}
+      aria-label={t('hype-train-chip-level', { name, level: info.level })}
     >
       <HypeTrainGlyph className={glyphClassName} />
       <span>{word}</span>

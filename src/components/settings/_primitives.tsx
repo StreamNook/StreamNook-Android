@@ -1,4 +1,4 @@
-import { createContext, createElement, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, createElement, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { CircleHelp, RotateCcw, type LucideIcon } from 'lucide-react';
 import { Tooltip } from '../ui/Tooltip';
 import { Toggle } from '../ui/Toggle';
@@ -15,12 +15,18 @@ import {
 import { useGroupRowFrame } from '../../mobile/ui/groupSurface';
 import { phoneSettingGlyph } from './phoneGlyphs';
 
-type PrimitiveTranslateFn = (id: string, fallback: string) => string;
+export type PrimitiveTranslateFn = (
+  id: string,
+  fallback: string,
+  args?: Record<string, string | number>,
+) => string;
 type PrimitiveTranslatorBridge = {
   subscribe: (listener: () => void) => () => void;
   getTranslate: () => PrimitiveTranslateFn;
+  getLocale?: () => string;
 };
 const DEFAULT_TRANSLATE: PrimitiveTranslateFn = (_id, fallback) => fallback;
+const DEFAULT_LOCALE = () => 'en-US';
 const NOOP_SUBSCRIBE = () => () => {};
 // Persist the registered bridge across Vite HMR reloads of `_primitives.tsx`
 // without importing app-only modules (kept verbatim for `streamnook.app` sync).
@@ -32,6 +38,7 @@ function getPrimitiveBridge(): PrimitiveTranslatorBridge {
     bridge = {
       subscribe: NOOP_SUBSCRIBE,
       getTranslate: () => DEFAULT_TRANSLATE,
+      getLocale: DEFAULT_LOCALE,
     };
     globalBridgeHost[PRIMITIVE_I18N_BRIDGE_KEY] = bridge;
   }
@@ -43,10 +50,12 @@ function getPrimitiveBridge(): PrimitiveTranslatorBridge {
 export function setPrimitiveTranslator(
   subscribe: (listener: () => void) => () => void,
   getTranslate: () => PrimitiveTranslateFn,
+  getLocale?: () => string,
 ): void {
   const bridge = getPrimitiveBridge();
   bridge.subscribe = subscribe;
   bridge.getTranslate = getTranslate;
+  bridge.getLocale = getLocale ?? DEFAULT_LOCALE;
 }
 
 export function usePrimitiveT(): PrimitiveTranslateFn {
@@ -57,7 +66,18 @@ export function usePrimitiveT(): PrimitiveTranslateFn {
   );
 }
 
-/** Convert a canonical English UI label into a stable Fluent key slug. */
+export function usePrimitiveLocale(): string {
+  return useSyncExternalStore(
+    (listener) => getPrimitiveBridge().subscribe(listener),
+    () => (getPrimitiveBridge().getLocale ?? DEFAULT_LOCALE)(),
+    () => (getPrimitiveBridge().getLocale ?? DEFAULT_LOCALE)(),
+  );
+}
+
+export function getPrimitiveTranslate(): PrimitiveTranslateFn {
+  return getPrimitiveBridge().getTranslate();
+}
+
 export function slugifyKey(raw: string): string {
   return raw
     .toLowerCase()
@@ -91,6 +111,12 @@ function splitValueTitle(title: string): { base: string; suffix: string } {
   return { base: title.slice(0, idx), suffix: title.slice(idx) };
 }
 
+const safeLookup = (pt: PrimitiveTranslateFn, id: string): string => {
+  const hit = pt(id, '');
+  // Never overwrite copy with an uninterpolated Fluent placeholder like `{$key}` (SN-816).
+  return hit && !hit.includes('{$') ? hit : '';
+};
+
 function translateRowCopy(
   pt: PrimitiveTranslateFn,
   secSlug: string,
@@ -98,10 +124,18 @@ function translateRowCopy(
   suffix: 'desc' | 'help',
   raw: string,
 ): string {
-  const contentFallback = pt(descKey(raw), raw);
-  if (!rowSlug) return contentFallback;
-  const unscoped = pt(`settings-row-${rowSlug}-${suffix}`, contentFallback);
-  return secSlug ? pt(`settings-row-${secSlug}-${rowSlug}-${suffix}`, unscoped) : unscoped;
+  // Content-addressed `descKey(raw)` checks FIRST so rows with the same short
+  // title across different sections (e.g. "Text size" vs Overlay "Text / Size")
+  // can never overwrite each other's descriptions (SN-816).
+  const byContent = safeLookup(pt, descKey(raw));
+  if (byContent) return byContent;
+  if (!rowSlug) return raw;
+  if (secSlug) {
+    const scoped = safeLookup(pt, `settings-row-${secSlug}-${rowSlug}-${suffix}`);
+    if (scoped) return scoped;
+  }
+  const unscoped = safeLookup(pt, `settings-row-${rowSlug}-${suffix}`);
+  return unscoped || raw;
 }
 
 function translateRowTitle(
@@ -167,7 +201,6 @@ interface SettingsSectionProps {
   icon?: ReactNode;
 }
 
-/** The count chip after a section's name. */
 const SectionCount = ({ count }: { count: number }) => (
   <span className="inline-flex items-center rounded-full bg-textPrimary/[0.07] px-2 py-px text-[11px] font-semibold normal-case tracking-normal tabular-nums text-textSecondary">
     {count}
@@ -196,7 +229,7 @@ const PhoneSettingsSection = ({
   const secSlug = slugifyKey(label);
   const displayLabel = shownLabel ?? pt(`settings-section-${secSlug}`, label);
   const displayDescription = description
-    ? pt(`settings-section-${secSlug}-desc`, pt(descKey(description), description))
+    ? (safeLookup(pt, descKey(description)) || safeLookup(pt, `settings-section-${secSlug}-desc`) || description)
     : undefined;
   const accessory = accessoryProp ?? actions;
   return (
@@ -206,7 +239,6 @@ const PhoneSettingsSection = ({
     data-settings-nav-label={displayLabel}
     className={className}
   >
-    {/* An accessory sits on the heading's line, centered on it. */}
     <div className={accessory ? 'flex items-center justify-between gap-3 pr-2' : undefined}>
       <GroupLabel
         as="h3"
@@ -249,7 +281,7 @@ const DesktopSettingsSection = ({
   const secSlug = slugifyKey(label);
   const displayLabel = shownLabel ?? pt(`settings-section-${secSlug}`, label);
   const displayDescription = description
-    ? pt(`settings-section-${secSlug}-desc`, pt(descKey(description), description))
+    ? (safeLookup(pt, descKey(description)) || safeLookup(pt, `settings-section-${secSlug}-desc`) || description)
     : undefined;
   return (
   <section
@@ -507,7 +539,7 @@ const DesktopSettingsRow = ({
   >
     <div className="flex items-start justify-between gap-4">
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-textPrimary">
+        <div className="text-[13px] font-medium leading-5 text-textPrimary">
           {/* Dropped 2px under the baseline so a 14px mark centers on the
               title's capitals rather than riding above them. */}
           {logo && (
@@ -541,12 +573,12 @@ const DesktopSettingsRow = ({
           {onReset && <ResetArrow onReset={onReset} />}
         </div>
         {displayDescription && (
-          <p className="mt-0.5 text-[12px] leading-relaxed text-textSecondary">
+          <p className="mt-0.5 text-[12px] leading-relaxed text-textSecondary text-pretty">
             {displayDescription}
           </p>
         )}
       </div>
-      {control && <div className="flex-shrink-0">{control}</div>}
+      {control && <div className="flex h-5 flex-shrink-0 items-center">{control}</div>}
     </div>
     {displayHelp && IS_MOBILE && helpOpen && (
       <p className="mt-1 text-[12px] leading-relaxed text-textMuted">{displayHelp}</p>
@@ -641,7 +673,6 @@ export const SegmentedSelect = <T extends string>({
         boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.32), inset 0 0 0 1px rgba(151,177,185,0.12)',
       }}
     >
-      {/* The sliding thumb — one shared element that animates between segments. */}
       <div
         aria-hidden
         style={{
@@ -670,7 +701,7 @@ export const SegmentedSelect = <T extends string>({
             onMouseEnter={onPreview ? () => onPreview(opt.value) : undefined}
             onFocus={onPreview ? () => onPreview(opt.value) : undefined}
             className={`${fullWidth ? 'flex-1 px-2' : 'px-3'} relative z-[1] min-w-0 truncate whitespace-nowrap py-1 text-[13px] font-medium rounded-md transition-colors ${
-              isActive ? 'text-textPrimary' : 'text-textMuted hover:text-textSecondary'
+              isActive ? 'text-textPrimary' : 'text-textSecondary hover:text-textPrimary'
             }`}
           >
             {pt(`settings-opt-${slugifyKey(opt.label)}`, opt.label)}
@@ -686,6 +717,8 @@ export const SegmentedSelect = <T extends string>({
  * option's mark and name with its switch at the end. Settings never use a
  * cluster of toggle chips for this (they read unclearly); this is the one way.
  */
+const useDomLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect;
+
 export function SwitchList({
   items,
   isOn,
@@ -699,9 +732,29 @@ export function SwitchList({
   disabled?: boolean;
 }) {
   const pt = usePrimitiveT();
+  const listRef = useRef<HTMLDivElement>(null);
+  const isLong = items.length >= 6;
+  useDomLayoutEffect(() => {
+    const node = listRef.current;
+    const row = node?.closest('.settings-row');
+    if (!row) return;
+    row.toggleAttribute('data-long-list', !!row.querySelector('[data-switch-list][data-long-list]'));
+    return () => {
+      const others = Array.from(row.querySelectorAll('[data-switch-list][data-long-list]')).filter(
+        (el) => el !== node,
+      );
+      row.toggleAttribute('data-long-list', others.length > 0);
+    };
+  }, [isLong]);
   return (
-    // data-switch-list lets a host lay a long list across columns line by line.
-    <div data-switch-list="" className={`flex w-full flex-col ${disabled ? 'pointer-events-none opacity-50' : ''}`}>
+    // data-switch-list + data-long-list let a host lay a long list across columns
+    // line by line without an expensive `:has([data-switch-list] > :nth-child(6))`.
+    <div
+      ref={listRef}
+      data-switch-list=""
+      data-long-list={isLong ? '' : undefined}
+      className={`flex w-full flex-col ${disabled ? 'pointer-events-none opacity-50' : ''}`}
+    >
       {items.map((item) => {
         const displayLabel = pt(`settings-opt-${slugifyKey(item.label)}`, item.label);
         return (

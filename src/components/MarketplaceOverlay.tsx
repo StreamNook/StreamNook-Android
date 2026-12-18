@@ -1,15 +1,13 @@
-import { X, Store } from 'lucide-react';
+import { PuzzlePiece } from 'phosphor-react';
 import { useAppStore } from '../stores/AppStore';
 import PluginsSettings from './settings/PluginsSettings';
-import { Tooltip } from './ui/Tooltip';
+import { OverlayPage } from './ui/OverlayPage';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useT } from '../i18n';
 
-/**
- * The plugin marketplace: a store for discovering, installing, and managing
- * plugins, opened from the title bar. It hosts the full plugin manager, which
- * lives here rather than in Settings.
- */
+/** The plugin Marketplace, opened from the title bar; hosts the full plugin manager. */
 export default function MarketplaceOverlay() {
+  const t = useT();
   // Action without a subscription; only the visibility flag drives re-renders.
   const { setShowMarketplaceOverlay } = useAppStore.getState();
   const showMarketplaceOverlay = useAppStore((s) => s.showMarketplaceOverlay);
@@ -22,7 +20,7 @@ export default function MarketplaceOverlay() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-2xl"
+          className="fixed inset-0 z-[var(--sn-z-marketplace)] flex items-center justify-center bg-black/40 backdrop-blur-2xl"
         >
           <div
             className="absolute inset-0"
@@ -30,32 +28,21 @@ export default function MarketplaceOverlay() {
           />
 
           <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 15 }}
+            initial={{ opacity: 0, scale: 0.98, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 15 }}
-            transition={{ type: 'spring', stiffness: 350, damping: 25 }}
+            exit={{ opacity: 0, scale: 0.98, y: 8 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             className="w-[95vw] max-w-[1100px] h-[90vh] liquid-glass-panel flex flex-col overflow-hidden relative z-10"
           >
-            {/* Header */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-borderSubtle">
-              <h2 className="text-lg font-semibold text-textPrimary flex items-center gap-2">
-                <Store size={20} className="text-accent" />
-                Marketplace
-              </h2>
-              <Tooltip content="Close" delay={200} side="left">
-                <button
-                  onClick={() => setShowMarketplaceOverlay(false)}
-                  className="p-1.5 text-textSecondary hover:text-textPrimary hover:bg-glass rounded transition-all duration-200"
-                >
-                  <X size={18} />
-                </button>
-              </Tooltip>
-            </div>
-
-            {/* Content */}
-            <div className="scrollbar-thin flex-1 overflow-y-auto px-5 py-5">
-              <PluginsSettings />
-            </div>
+            <OverlayPage
+              icon={<PuzzlePiece size={18} weight="bold" className="text-accent" aria-hidden />}
+              title={t('marketplace-overlay-title')}
+              onClose={() => setShowMarketplaceOverlay(false)}
+            >
+              <div className="scrollbar-thin flex-1 overflow-y-auto px-5 py-5">
+                <PluginsSettings />
+              </div>
+            </OverlayPage>
           </motion.div>
         </motion.div>
       )}

@@ -3,6 +3,7 @@ use crate::models::{
     stream::TwitchStream,
     user::{ChannelInfo, UserInfo},
 };
+use crate::services::i18n::{t, t_args};
 use crate::services::token_vault;
 use crate::services::twitch_auth_service::TwitchAuthService;
 use anyhow::Result;
@@ -11,6 +12,7 @@ use log::{debug, error, warn};
 use reqwest::header::{ACCEPT, AUTHORIZATION};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sn_i18n::FluentValue;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,6 +34,42 @@ fn pending_web_login() -> &'static std::sync::Mutex<Option<(String, std::time::I
 
 /// How recently someone must have chatted to count as present in a viewers list.
 const CHATTED_RECENTLY_MS: i64 = 30 * 60 * 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatterRole {
+    Broadcaster,
+    Moderator,
+    Vip,
+    Viewer,
+}
+
+/// Infer a viewer-list role bucket from a chatter's latest non-shared badge
+/// keys (format `"name/version"`, lowercased) so historical chatters keep their
+/// broadcaster/mod/VIP role (SN-898).
+pub(crate) fn role_from_badge_keys(
+    badge_keys: &[String],
+    login: &str,
+    channel_login: &str,
+) -> ChatterRole {
+    if !channel_login.is_empty() && login.eq_ignore_ascii_case(channel_login) {
+        return ChatterRole::Broadcaster;
+    }
+    let mut is_vip = false;
+    for key in badge_keys {
+        let name = key.split('/').next().unwrap_or(key.as_str());
+        match name {
+            "broadcaster" => return ChatterRole::Broadcaster,
+            "moderator" | "lead_moderator" | "staff" => return ChatterRole::Moderator,
+            "vip" => is_vip = true,
+            _ => {}
+        }
+    }
+    if is_vip {
+        ChatterRole::Vip
+    } else {
+        ChatterRole::Viewer
+    }
+}
 // Adding ANY scope here invalidates every stored token at once (see the
 // missing-scopes branch in verify_token_health, which calls AccountStore::
 // reset_all). That makes a scope change a one-time, whole-user-base re-auth, so
@@ -54,7 +92,12 @@ const SCOPES: &str = "user:read:follows user:read:email chat:read chat:edit chan
 //   moderator:manage:warnings: /warn (Helix POST moderation/warnings)
 //   channel:read:ads, channel:manage:ads: the stream manager's ad schedule
 //     (Helix GET channels/ads) and Snooze (POST channels/ads/schedule/snooze)
-const OPTIONAL_SCOPES: &str = "moderator:manage:warnings channel:read:ads channel:manage:ads";
+//   user:read:chat: a moderator's decision on your line AutoMod held
+//     (EventSub channel.chat.user_message_update)
+const OPTIONAL_SCOPES: &str = "moderator:manage:warnings channel:read:ads channel:manage:ads user:read:chat";
+
+/// The scope a held line's decision needs.
+pub(crate) const HOLD_DECISION_SCOPE: &str = "user:read:chat";
 
 /// What a sign-in asks Twitch for: the required scopes, then the optional ones.
 fn requested_scopes() -> String {
@@ -70,10 +113,6 @@ pub(crate) fn helix_client_id() -> &'static str {
 pub(crate) fn lacks_scope(granted: &[String], scope: &str) -> bool {
     !granted.iter().any(|g| g == scope)
 }
-
-/// What /warn says to a sign-in from before warnings were asked for.
-const WARN_SCOPE_MISSING: &str =
-    "Warnings need one more Twitch permission. Sign in to Twitch again from your accounts to grant it; nothing else changes.";
 
 const TOKEN_FILE_NAME: &str = ".twitch_token";
 
@@ -808,6 +847,57 @@ fn refusal_is_transient(status: u16) -> bool {
     status >= 500 || status == 429
 }
 
+/// Helix Send Chat Message's `drop_reason.code` for a line AutoMod is holding
+/// for a moderator: not a refusal.
+pub(crate) fn is_automod_hold(code: Option<&str>) -> bool {
+    code == Some("automod_held")
+}
+
+/// Twitch's 2xx answer to Helix Send Chat Message, and the refusal to record
+/// as `(code, words)`. A line AutoMod is holding is `held`, never a refusal.
+pub(crate) fn read_send_answer(
+    json: &serde_json::Value,
+    room_seconds: impl FnOnce() -> Option<u64>,
+) -> (crate::services::chat_service::SendResult, Option<(String, String)>) {
+    use crate::services::chat_service::SendResult;
+    let data = json.get("data").and_then(|d| d.as_array()).and_then(|a| a.first());
+    let message_id = data.and_then(|d| d.get("message_id")).and_then(|v| v.as_str()).map(String::from);
+    if data.and_then(|d| d.get("is_sent")).and_then(|v| v.as_bool()).unwrap_or(false) {
+        return (SendResult::sent(message_id), None);
+    }
+    let drop = data.and_then(|d| d.get("drop_reason"));
+    let message = drop.and_then(|d| d["message"].as_str());
+    let code = drop.and_then(|d| d["code"].as_str());
+    let mut result = SendResult::dropped(message.filter(|m| !m.is_empty()).or(code).map(str::to_owned));
+    if is_automod_hold(code) {
+        result.held = true;
+        return (result, None);
+    }
+    result.slow_mode_wait_ms = helix_slow_wait_ms(code, message, room_seconds);
+    let refusal = drop.map(|_| (code.unwrap_or_default().to_string(), message.unwrap_or_default().to_string()));
+    (result, refusal)
+}
+
+/// Helix uses slow_mode; IRC calls the same refusal msg_slowmode. Only a
+/// confirmed refusal may re-arm a countdown. An interval ("every 30 seconds")
+/// in the wording is distinct from a remaining wait ("again in 4 seconds").
+pub(crate) fn helix_slow_wait_ms(code: Option<&str>, message: Option<&str>, room_seconds: impl FnOnce() -> Option<u64>) -> Option<u64> {
+    if !matches!(code, Some("slow_mode" | "msg_slowmode")) {
+        return None;
+    }
+    let text = message.unwrap_or_default().to_ascii_lowercase();
+    let remaining = text.match_indices(" second").find_map(|(end, _)| {
+        let mut words = text[..end].split_whitespace().rev();
+        let last = words.next()?;
+        if last == "more" {
+            return words.next()?.parse::<u64>().ok();
+        }
+        let seconds = last.parse::<u64>().ok()?;
+        matches!(words.next(), Some("in" | "wait")).then_some(seconds)
+    });
+    Some(remaining.or_else(room_seconds).unwrap_or_default().saturating_mul(1000))
+}
+
 fn refresh_failure_kind(e: &anyhow::Error) -> RefreshFailure {
     for cause in e.chain() {
         if let Some(refused) = cause.downcast_ref::<RefreshRefused>() {
@@ -964,7 +1054,7 @@ impl HelixStatus {
     /// stream manager does.
     pub(crate) fn channel(status: u16, body: String) -> HelixStatus {
         let words = if status == 401 || status == 403 {
-            "Only the broadcaster can change the title or category".to_string()
+            t("rs-twitch-service-broadcaster-only-channel")
         } else {
             helix_refusal_text(status, &body)
         };
@@ -1049,21 +1139,31 @@ pub fn helix_refusal_text(status: u16, body: &str) -> String {
         .unwrap_or_default();
     let lower = message.to_ascii_lowercase();
     if lower.contains("may not be banned") {
-        "that user can't be banned or timed out here".into()
+        t("rs-twitch-service-refusal-cannot-ban")
     } else if lower.contains("already banned") {
-        "they are already banned".into()
+        t("rs-twitch-service-refusal-already-banned")
     } else if lower.contains("is not banned") {
-        "they are not banned or timed out".into()
+        t("rs-twitch-service-refusal-not-banned")
     } else if lower.contains("not one of the broadcaster's moderators") {
-        "you are not a moderator in this channel".into()
+        t("rs-twitch-service-refusal-not-moderator")
     } else if lower.contains("missing scope") {
-        "StreamNook needs moderation access again: sign out and back in to Twitch".into()
+        t("rs-twitch-service-refusal-missing-mod-scope")
     } else if !message.is_empty() {
         message
     } else {
-        format!("Twitch answered HTTP {status}")
+        t_args(
+            "rs-twitch-service-refusal-http",
+            &[("status", FluentValue::from(status as i64))],
+        )
     }
 }
+
+/// Cached primary token decrypted from `.twitch_token`, guarded by the primary
+/// slot (`REFRESH_LOCK`) so `get_token()` does zero disk/DPAPI I/O on hot paths
+/// like sending chat messages (SN-637). Updated on `persist_primary_token` and
+/// cleared on `delete_token_file` / `bump_account_generation`.
+static PRIMARY_TOKEN_CACHE: std::sync::Mutex<Option<StorableToken>> =
+    std::sync::Mutex::new(None);
 
 pub struct TwitchService;
 
@@ -1084,8 +1184,13 @@ impl TwitchService {
     /// holding the slot.
     pub(crate) fn bump_account_generation() {
         ACCOUNT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut cached) = PRIMARY_TOKEN_CACHE.lock() {
+            *cached = None;
+        }
         // The old account's smiley style is forgotten at once, on every door.
         crate::services::twitch_smiley_style::on_account_moved();
+        crate::services::hermes_user::on_account_moved();
+        crate::services::legendary_chests::on_account_changed();
     }
 
     fn get_token_file_path() -> Result<PathBuf> {
@@ -1124,6 +1229,9 @@ impl TwitchService {
     /// account generation.
     fn delete_token_file(_slot: &SlotGuard) -> Result<()> {
         let result = token_vault::remove(&Self::get_token_file_path()?);
+        if let Ok(mut cached) = PRIMARY_TOKEN_CACHE.lock() {
+            *cached = None;
+        }
         // Bump first: whatever was read for the signed-out account is dropped
         // before the identity goes.
         Self::bump_account_generation();
@@ -1143,6 +1251,9 @@ impl TwitchService {
     /// move it themselves after this.
     pub(crate) async fn persist_primary_token(_slot: &SlotGuard, token: &StorableToken) -> Result<()> {
         Self::store_token_to_file(token)?;
+        if let Ok(mut cached) = PRIMARY_TOKEN_CACHE.lock() {
+            *cached = Some(token.clone());
+        }
         #[cfg(mobile)]
         crate::services::push_alerts::server::token_changed(Some(&token_hash(&token.access_token)));
         Ok(())
@@ -1344,7 +1455,10 @@ impl TwitchService {
                 error!("[LOGIN] Failed to store token: {:?}", e);
                 let _ = app_handle.emit(
                     "twitch-login-error",
-                    format!("Failed to store token: {}", e),
+                    t_args(
+                        "rs-twitch-service-store-token-failed",
+                        &[("error", FluentValue::from(e.to_string()))],
+                    ),
                 );
             }
         }
@@ -1403,21 +1517,25 @@ impl TwitchService {
             .unwrap_or_else(|p| p.into_inner())
             .take();
         if let Some(error) = error {
-            return Err(anyhow::anyhow!("Sign-in was cancelled or failed: {}", error));
-        }
-        let Some((expected, started)) = pending else {
-            return Err(anyhow::anyhow!("No sign-in is waiting. Please try again."));
-        };
-        if started.elapsed() > WEB_LOGIN_TIMEOUT {
-            return Err(anyhow::anyhow!("The sign-in took too long. Please try again."));
-        }
-        if state.as_deref() != Some(expected.as_str()) {
             return Err(anyhow::anyhow!(
-                "Sign-in could not be verified (state mismatch). Please try again."
+                "{}",
+                t_args(
+                    "rs-twitch-service-signin-cancelled-or-failed",
+                    &[("error", FluentValue::from(error))],
+                )
             ));
         }
+        let Some((expected, started)) = pending else {
+            return Err(anyhow::anyhow!("{}", t("rs-twitch-service-no-signin-waiting")));
+        };
+        if started.elapsed() > WEB_LOGIN_TIMEOUT {
+            return Err(anyhow::anyhow!("{}", t("rs-twitch-service-signin-timeout")));
+        }
+        if state.as_deref() != Some(expected.as_str()) {
+            return Err(anyhow::anyhow!("{}", t("rs-twitch-service-signin-state-mismatch")));
+        }
         let code = code.filter(|c| !c.is_empty()).ok_or_else(|| {
-            anyhow::anyhow!("Twitch did not return an authorization code.")
+            anyhow::anyhow!("{}", t("rs-twitch-service-no-auth-code"))
         })?;
         Self::exchange_code_for_token(&code).await
     }
@@ -1463,7 +1581,7 @@ impl TwitchService {
         #[cfg(mobile)]
         crate::services::push_alerts::server::schedule();
 
-        Ok("Login successful".to_string())
+        Ok(t("rs-twitch-service-login-successful"))
     }
 
     /// Build the Twitch OAuth authorize URL for linking a NEW account in the
@@ -1514,7 +1632,13 @@ impl TwitchService {
 
         if !response.status().is_success() {
             let error_text = response.text().await?;
-            return Err(anyhow::anyhow!("Token exchange failed: {}", error_text));
+            return Err(anyhow::anyhow!(
+                "{}",
+                t_args(
+                    "rs-twitch-service-token-exchange-failed",
+                    &[("error", FluentValue::from(error_text))],
+                )
+            ));
         }
 
         let token_response: TokenResponse = response.json().await?;
@@ -1541,8 +1665,11 @@ impl TwitchService {
         if !response.status().is_success() {
             let error_text = response.text().await?;
             return Err(anyhow::anyhow!(
-                "Failed to start device flow: {}",
-                error_text
+                "{}",
+                t_args(
+                    "rs-twitch-service-device-flow-failed",
+                    &[("error", FluentValue::from(error_text))],
+                )
             ));
         }
 
@@ -1563,9 +1690,7 @@ impl TwitchService {
         loop {
             let current_time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             if current_time >= expiry_time {
-                return Err(anyhow::anyhow!(
-                    "Device code expired. Please try logging in again."
-                ));
+                return Err(anyhow::anyhow!("{}", t("rs-twitch-service-device-code-expired")));
             }
 
             tokio::time::sleep(Duration::from_secs(poll_interval)).await;
@@ -1599,11 +1724,15 @@ impl TwitchService {
                 poll_interval += 2;
                 continue;
             } else if error_text.contains("expired_token") {
-                return Err(anyhow::anyhow!(
-                    "Device code expired. Please try logging in again."
-                ));
+                return Err(anyhow::anyhow!("{}", t("rs-twitch-service-device-code-expired")));
             } else {
-                return Err(anyhow::anyhow!("Token polling failed: {}", error_text));
+                return Err(anyhow::anyhow!(
+                    "{}",
+                    t_args(
+                        "rs-twitch-service-token-polling-failed",
+                        &[("error", FluentValue::from(error_text))],
+                    )
+                ));
             }
         }
     }
@@ -1690,6 +1819,11 @@ impl TwitchService {
     /// reason when there is none.
     fn load_slot_token(_slot: &SlotGuard) -> Result<StorableToken> {
         const SIGNED_OUT: &str = "Not authenticated. Please log in to Twitch first.";
+        if let Ok(cached) = PRIMARY_TOKEN_CACHE.lock() {
+            if let Some(token) = cached.clone() {
+                return Ok(token);
+            }
+        }
         let load = Self::load_token_from_file();
         if let Some(kind) = Self::token_error_for(&load) {
             match &load {
@@ -1699,7 +1833,12 @@ impl TwitchService {
             return Err(kind.into_error(SIGNED_OUT));
         }
         match load {
-            Ok(Some(token)) => Ok(token),
+            Ok(Some(token)) => {
+                if let Ok(mut cached) = PRIMARY_TOKEN_CACHE.lock() {
+                    *cached = Some(token.clone());
+                }
+                Ok(token)
+            }
             _ => Err(TokenError::NoToken.into_error(SIGNED_OUT)),
         }
     }
@@ -1881,10 +2020,9 @@ impl TwitchService {
             // One hook for every registered account, one shared wait, one
             // guard held across the reset. A no-op guard when the engine is not
             // running (the launch-time forced re-auth runs before it).
-            let _leaving = crate::services::account_automations::before_accounts_removed(
-                &crate::commands::accounts::reauth_hook_ids(),
-            )
-            .await;
+            let ids = crate::commands::accounts::reauth_hook_ids();
+            crate::services::member_stats::flush_members(&ids).await;
+            let _leaving = crate::services::account_automations::before_accounts_removed(&ids).await;
             crate::services::account_store::AccountStore::reset_all().await;
 
             // Say why, to every window and across a relaunch, until the user
@@ -2282,8 +2420,7 @@ impl TwitchService {
         Ok(user_info)
     }
 
-    /// Send a chat message via Helix Send Chat Message. Returns
-    /// (message_id, is_sent, drop_reason). The message_id is the AUTHORITATIVE id
+    /// Send a chat message via Helix Send Chat Message. The message_id is the AUTHORITATIVE id
     /// Twitch assigns, so an own message can be deleted immediately without
     /// waiting to catch its IRC echo. `is_sent` is false when Twitch accepted the
     /// request but dropped the message (e.g. AutoMod), with `drop_reason` set.
@@ -2294,7 +2431,7 @@ impl TwitchService {
         sender_id: &str,
         message: &str,
         reply_parent_msg_id: Option<&str>,
-    ) -> Result<(Option<String>, bool, Option<String>)> {
+    ) -> Result<crate::services::chat_service::SendResult> {
         let token = Self::get_token().await?;
         Self::send_chat_message_helix_with_token(
             &token,
@@ -2317,7 +2454,8 @@ impl TwitchService {
         sender_id: &str,
         message: &str,
         reply_parent_msg_id: Option<&str>,
-    ) -> Result<(Option<String>, bool, Option<String>)> {
+    ) -> Result<crate::services::chat_service::SendResult> {
+        use crate::services::chat_service::SendResult;
         // Older callers can supply just the broadcaster ID. A room learned
         // from IRC is the same destination as an explicitly named channel.
         let inferred = if channel.is_none() {
@@ -2327,7 +2465,7 @@ impl TwitchService {
         };
         let rooms = channel.into_iter().chain(inferred.iter().map(String::as_str));
         if let Some(reason) = rooms.clone().find_map(|ch| crate::services::chat_restriction::refusal(ch, sender_id)) {
-            return Ok((None, false, Some(reason.to_string())));
+            return Ok(SendResult::dropped(Some(reason.to_string())));
         }
         let client = crate::services::http::client().clone();
 
@@ -2358,48 +2496,29 @@ impl TwitchService {
             return Err(HelixSendRefused { status: status.as_u16(), body: json }.into());
         }
 
-        let data = json
-            .get("data")
-            .and_then(|d| d.as_array())
-            .and_then(|a| a.first());
-        let message_id = data
-            .and_then(|d| d.get("message_id"))
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let is_sent = data
-            .and_then(|d| d.get("is_sent"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let drop_reason = data
-            .and_then(|d| d.get("drop_reason"))
-            .and_then(|dr| {
-                dr.get("message")
-                    .or_else(|| dr.get("code"))
-                    .and_then(|v| v.as_str())
-            })
-            .map(String::from);
+        let (result, refusal) = read_send_answer(&json, || {
+            rooms.clone().find_map(crate::services::chat_send_limiter::room_slow_seconds)
+        });
+        if result.is_sent {
+            return Ok(result);
+        }
+        if result.held {
+            log::info!("[Chat] AutoMod is holding a message to {} for review", broadcaster_id);
+            return Ok(result);
+        }
         // The chat only shows the reason until it scrolls away, so a refusal
         // keeps Twitch's code and wording here.
-        if !is_sent {
-            if let Some(reason) = data.and_then(|d| d.get("drop_reason")) {
-                for room in rooms {
-                    crate::services::chat_restriction::on_refusal(
-                        room,
-                        sender_id,
-                        reason["code"].as_str().unwrap_or_default(),
-                        reason["message"].as_str().unwrap_or_default(),
-                    );
-                }
+        if let Some((code, message)) = &refusal {
+            for room in rooms {
+                crate::services::chat_restriction::on_refusal(room, sender_id, code, message);
             }
-            log::warn!(
-                "[Chat] Twitch refused a message to {}: {}",
-                broadcaster_id,
-                data.and_then(|d| d.get("drop_reason"))
-                    .map(|dr| dr.to_string())
-                    .unwrap_or_else(|| format!("no drop_reason (response {})", json))
-            );
         }
-        Ok((message_id, is_sent, drop_reason))
+        log::warn!(
+            "[Chat] Twitch refused a message to {}: {}",
+            broadcaster_id,
+            refusal.map(|(code, message)| format!("{code}: {message}")).unwrap_or_else(|| format!("no drop_reason (response {})", json))
+        );
+        Ok(result)
     }
 
     pub async fn get_user_by_login(login: &str) -> Result<UserInfo> {
@@ -4310,14 +4429,21 @@ impl TwitchService {
 
     pub async fn get_category_info(
         game_name: &str,
+        game_id: Option<&str>,
     ) -> Result<Option<crate::models::stream::CategoryInfo>> {
         let client = crate::services::http::client().clone();
-        let query = "query($name: String!) { game(name: $name) { id name displayName description followersCount boxArtURL tags(tagType: CONTENT) { id localizedName } } }";
-
-        let body = serde_json::json!({
-            "query": query,
-            "variables": { "name": game_name }
-        });
+        let trimmed_id = game_id.map(str::trim).filter(|id| !id.is_empty());
+        let body = if let Some(id) = trimmed_id {
+            serde_json::json!({
+                "query": "query($id: ID!) { game(id: $id) { id name displayName description followersCount boxArtURL tags(tagType: CONTENT) { id localizedName } } }",
+                "variables": { "id": id }
+            })
+        } else {
+            serde_json::json!({
+                "query": "query($name: String!) { game(name: $name) { id name displayName description followersCount boxArtURL tags(tagType: CONTENT) { id localizedName } } }",
+                "variables": { "name": game_name }
+            })
+        };
 
         let response = client
             .post("https://gql.twitch.tv/gql")
@@ -4330,7 +4456,25 @@ impl TwitchService {
         let status = response.status().as_u16();
         let value: serde_json::Value =
             if response.status().is_success() { response.json().await? } else { serde_json::Value::Null };
-        category_info_from(status, value)
+        let parsed = category_info_from(status, value)?;
+        // If Twitch returned null for an unfamiliar/non-Twitch id, fall back to name.
+        if parsed.is_none() && trimmed_id.is_some() && !game_name.trim().is_empty() {
+            let fallback_body = serde_json::json!({
+                "query": "query($name: String!) { game(name: $name) { id name displayName description followersCount boxArtURL tags(tagType: CONTENT) { id localizedName } } }",
+                "variables": { "name": game_name }
+            });
+            let resp = client
+                .post("https://gql.twitch.tv/gql")
+                .header("Client-Id", TWITCH_GQL_CLIENT_ID)
+                .json(&fallback_body)
+                .send()
+                .await?;
+            let fb_status = resp.status().as_u16();
+            let fb_val: serde_json::Value =
+                if resp.status().is_success() { resp.json().await? } else { serde_json::Value::Null };
+            return category_info_from(fb_status, fb_val);
+        }
+        Ok(parsed)
     }
 
     /// Live streams in a category filtered by freeform tags, server-side, via
@@ -4623,7 +4767,7 @@ impl TwitchService {
                 "operationName": "StreamNookSearchChannels",
                 "query": format!(
                     "query StreamNookSearchChannels($query: String!, $login: String!) {{ \
-                     searchUsers(userQuery: $query, first: 60) {{ edges {{ node {{ {fields} }} }} }} \
+                     searchUsers(userQuery: $query, first: 25) {{ edges {{ node {{ {fields} }} }} }} \
                      exact: user(login: $login) {{ {fields} }} }}"
                 ),
                 "variables": { "query": trimmed, "login": login },
@@ -4633,7 +4777,7 @@ impl TwitchService {
                 "operationName": "StreamNookSearchChannels",
                 "query": format!(
                     "query StreamNookSearchChannels($query: String!) {{ \
-                     searchUsers(userQuery: $query, first: 60) {{ edges {{ node {{ {fields} }} }} }} }}"
+                     searchUsers(userQuery: $query, first: 25) {{ edges {{ node {{ {fields} }} }} }} }}"
                 ),
                 "variables": { "query": trimmed },
             })
@@ -5740,9 +5884,14 @@ impl TwitchService {
             // restricted delete (broadcaster/other-mod message, >6h old) from a
             // scope/auth failure instead of an opaque "Failed to delete message".
             return Err(anyhow::anyhow!(
-                "Twitch rejected delete (HTTP {}): {}",
-                status,
-                error_text
+                "{}",
+                t_args(
+                    "rs-twitch-service-rejected-delete",
+                    &[
+                        ("status", FluentValue::from(status.to_string())),
+                        ("error", FluentValue::from(error_text)),
+                    ],
+                )
             ));
         }
 
@@ -5792,9 +5941,14 @@ impl TwitchService {
                 status, error_text
             );
             return Err(anyhow::anyhow!(
-                "Twitch rejected pin (HTTP {}): {}",
-                status,
-                error_text
+                "{}",
+                t_args(
+                    "rs-twitch-service-rejected-pin",
+                    &[
+                        ("status", FluentValue::from(status.to_string())),
+                        ("error", FluentValue::from(error_text)),
+                    ],
+                )
             ));
         }
 
@@ -5814,7 +5968,7 @@ impl TwitchService {
             Some(id) => id.to_string(),
             None => Self::current_pinned_message_id(broadcaster_id)
                 .await?
-                .ok_or_else(|| anyhow::anyhow!("Nothing is pinned right now"))?,
+                .ok_or_else(|| anyhow::anyhow!("{}", t("rs-twitch-service-nothing-pinned")))?,
         };
         let token = Self::get_token().await?;
         let client = crate::services::http::client().clone();
@@ -5841,9 +5995,14 @@ impl TwitchService {
                 status, error_text
             );
             return Err(anyhow::anyhow!(
-                "Twitch rejected unpin (HTTP {}): {}",
-                status,
-                error_text
+                "{}",
+                t_args(
+                    "rs-twitch-service-rejected-unpin",
+                    &[
+                        ("status", FluentValue::from(status.to_string())),
+                        ("error", FluentValue::from(error_text)),
+                    ],
+                )
             ));
         }
 
@@ -5872,12 +6031,25 @@ impl TwitchService {
         let client = crate::services::http::client().clone();
         let user_info = Self::get_user_info().await?;
         let moderator_id = &user_info.id;
-        let action = if duration.is_some() { "time out" } else { "ban" };
         if target_user_id == broadcaster_id {
-            return Err(anyhow::anyhow!("You can't {} the broadcaster", action));
+            return Err(anyhow::anyhow!(
+                "{}",
+                if duration.is_some() {
+                    t("rs-twitch-service-cannot-timeout-broadcaster")
+                } else {
+                    t("rs-twitch-service-cannot-ban-broadcaster")
+                }
+            ));
         }
         if target_user_id == moderator_id {
-            return Err(anyhow::anyhow!("You can't {} yourself", action));
+            return Err(anyhow::anyhow!(
+                "{}",
+                if duration.is_some() {
+                    t("rs-twitch-service-cannot-timeout-self")
+                } else {
+                    t("rs-twitch-service-cannot-ban-self")
+                }
+            ));
         }
 
         let url = format!(
@@ -5914,10 +6086,14 @@ impl TwitchService {
             let status = response.status().as_u16();
             let error_text = response.text().await.unwrap_or_default();
             error!("[TwitchService] Failed to ban/timeout user: {}", error_text);
+            let reason = helix_refusal_text(status, &error_text);
             return Err(anyhow::anyhow!(
-                "Twitch refused the {}: {}",
-                if duration.is_some() { "timeout" } else { "ban" },
-                helix_refusal_text(status, &error_text)
+                "{}",
+                if duration.is_some() {
+                    t_args("rs-twitch-service-refused-timeout", &[("reason", FluentValue::from(reason))])
+                } else {
+                    t_args("rs-twitch-service-refused-ban", &[("reason", FluentValue::from(reason))])
+                }
             ));
         }
 
@@ -5948,8 +6124,11 @@ impl TwitchService {
             let error_text = response.text().await.unwrap_or_default();
             error!("[TwitchService] Failed to unban user: {}", error_text);
             return Err(anyhow::anyhow!(
-                "Twitch refused the unban: {}",
-                helix_refusal_text(status, &error_text)
+                "{}",
+                t_args(
+                    "rs-twitch-service-refused-unban",
+                    &[("reason", FluentValue::from(helix_refusal_text(status, &error_text)))],
+                )
             ));
         }
 
@@ -6092,7 +6271,12 @@ impl TwitchService {
                 .pointer("/data/0/id")
                 .and_then(|v| v.as_str())
                 .map(String::from)
-                .ok_or_else(|| anyhow::anyhow!("No Twitch category named \"{}\"", name))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{}",
+                        t_args("rs-twitch-service-no-category-named", &[("name", FluentValue::from(name))])
+                    )
+                })?;
             payload.insert("game_id".into(), serde_json::json!(id));
         }
         if payload.is_empty() {
@@ -6114,8 +6298,11 @@ impl TwitchService {
             let text = response.text().await.unwrap_or_default();
             error!("[TwitchService] update_channel_info failed ({}): {}", status, text);
             return Err(anyhow::anyhow!(match status {
-                401 | 403 => "Only the broadcaster can change the title or category".to_string(),
-                _ => format!("Channel update failed ({})", status),
+                401 | 403 => t("rs-twitch-service-broadcaster-only-channel"),
+                _ => t_args(
+                    "rs-twitch-service-channel-update-failed",
+                    &[("status", FluentValue::from(status as i64))],
+                ),
             }));
         }
         Ok(())
@@ -6144,9 +6331,12 @@ impl TwitchService {
             let error_text = response.text().await.unwrap_or_default();
             error!("[TwitchService] AutoMod resolve failed ({}): {}", status, error_text);
             return Err(anyhow::anyhow!(match status {
-                400 => "That message is no longer held".to_string(),
-                403 => "Not allowed to review AutoMod for this channel".to_string(),
-                _ => format!("AutoMod request failed ({})", status),
+                400 => t("rs-twitch-service-automod-no-longer-held"),
+                403 => t("rs-twitch-service-automod-not-allowed"),
+                _ => t_args(
+                    "rs-twitch-service-automod-failed",
+                    &[("status", FluentValue::from(status as i64))],
+                ),
             }));
         }
         Ok(())
@@ -6681,8 +6871,8 @@ impl TwitchService {
             Self::channel_role_members(channel_login, ChannelRole::Moderators, &callers),
             Self::channel_role_members(channel_login, ChannelRole::Vips, &callers),
         );
-        let moderators = role_members_or_error(moderators, "moderators", "moderator list", signed_in);
-        let vips = role_members_or_error(vips, "VIPs", "VIP list", signed_in);
+        let moderators = role_members_or_error(moderators, ChannelRole::Moderators, signed_in);
+        let vips = role_members_or_error(vips, ChannelRole::Vips, signed_in);
         Ok(serde_json::json!({
             "moderators_listed": moderators.is_ok(),
             "vips_listed": vips.is_ok(),
@@ -6787,10 +6977,10 @@ impl TwitchService {
                 })
                 .unwrap_or_default()
         };
-        let broadcaster = logins_of("broadcasters");
+        let mut broadcaster = logins_of("broadcasters");
         let mut moderators = logins_of("moderators");
         moderators.extend(logins_of("staff"));
-        let vips = logins_of("vips");
+        let mut vips = logins_of("vips");
         // Chat bots (Twitch lists them on their own) are present like viewers.
         let mut viewers = logins_of("viewers");
         viewers.extend(logins_of("chatbots"));
@@ -6818,20 +7008,69 @@ impl TwitchService {
                 }
             }
         }
-        // Twitch lists at most 100 viewers, so everyone seen chatting here in
-        // the last half hour joins them, with the id and name their messages
-        // carried.
+        // Use full local history ring for role promotion of already-listed
+        // viewers (catching mods/VIPs who spoke >30m ago in slow rooms), while
+        // keeping the 30-minute window for adding unlisted chatters (SN-898).
         let since_ms = chrono::Utc::now().timestamp_millis() - CHATTED_RECENTLY_MS;
-        let listed_logins: std::collections::HashSet<String> =
-            broadcaster.iter().chain(&moderators).chain(&vips).chain(&viewers).cloned().collect();
-        for (login, id, display) in
-            crate::services::chat_history::ChatHistory::recent_chatters(channel_login, since_ms)
-        {
-            if listed_logins.contains(&login) {
+        let all_history = crate::services::chat_history::ChatHistory::recent_chatters_with_badges(
+            channel_login,
+            0,
+        );
+        let mut history_roles: HashMap<String, ChatterRole> = HashMap::with_capacity(all_history.len());
+        for c in &all_history {
+            history_roles.insert(
+                c.login.clone(),
+                role_from_badge_keys(&c.badge_keys, &c.login, channel_login),
+            );
+        }
+        if !history_roles.is_empty() {
+            let mut promoted_broadcaster: Vec<String> = Vec::new();
+            let mut promoted_mods: Vec<String> = Vec::new();
+            let mut promoted_vips: Vec<String> = Vec::new();
+            viewers.retain(|login| match history_roles.get(login).copied() {
+                Some(ChatterRole::Broadcaster) => {
+                    promoted_broadcaster.push(login.clone());
+                    false
+                }
+                Some(ChatterRole::Moderator) => {
+                    promoted_mods.push(login.clone());
+                    false
+                }
+                Some(ChatterRole::Vip) => {
+                    promoted_vips.push(login.clone());
+                    false
+                }
+                _ => true,
+            });
+            broadcaster.extend(promoted_broadcaster);
+            moderators.extend(promoted_mods);
+            vips.extend(promoted_vips);
+        }
+        let recent = crate::services::chat_history::ChatHistory::recent_chatters_with_badges(
+            channel_login,
+            since_ms,
+        );
+        let mut listed_logins: std::collections::HashSet<String> = broadcaster
+            .iter()
+            .chain(&moderators)
+            .chain(&vips)
+            .chain(&viewers)
+            .cloned()
+            .collect();
+        for c in recent {
+            if !listed_logins.insert(c.login.clone()) {
                 continue;
             }
-            names.entry(login.clone()).or_insert((id, if display.is_empty() { login.clone() } else { display }));
-            viewers.push(login);
+            names.entry(c.login.clone()).or_insert((
+                c.user_id,
+                if c.display.is_empty() { c.login.clone() } else { c.display },
+            ));
+            match history_roles.get(&c.login).copied().unwrap_or(ChatterRole::Viewer) {
+                ChatterRole::Broadcaster => broadcaster.push(c.login),
+                ChatterRole::Moderator => moderators.push(c.login),
+                ChatterRole::Vip => vips.push(c.login),
+                ChatterRole::Viewer => viewers.push(c.login),
+            }
         }
 
         let entry = |login: &String| {
@@ -6843,13 +7082,17 @@ impl TwitchService {
             v.dedup();
             v
         };
+        let broadcaster = sorted(broadcaster);
+        let moderators = sorted(moderators);
+        let vips = sorted(vips);
+        let viewers = sorted(viewers);
         let listed = broadcaster.len() + moderators.len() + vips.len() + viewers.len();
         let total = chatters.get("count").and_then(|c| c.as_u64()).unwrap_or(listed as u64) as usize;
         Ok(serde_json::json!({
             "broadcaster": broadcaster.iter().map(entry).collect::<Vec<_>>(),
-            "moderators": sorted(moderators).iter().map(entry).collect::<Vec<_>>(),
-            "vips": sorted(vips).iter().map(entry).collect::<Vec<_>>(),
-            "viewers": sorted(viewers).iter().map(entry).collect::<Vec<_>>(),
+            "moderators": moderators.iter().map(entry).collect::<Vec<_>>(),
+            "vips": vips.iter().map(entry).collect::<Vec<_>>(),
+            "viewers": viewers.iter().map(entry).collect::<Vec<_>>(),
             "total": total.max(listed),
             "truncated": listed < total,
         }))
@@ -6972,6 +7215,24 @@ impl TwitchService {
                         vip_logins.insert(login.to_lowercase());
                     }
                 }
+            }
+        }
+
+        // Supplement role sets from the full local chat history ring so mods
+        // and VIPs who spoke before join still land in the right bucket when
+        // the GQL role list is incomplete or failed (SN-898).
+        for c in crate::services::chat_history::ChatHistory::recent_chatters_with_badges(
+            channel_login,
+            0,
+        ) {
+            match role_from_badge_keys(&c.badge_keys, &c.login, channel_login) {
+                ChatterRole::Moderator => {
+                    mod_logins.insert(c.login);
+                }
+                ChatterRole::Vip => {
+                    vip_logins.insert(c.login);
+                }
+                ChatterRole::Broadcaster | ChatterRole::Viewer => {}
             }
         }
 
@@ -7204,8 +7465,15 @@ impl TwitchService {
     /// they were added in.
     pub async fn remove_blocked_term(broadcaster_id: &str, text: &str) -> Result<()> {
         let terms = Self::fetch_blocked_terms(broadcaster_id).await?;
-        let id = blocked_term_id_for(&terms, text)
-            .ok_or_else(|| anyhow::anyhow!("\"{}\" is not in the blocked terms list", text.trim()))?;
+        let id = blocked_term_id_for(&terms, text).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{}",
+                t_args(
+                    "rs-twitch-service-blocked-term-not-found",
+                    &[("text", FluentValue::from(text.trim()))],
+                )
+            )
+        })?;
         Self::remove_blocked_term_by_id(broadcaster_id, &id).await
     }
 
@@ -7464,18 +7732,17 @@ impl TwitchService {
         let open = Self::get_open_prediction(broadcaster_id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "No prediction is running right now".to_string())?;
+            .ok_or_else(|| t("rs-twitch-service-no-open-prediction"))?;
         let (status, winner) = prediction_end_plan(&open, action, outcome)?;
         let id = open["id"].as_str().unwrap_or_default();
         Self::end_prediction(broadcaster_id, id, status, winner.as_deref())
             .await
             .map_err(|e| e.to_string())?;
         Ok(match action {
-            PredictionEnd::Lock => "Prediction locked",
-            PredictionEnd::Cancel => "Prediction cancelled, points refunded",
-            PredictionEnd::Complete => "Prediction paid out",
-        }
-        .to_string())
+            PredictionEnd::Lock => t("rs-twitch-service-prediction-locked"),
+            PredictionEnd::Cancel => t("rs-twitch-service-prediction-cancelled"),
+            PredictionEnd::Complete => t("rs-twitch-service-prediction-paid-out"),
+        })
     }
 
     /// POST a JSON body to Helix and return the parsed response. Surfaces
@@ -7644,7 +7911,13 @@ impl TwitchService {
             .send()
             .await?;
         if !response.status().is_success() {
-            return Err(anyhow::anyhow!("Twitch did not accept the sign-in (HTTP {})", response.status().as_u16()));
+            return Err(anyhow::anyhow!(
+                "{}",
+                t_args(
+                    "rs-twitch-service-signin-not-accepted",
+                    &[("status", FluentValue::from(response.status().as_u16() as i64))],
+                )
+            ));
         }
         let data: serde_json::Value = response.json().await?;
         Ok(data["scopes"]
@@ -7665,7 +7938,7 @@ impl TwitchService {
         // lacks it, and is asked to sign in again rather than refused blind.
         let granted = Self::token_scopes(&token).await?;
         if lacks_scope(&granted, "moderator:manage:warnings") {
-            return Err(anyhow::anyhow!(WARN_SCOPE_MISSING));
+            return Err(anyhow::anyhow!("{}", t("rs-twitch-service-warn-scope-missing")));
         }
         let user_info = Self::get_user_info().await?;
         let moderator_id = &user_info.id;
@@ -7871,41 +8144,55 @@ fn parse_custom_rewards(body: &str) -> Option<Vec<OwnReward>> {
 /// A reward-list failure in the words the picker shows.
 pub fn rewards_error_words(e: &RewardsError) -> String {
     match e {
-        RewardsError::Status(401, _) => "Sign in to Twitch again to see your rewards".into(),
+        RewardsError::Status(401, _) => t("rs-twitch-service-rewards-reauth"),
         RewardsError::Status(403 | 404, body) => {
             let lower = body.to_ascii_lowercase();
             if lower.contains("partner") || lower.contains("affiliate") {
-                "Channel point rewards need a Twitch affiliate or partner channel".into()
+                t("rs-twitch-service-rewards-needs-affiliate")
             } else {
-                "StreamNook needs permission to read your rewards: sign out and back in to Twitch".into()
+                t("rs-twitch-service-rewards-needs-permission")
             }
         }
-        _ => "Twitch could not list your rewards right now".into(),
+        _ => t("rs-twitch-service-rewards-list-failed"),
     }
 }
 
 /// What a viewer reads when a role list could not be loaded.
-fn role_error_text(what: &str, error: &str, signed_in: bool) -> String {
+fn role_error_text(role: ChannelRole, error: &str, signed_in: bool) -> String {
     if !signed_in && error.eq_ignore_ascii_case("unauthenticated") {
-        format!("Sign in to Twitch to see this channel's {what}.")
+        match role {
+            ChannelRole::Moderators => t("rs-twitch-service-role-signin-moderators"),
+            ChannelRole::Vips => t("rs-twitch-service-role-signin-vips"),
+        }
     } else {
-        format!("Couldn't load this channel's {what} (Twitch: {error}).")
+        match role {
+            ChannelRole::Moderators => t_args(
+                "rs-twitch-service-role-load-failed-moderators",
+                &[("error", FluentValue::from(error))],
+            ),
+            ChannelRole::Vips => t_args(
+                "rs-twitch-service-role-load-failed-vips",
+                &[("error", FluentValue::from(error))],
+            ),
+        }
     }
 }
 
 /// One `channel_role_members` answer as the members, or what the viewer reads
-/// when Twitch would not list the group (`what` names it, `list` its list).
+/// when Twitch would not list the group.
 fn role_members_or_error(
     read: Result<Option<Vec<serde_json::Value>>>,
-    what: &str,
-    list: &str,
+    role: ChannelRole,
     signed_in: bool,
 ) -> std::result::Result<Vec<serde_json::Value>, String> {
     match read {
         Ok(Some(members)) => Ok(members),
-        Ok(None) if signed_in => Err(format!("Twitch would not share this channel's {list}.")),
-        Ok(None) => Err(role_error_text(what, "unauthenticated", false)),
-        Err(e) => Err(role_error_text(what, &e.to_string(), signed_in)),
+        Ok(None) if signed_in => Err(match role {
+            ChannelRole::Moderators => t("rs-twitch-service-role-unshared-moderators"),
+            ChannelRole::Vips => t("rs-twitch-service-role-unshared-vips"),
+        }),
+        Ok(None) => Err(role_error_text(role, "unauthenticated", false)),
+        Err(e) => Err(role_error_text(role, &e.to_string(), signed_in)),
     }
 }
 
@@ -7927,7 +8214,7 @@ fn prediction_end_plan(
 ) -> std::result::Result<(&'static str, Option<String>), String> {
     match action {
         PredictionEnd::Lock if open["status"].as_str() == Some("LOCKED") => {
-            Err("The prediction is already locked".into())
+            Err(t("rs-twitch-service-prediction-already-locked"))
         }
         PredictionEnd::Lock => Ok(("LOCKED", None)),
         PredictionEnd::Cancel => Ok(("CANCELED", None)),
@@ -7935,7 +8222,7 @@ fn prediction_end_plan(
             let wanted = outcome
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or("Say which outcome won, by number or title")?;
+                .ok_or_else(|| t("rs-twitch-service-prediction-pick-outcome"))?;
             let outcomes = open["outcomes"].as_array().map(Vec::as_slice).unwrap_or_default();
             let picked = wanted
                 .parse::<usize>()
@@ -7947,9 +8234,12 @@ fn prediction_end_plan(
                         .iter()
                         .find(|o| o["title"].as_str().is_some_and(|t| t.eq_ignore_ascii_case(wanted)))
                 });
-            let id = picked
-                .and_then(|o| o["id"].as_str())
-                .ok_or_else(|| format!("No outcome matches \"{wanted}\""))?;
+            let id = picked.and_then(|o| o["id"].as_str()).ok_or_else(|| {
+                t_args(
+                    "rs-twitch-service-prediction-no-outcome-match",
+                    &[("wanted", FluentValue::from(wanted))],
+                )
+            })?;
             Ok(("RESOLVED", Some(id.to_string())))
         }
     }
@@ -8082,7 +8372,7 @@ fn blocked_term_added_words(created_at_ms: i64, now_ms: i64) -> String {
     if ago.is_empty() {
         ago
     } else {
-        format!("Added {ago}")
+        t_args("rs-twitch-service-blocked-term-added", &[("ago", FluentValue::from(ago))])
     }
 }
 
@@ -8092,13 +8382,25 @@ fn blocked_term_added_words(created_at_ms: i64, now_ms: i64) -> String {
 fn blocked_term_expiry_words(expires_at_ms: i64, now_ms: i64) -> String {
     let secs = (expires_at_ms - now_ms) / 1000;
     match secs {
-        s if s <= 0 => "Expiring now".to_string(),
+        s if s <= 0 => t("rs-twitch-service-blocked-term-expiring-now"),
         s if s < 3_600 => match (s + 59) / 60 {
-            60 => "Expires in 1h".to_string(),
-            m => format!("Expires in {m}m"),
+            60 => t_args(
+                "rs-twitch-service-blocked-term-expires-hours",
+                &[("count", FluentValue::from(1_i64))],
+            ),
+            m => t_args(
+                "rs-twitch-service-blocked-term-expires-minutes",
+                &[("count", FluentValue::from(m))],
+            ),
         },
-        s if s < 86_400 => format!("Expires in {}h", s / 3_600),
-        s => format!("Expires in {}d", s / 86_400),
+        s if s < 86_400 => t_args(
+            "rs-twitch-service-blocked-term-expires-hours",
+            &[("count", FluentValue::from(s / 3_600))],
+        ),
+        s => t_args(
+            "rs-twitch-service-blocked-term-expires-days",
+            &[("count", FluentValue::from(s / 86_400))],
+        ),
     }
 }
 
@@ -8175,9 +8477,9 @@ const PIN_DURATION_RANGE: std::ops::RangeInclusive<u32> = 30..=1800;
 
 fn check_pin_duration(duration_seconds: Option<u32>) -> Result<()> {
     match duration_seconds {
-        Some(d) if !PIN_DURATION_RANGE.contains(&d) => Err(anyhow::anyhow!(
-            "A pin can last 30 seconds to 30 minutes; leave the length off to keep it until the stream ends"
-        )),
+        Some(d) if !PIN_DURATION_RANGE.contains(&d) => {
+            Err(anyhow::anyhow!("{}", t("rs-twitch-service-pin-duration-range")))
+        }
         _ => Ok(()),
     }
 }
@@ -8251,6 +8553,35 @@ mod scope_check_tests {
         assert!(missing_scopes(SCOPES, &granted(SCOPES)).is_empty());
         let with_it: Vec<String> = granted(&requested_scopes());
         assert!(missing_scopes(SCOPES, &with_it).is_empty());
+    }
+
+    #[test]
+    fn the_held_line_scope_is_asked_for_and_a_sign_in_without_it_stays() {
+        use super::HOLD_DECISION_SCOPE;
+        assert!(requested_scopes().split_whitespace().any(|s| s == HOLD_DECISION_SCOPE));
+        assert!(!SCOPES.split_whitespace().any(|s| s == HOLD_DECISION_SCOPE));
+        let before: Vec<String> = granted(SCOPES).into_iter().filter(|s| s != HOLD_DECISION_SCOPE).collect();
+        assert!(missing_scopes(SCOPES, &before).is_empty(), "a token without it reports nothing missing");
+    }
+
+    #[test]
+    fn a_held_answer_is_held_and_never_a_refusal() {
+        use super::read_send_answer;
+        let held = serde_json::json!({"data":[{"message_id":"","is_sent":false,"drop_reason":{"code":"automod_held","message":"AutoMod is holding the message for review"}}]});
+        let (result, refusal) = read_send_answer(&held, || Some(30));
+        assert!(result.held && !result.is_sent);
+        assert!(refusal.is_none(), "no restriction is recorded for a hold");
+        assert!(result.slow_mode_wait_ms.is_none());
+
+        let refused = serde_json::json!({"data":[{"message_id":"","is_sent":false,"drop_reason":{"code":"msg_duplicate","message":"Your message is identical"}}]});
+        let (result, refusal) = read_send_answer(&refused, || None);
+        assert!(!result.held);
+        assert_eq!(refusal, Some(("msg_duplicate".to_string(), "Your message is identical".to_string())));
+
+        let sent = serde_json::json!({"data":[{"message_id":"m1","is_sent":true}]});
+        let (result, refusal) = read_send_answer(&sent, || None);
+        assert!(result.is_sent && !result.held && refusal.is_none());
+        assert_eq!(result.message_id.as_deref(), Some("m1"));
     }
 
     #[test]
@@ -8800,16 +9131,19 @@ mod chat_color_tests {
 
 #[cfg(test)]
 mod role_list_answer_tests {
-    use super::role_error_text;
+    use super::{role_error_text, ChannelRole};
 
     #[test]
     fn the_viewer_reads_why_the_list_is_missing() {
-        assert_eq!(role_error_text("moderators", "unauthenticated", false), "Sign in to Twitch to see this channel's moderators.");
         assert_eq!(
-            role_error_text("moderators", "unauthenticated", true),
+            role_error_text(ChannelRole::Moderators, "unauthenticated", false),
+            "Sign in to Twitch to see this channel's moderators."
+        );
+        assert_eq!(
+            role_error_text(ChannelRole::Moderators, "unauthenticated", true),
             "Couldn't load this channel's moderators (Twitch: unauthenticated)."
         );
-        assert!(!role_error_text("VIPs", "service error", true).contains("no VIPs"));
+        assert!(!role_error_text(ChannelRole::Vips, "service error", true).contains("no VIPs"));
     }
 }
 
@@ -9228,6 +9562,24 @@ mod blocked_term_tests {
 }
 
 #[cfg(test)]
+mod chat_slow_mode_tests {
+    use super::helix_slow_wait_ms;
+
+    #[test]
+    fn only_a_slow_mode_refusal_returns_its_remaining_wait_or_the_room_interval() {
+        for code in ["slow_mode", "msg_slowmode"] {
+            let wait = |message| helix_slow_wait_ms(Some(code), message, || Some(30));
+            assert_eq!(wait(Some("You may send every 30 seconds. You can talk again in 4 seconds.")), Some(4000));
+            assert_eq!(wait(Some("Please wait 1 second.")), Some(1000));
+            assert_eq!(wait(Some("You may send every 30 seconds.")), Some(30000));
+            assert_eq!(wait(None), Some(30000));
+            assert_eq!(helix_slow_wait_ms(Some(code), None, || None), Some(0));
+        }
+        assert_eq!(helix_slow_wait_ms(Some("msg_duplicate"), Some("Wait 30 seconds."), || Some(30)), None);
+    }
+}
+
+#[cfg(test)]
 mod slot_tests {
     use super::*;
 
@@ -9588,5 +9940,37 @@ mod tag_stream_tests {
         });
         let err = custom_rewards_engine(&Client::new(), &base, "stale", "100").await.unwrap_err();
         assert!(matches!(err, RewardsError::Status(401, _)));
+    }
+
+    #[test]
+    fn role_from_badge_keys_classifies_historical_chatter_roles() {
+        assert_eq!(
+            role_from_badge_keys(&["subscriber/1".into()], "Streamer", "streamer"),
+            ChatterRole::Broadcaster
+        );
+        assert_eq!(
+            role_from_badge_keys(&["broadcaster/1".into()], "other", "streamer"),
+            ChatterRole::Broadcaster
+        );
+        assert_eq!(
+            role_from_badge_keys(&["moderator/1".into(), "vip/1".into()], "modguy", "streamer"),
+            ChatterRole::Moderator
+        );
+        assert_eq!(
+            role_from_badge_keys(&["lead_moderator/1".into()], "leadmod", "streamer"),
+            ChatterRole::Moderator
+        );
+        assert_eq!(
+            role_from_badge_keys(&["staff/1".into()], "twitchstaff", "streamer"),
+            ChatterRole::Moderator
+        );
+        assert_eq!(
+            role_from_badge_keys(&["vip/1".into(), "subscriber/6".into()], "vipuser", "streamer"),
+            ChatterRole::Vip
+        );
+        assert_eq!(
+            role_from_badge_keys(&["subscriber/12".into()], "viewer", "streamer"),
+            ChatterRole::Viewer
+        );
     }
 }

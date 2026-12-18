@@ -6,21 +6,15 @@ import { useAppStore } from '../stores/AppStore';
 import { getDisplayedName, getColorOverride } from '../utils/userChatOverrides';
 import { useNameColorAdjust } from '../hooks/useNameColor';
 import type { UserChatOverride } from '../types';
+import { useT } from '../i18n';
 
 interface MentionAutocompleteProps {
-  /** List of matching users to display */
   users: ChatUser[];
-  /** Currently selected index */
   selectedIndex: number;
-  /** Callback when a user is selected */
   onSelect: (user: ChatUser) => void;
-  /** Callback to change selected index */
   onSelectedIndexChange: (index: number) => void;
 }
 
-/**
- * Individual user item with paint styling
- */
 const MentionUserItem: React.FC<{
   user: ChatUser;
   isSelected: boolean;
@@ -34,7 +28,6 @@ const MentionUserItem: React.FC<{
   const adjustNameColor = useNameColorAdjust();
   const effectiveColor = adjustNameColor(getColorOverride(user.userId, overrides) ?? user.color);
 
-  // Compute paint style for the user's display name
   const nameStyle = useMemo(() => {
     if (user.paint) {
       return computePaintStyle(user.paint, effectiveColor);
@@ -45,7 +38,7 @@ const MentionUserItem: React.FC<{
   // Effective display label resolves to the user's nickname when one is set.
   // The @insertion still uses user.username, which Twitch IRC needs.
   const displayed = getDisplayedName(user.userId, user.displayName, overrides);
-  const showRealName = displayed.toLowerCase() !== user.username.toLowerCase();
+  const showRealName = displayed.replace(/^@+/, '').toLowerCase() !== user.username.replace(/^@+/, '').toLowerCase();
 
   return (
     <button
@@ -58,12 +51,10 @@ const MentionUserItem: React.FC<{
       onClick={onSelect}
       onMouseEnter={onHover}
     >
-      {/* Color indicator dot */}
       <span
         className="w-2 h-2 rounded-full flex-shrink-0"
         style={{ backgroundColor: effectiveColor || '#9147FF' }}
       />
-      {/* Display name with paint styling */}
       <span className="flex-1 min-w-0 truncate">
         <span
           className="font-semibold"
@@ -73,7 +64,7 @@ const MentionUserItem: React.FC<{
         </span>
         {showRealName && (
           <span className="text-textSecondary text-xs ml-1 opacity-70">
-            (@{user.username})
+            (@{user.username.replace(/^@+/, '')})
           </span>
         )}
       </span>
@@ -81,10 +72,6 @@ const MentionUserItem: React.FC<{
   );
 };
 
-/**
- * Floating autocomplete popup for @ mentions.
- * Shows matching users with keyboard navigation support.
- */
 const MentionAutocomplete: React.FC<MentionAutocompleteProps> = ({
   users,
   selectedIndex,
@@ -94,8 +81,8 @@ const MentionAutocomplete: React.FC<MentionAutocompleteProps> = ({
   const listRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const overrides = useAppStore((s) => s.settings.chat_customization?.user_overrides);
+  const t = useT();
 
-  // Scroll selected item into view
   useEffect(() => {
     const selectedItem = itemRefs.current[selectedIndex];
     if (selectedItem && listRef.current) {
@@ -103,7 +90,6 @@ const MentionAutocomplete: React.FC<MentionAutocompleteProps> = ({
     }
   }, [selectedIndex]);
 
-  // Reset refs when users change
   useEffect(() => {
     itemRefs.current = itemRefs.current.slice(0, users.length);
   }, [users.length]);
@@ -128,13 +114,11 @@ const MentionAutocomplete: React.FC<MentionAutocompleteProps> = ({
         marginBottom: '8px',
       }}
     >
-      {/* Header */}
       <div className="px-3 py-1.5 border-b border-white/[0.06]">
         <span className="text-[11px] font-semibold text-white/50 uppercase tracking-wider">
-          Mention User
+          {t('mention-autocomplete-header')}
         </span>
       </div>
-      {/* User list */}
       <div ref={listRef} className="p-1 max-h-[190px] overflow-y-auto custom-scrollbar">
         {users.map((user, index) => (
           <MentionUserItem

@@ -1,18 +1,14 @@
-// Overlay builder: the WYSIWYG design studio for the OBS chat overlay, the same
-// component in the desktop app (Settings > Stream Overlay) and on
-// streamnook.app/overlays. Left: controls. Right: a large scaled preview that
-// renders the SAME renderer the hosted overlay uses (OverlayChat) at the chosen
-// canvas size, so streamers see exactly how many chats fit and what viewers will
-// see. Multi-source: add Twitch/Kick/YouTube/TikTok channels and preview the
-// merged feed. Everything that differs between the app and the site comes from
-// the OverlayHost (./overlayHost); this file must never import Tauri.
+// Overlay builder: the design studio for the OBS chat overlay, shared by the
+// desktop app (Settings > Stream Overlay) and streamnook.app/overlays. Its preview
+// renders the same OverlayChat the hosted overlay uses. Everything that differs
+// between the app and the site comes from the OverlayHost (./overlayHost); this file must never import Tauri.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
-import { RotateCcw, RefreshCw, Link2, Plus, X, AlertTriangle, Play, Pause, Copy, Trash2, Pencil, Check, ChevronRight, LogIn, Download, Upload, Undo2, Redo2 } from 'lucide-react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import { RotateCcw, RefreshCw, Link2, Plus, X, AlertTriangle, Play, Pause, Copy, Trash2, Pencil, Check, ChevronRight, LogIn, Download, Upload, Undo2, Redo2, Info } from 'lucide-react';
 import { Tooltip } from '../../ui/Tooltip';
 import { Dropdown } from '../../ui/Dropdown';
-import { SettingsSection, SettingsRow, SettingsSubGroup, SegmentedSelect, SwitchList, sectionIdFromLabel, SETTINGS_REVEAL_EVENT } from '../../settings/_primitives';
+import { SettingsSection, SettingsRow, SettingsSubGroup, SegmentedSelect, SwitchList, sectionIdFromLabel, SETTINGS_REVEAL_EVENT, getPrimitiveTranslate, usePrimitiveLocale, usePrimitiveT, type PrimitiveTranslateFn } from '../../settings/_primitives';
 import SectionNav from '../../settings/SectionNav';
 import { SevenTVLogo } from '../../emotesets/SevenTVLogo';
 import streamNookLogo from '../../../assets/streamnook-logo.png';
@@ -27,6 +23,7 @@ import {
   EMOJI_STYLES,
   EVENT_CATEGORIES,
   EVENT_TEMPLATE_EXAMPLES,
+  EVENT_TEMPLATE_EXAMPLE_KEYS,
   EVENT_TEMPLATE_TOKENS,
   sampleContextFor,
   renderEventTemplate,
@@ -99,10 +96,53 @@ const OVERLAY_ID_KEY = 'sn_overlay_id_v1';
 // makes the calls: on desktop Rust holds the token, on the site the session
 // cookie proves the account.
 const PUBLISH_PATH = '/api/overlays';
-// The server refuses a style over OVERLAY_STYLE_MAX_CHARS; the long lists are
-// what get a style there.
-const TOO_LARGE_TO_SAVE = 'This overlay is too large to save. Remove some hidden phrases or command filters.';
 const SOURCE_PROVIDERS: ProviderId[] = ['twitch', 'kick', 'youtube', 'tiktok'];
+
+const listFormatters = new Map<string, Intl.ListFormat>();
+const formatPlatformList = (items: string[], locale: string): string => {
+  if (items.length <= 1) return items[0] ?? '';
+  if (typeof Intl === 'undefined' || !('ListFormat' in Intl)) return items.join(', ');
+  let fmt = listFormatters.get(locale);
+  if (!fmt) {
+    fmt = new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' });
+    listFormatters.set(locale, fmt);
+  }
+  return fmt.format(items);
+};
+
+const RICH_TOKEN = /<([a-zA-Z][\w-]*)>([\s\S]*?)<\/\1>/g;
+const RICH_SLOT = /\uE000(\d+)\uE001/g;
+
+function slotRichArgs<K extends string>(args: Record<K, string>): { slotted: Record<K, string>; values: string[] } {
+  const values: string[] = [];
+  const slotted = {} as Record<K, string>;
+  for (const [k, v] of Object.entries(args) as [K, string][]) {
+    slotted[k] = `\uE000${values.length}\uE001`;
+    values.push(v);
+  }
+  return { slotted, values };
+}
+
+function renderRichNodes(
+  message: string,
+  tags: Record<string, (content: ReactNode) => ReactNode>,
+  values: string[] = [],
+): ReactNode[] {
+  const put = (s: string) => (s.includes('\uE000') ? s.replace(RICH_SLOT, (_, i: string) => values[Number(i)] ?? '') : s);
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let index = 0;
+  for (const match of message.matchAll(RICH_TOKEN)) {
+    const start = match.index ?? 0;
+    if (start > last) nodes.push(put(message.slice(last, start)));
+    const render = tags[match[1]];
+    const inner = put(match[2]);
+    nodes.push(<Fragment key={`${match[1]}-${index++}`}>{render ? render(inner) : inner}</Fragment>);
+    last = start + match[0].length;
+  }
+  if (last < message.length) nodes.push(put(message.slice(last)));
+  return nodes;
+}
 
 function loadOverlayId(): string | null {
   try { return localStorage.getItem(OVERLAY_ID_KEY); } catch { return null; }
@@ -114,30 +154,40 @@ const PROVIDER_LABEL: Partial<Record<ProviderId, string>> = {
 };
 const providerLabel = (p: ProviderId): string => PROVIDER_LABEL[p] ?? p;
 
-// Marks a setting that only takes effect on certain platforms (avatars are a
-// YouTube/TikTok thing, first-time chatter signals are Twitch-only, and so on).
-// The source logos read at a glance and the tooltip spells it out, so a streamer
-// isn't left wondering why a toggle did nothing for their platform.
-const SourceScope = ({ sources }: { sources: ProviderId[] }) => (
-  <Tooltip content={`Only affects ${sources.map(providerLabel).join(' & ')}`}>
-    <span className="inline-flex items-center gap-1 opacity-60" aria-label={`Only affects ${sources.map(providerLabel).join(' and ')}`}>
-      {sources.map((p) => <ProviderIcon key={p} provider={p} size="0.95em" />)}
-    </span>
-  </Tooltip>
-);
+const SourceScope = ({ sources }: { sources: ProviderId[] }) => {
+  const pt = usePrimitiveT();
+  const locale = usePrimitiveLocale();
+  const platforms = formatPlatformList(sources.map(providerLabel), locale);
+  const text = pt('overlay-builder-only-affects', `Only affects ${platforms}`, { platforms });
+  return (
+    <Tooltip content={text}>
+      <span className="inline-flex items-center gap-1 opacity-60" aria-label={text}>
+        {sources.map((p) => <ProviderIcon key={p} provider={p} size="0.95em" />)}
+      </span>
+    </Tooltip>
+  );
+};
 
-const SIZE_PRESETS: { label: string; width: number; height: number }[] = [
-  { label: 'Standard', width: 400, height: 640 },
-  { label: 'Tall', width: 380, height: 1000 },
-  { label: 'Wide', width: 620, height: 520 },
-  { label: 'Full column', width: 380, height: 1440 },
-  // A low strip for laying chat over a gameplay scene without eating its height.
-  { label: 'Banner', width: 620, height: 160 },
+type SizePresetId = 'standard' | 'tall' | 'wide' | 'full-column' | 'banner';
+
+const SIZE_PRESETS: { id: SizePresetId; width: number; height: number }[] = [
+  { id: 'standard', width: 400, height: 640 },
+  { id: 'tall', width: 380, height: 1000 },
+  { id: 'wide', width: 620, height: 520 },
+  { id: 'full-column', width: 380, height: 1440 },
+  { id: 'banner', width: 620, height: 160 },
 ];
 
-// Whether a setting still holds its default. Compares arrays element-wise and
-// objects key-wise (order-independent), since several settings are lists or maps
-// whose identity changes on every edit even when the contents match.
+const sizePresetLabel = (id: SizePresetId, pt: PrimitiveTranslateFn): string => {
+  switch (id) {
+    case 'standard': return pt('overlay-builder-preset-standard', 'Standard');
+    case 'tall': return pt('overlay-builder-preset-tall', 'Tall');
+    case 'wide': return pt('overlay-builder-preset-wide', 'Wide');
+    case 'full-column': return pt('overlay-builder-preset-full-column', 'Full column');
+    case 'banner': return pt('overlay-builder-preset-banner', 'Banner');
+  }
+};
+
 const sameAsDefault = (a: unknown, b: unknown): boolean => {
   if (a === b) return true;
   if (Array.isArray(a) || Array.isArray(b)) {
@@ -153,13 +203,15 @@ const sameAsDefault = (a: unknown, b: unknown): boolean => {
   return false;
 };
 
-const SOURCE_PLACEHOLDER: Record<ProviderId, string> = {
-  twitch: 'Twitch login (e.g. sodapoppin)',
-  kick: 'Kick channel (e.g. trainwreckstv)',
-  youtube: 'YouTube channel or link (e.g. mrbeast)',
-  tiktok: 'TikTok @handle or LIVE link',
-  rumble: 'Rumble channel',
-  x: 'X handle',
+const sourcePlaceholder = (provider: ProviderId, pt: PrimitiveTranslateFn): string => {
+  switch (provider) {
+    case 'twitch': return pt('overlay-builder-placeholder-twitch', 'Twitch login (e.g. sodapoppin)');
+    case 'kick': return pt('overlay-builder-placeholder-kick', 'Kick channel (e.g. trainwreckstv)');
+    case 'youtube': return pt('overlay-builder-placeholder-youtube', 'YouTube channel or link (e.g. mrbeast)');
+    case 'tiktok': return pt('overlay-builder-placeholder-tiktok', 'TikTok @handle or LIVE link');
+    case 'rumble': return pt('overlay-builder-placeholder-rumble', 'Rumble channel');
+    case 'x': return pt('overlay-builder-placeholder-x', 'X handle');
+  }
 };
 
 const loadStyle = (): OverlayStyle => {
@@ -182,18 +234,15 @@ const loadSources = (): OverlaySource[] => {
   return [];
 };
 
-// ── Multi-overlay profiles ──────────────────────────────────────────────────
-// Each profile is its own published overlay: its own id (OBS link), style, and
-// sources — so a streamer can run e.g. a clean face-cam overlay and a loud
-// event-wall overlay side by side. The legacy single-overlay keys migrate into
-// profile 0 on first load, and keep tracking the ACTIVE profile so anything
-// still reading them sees the overlay currently being edited. The profile name
-// travels inside the published style (`profileName`) so a fresh machine
-// recovers names along with configs.
+// The legacy single-overlay keys migrate into profile 0 on first load and keep
+// tracking the ACTIVE profile so anything still reading them sees the overlay
+// being edited. The profile name travels inside the published style (`profileName`)
+// so a fresh machine recovers names along with configs.
 const PROFILES_KEY = 'sn_overlay_profiles_v1';
 const ACTIVE_PROFILE_KEY = 'sn_overlay_active_v1';
 
 function loadProfiles(): { profiles: OverlayProfile[]; active: number } {
+  const pt = getPrimitiveTranslate();
   try {
     const raw = localStorage.getItem(PROFILES_KEY);
     if (raw) {
@@ -203,9 +252,10 @@ function loadProfiles(): { profiles: OverlayProfile[]; active: number } {
         const profiles = parsed.map((p, i) => {
           const uid = typeof p?.uid === 'string' && p.uid && !usedUids.has(p.uid) ? p.uid : newProfileUid();
           usedUids.add(uid);
+          const count = i + 1;
           return {
             uid,
-            name: typeof p?.name === 'string' && p.name.trim() ? p.name : `Overlay ${i + 1}`,
+            name: typeof p?.name === 'string' && p.name.trim() ? p.name : pt('profile-sync-overlay-numbered', `Overlay ${count}`, { count }),
             id: typeof p?.id === 'string' && p.id ? p.id : null,
             version: typeof p?.version === 'string' && p.version ? p.version : null,
             style: clampOverlayStyle({ ...DEFAULT_OVERLAY_STYLE, ...(p?.style ?? {}) } as OverlayStyle),
@@ -228,9 +278,8 @@ function loadProfiles(): { profiles: OverlayProfile[]; active: number } {
       }
     }
   } catch { /* fall through to migration */ }
-  // First run on this build (or unreadable list): adopt the legacy keys.
   return {
-    profiles: [{ uid: newProfileUid(), name: 'Default', id: loadOverlayId(), version: null, style: loadStyle(), sources: loadSources() }],
+    profiles: [{ uid: newProfileUid(), name: pt('common-default', 'Default'), id: loadOverlayId(), version: null, style: loadStyle(), sources: loadSources() }],
     active: 0,
   };
 }
@@ -244,19 +293,15 @@ const Toggle = ({ enabled, onChange }: { enabled: boolean; onChange: () => void 
   </button>
 );
 
-// The value beside a slider, typable. At rest it reads exactly like the label it
-// replaced (same slot, font, tabular digits, right edge). The unit sits outside
-// the field, so the digits never move between rest, hover and editing, and the
-// padding that gives the hover and focus fill its room is taken back by negative
-// margins. Editing selects the bare number; Enter or leaving commits, Escape
-// puts it back, and anything that is not a number reverts. A word label ("No
-// limit") has no number to keep in place and edits as 0.
+// The unit sits outside the field so the digits never move between rest, hover
+// and editing. A word label ("No limit") has no number to keep in place and edits as 0.
 const SliderValue = ({
   value, min, max, step, scale = 1, onChange, format,
 }: {
   value: number; min: number; max: number; step: number; scale?: number;
   onChange: (v: number) => void; format?: (v: number) => string;
 }) => {
+  const pt = usePrimitiveT();
   const [draft, setDraft] = useState<string | null>(null);
   const skipCommit = useRef(false);
   const label = format ? format(value) : String(value);
@@ -275,7 +320,7 @@ const SliderValue = ({
         type="text"
         inputMode="decimal"
         spellCheck={false}
-        aria-label="Value"
+        aria-label={pt('overlay-builder-slider-value-aria', 'Value')}
         value={draft ?? number ?? label}
         onFocus={(e) => {
           const el = e.currentTarget;
@@ -298,7 +343,6 @@ const SliderValue = ({
         }}
         className="w-full min-w-0 p-0 border-0 bg-transparent text-right text-inherit cursor-text focus:outline-none"
       />
-      {/* The unit stays put while the number is edited, unless the label was a word. */}
       {number !== null && unit && <span aria-hidden="true" className="flex-shrink-0 whitespace-pre text-textSecondary">{unit}</span>}
     </label>
   );
@@ -326,8 +370,6 @@ const Slider = ({
 type SceneBg = 'scene' | 'checker' | 'dark' | 'light';
 
 const SCENE_STYLES: Record<SceneBg, CSSProperties> = {
-  // A soft "studio" backdrop so the overlay reads as sitting in a real scene,
-  // not floating in empty space. The faint grid is drawn by an overlaid element.
   scene: {
     background:
       'radial-gradient(120% 90% at 72% 12%, rgba(84,74,150,0.28), transparent 55%), radial-gradient(90% 80% at 12% 92%, rgba(29,158,117,0.18), transparent 55%), linear-gradient(160deg, #171a20, #0c0e12)',
@@ -343,21 +385,18 @@ const SCENE_STYLES: Record<SceneBg, CSSProperties> = {
   light: { background: 'linear-gradient(135deg, #dfe4ee, #c3ccdd)' },
 };
 
-// Appends a random chatter's message on a jittered timer so the preview reads
-// like a live chat. OverlayChat caps to what fits and animates each new row, so
-// this just grows the list (bounded) and lets the renderer do the rest.
 const SampleFlowFeed = ({ style }: { style: OverlayStyle }) => {
-  const [msgs, setMsgs] = useState<OverlayMessage[]>(() => seedFlowMessages(16));
+  const pt = usePrimitiveT();
+  const [msgs, setMsgs] = useState<OverlayMessage[]>(() => seedFlowMessages(16, pt));
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
-      setMsgs((prev) => [...prev, randomSampleMessage()].slice(-60));
-      // Jittered cadence so it feels organic, not metronomic.
+      setMsgs((prev) => [...prev, randomSampleMessage(pt)].slice(-60));
       timer = setTimeout(tick, 850 + Math.random() * 1700);
     };
     timer = setTimeout(tick, 600);
     return () => clearTimeout(timer);
-  }, []);
+  }, [pt]);
   return <OverlayChat messages={msgs} style={style} superSample={2} />;
 };
 
@@ -381,8 +420,6 @@ function useYouTubeSourceTitle(source: OverlaySource): string | null {
   return named && named.id === id ? named.title : null;
 }
 
-// A plain source row: platform + channel + remove. Blocking lives in the Filters
-// tab now (BlockRow), so this stays a clean list of where chat comes from.
 const SourceRow = ({ source, onRemove }: { source: OverlaySource; onRemove: () => void }) => {
   const title = useYouTubeSourceTitle(source);
   return (
@@ -396,11 +433,8 @@ const SourceRow = ({ source, onRemove }: { source: OverlaySource; onRemove: () =
   );
 };
 
-// The full token reference. Collapsed by default — it's a lookup table, not
-// something to read every visit. Each row leads with the value the token stands
-// in for, because a name plus a description still leaves you guessing what you'd
-// actually get; the example answers that outright.
 const TokenLegend = () => {
+  const pt = usePrimitiveT();
   const [open, setOpen] = useState(false);
   const groups = EVENT_TEMPLATE_TOKENS.reduce<Record<string, typeof EVENT_TEMPLATE_TOKENS>>((acc, t) => {
     (acc[t.group] ??= []).push(t);
@@ -414,33 +448,42 @@ const TokenLegend = () => {
         className="inline-flex items-center gap-1 text-[12px] text-textSecondary hover:text-textPrimary transition-colors"
       >
         <ChevronRight size={12} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
-        {open ? 'Hide' : 'Show'} every token and what it becomes
+        {open
+          ? pt('overlay-builder-tokens-hide', 'Hide every token and what it becomes')
+          : pt('overlay-builder-tokens-show', 'Show every token and what it becomes')}
       </button>
       {open && (
         <div className="mt-2.5 space-y-3">
           {Object.entries(groups).map(([group, items]) => (
             <div key={group}>
               <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-textMuted mb-1">
-                {group}
+                {pt(items[0].groupKey, group)}
               </div>
               <div className="space-y-1">
-                {items.map((t) => (
-                  <div key={t.token} className="text-[12px] leading-snug">
-                    <div className="flex items-baseline gap-1.5 flex-wrap">
-                      <code className="font-mono text-[11.5px] text-textPrimary">{`{${t.token}}`}</code>
-                      <span className="text-textMuted">becomes</span>
-                      <span className="text-textPrimary font-medium">{t.example}</span>
+                {items.map((item) => {
+                  const s = slotRichArgs({ token: `{${item.token}}`, example: item.example });
+                  return (
+                    <div key={item.token} className="text-[12px] leading-snug">
+                      <div className="flex items-baseline gap-1.5 flex-wrap">
+                        {renderRichNodes(
+                          pt('overlay-builder-token-becomes', `<code>${s.slotted.token}</code> <muted>becomes</muted> <example>${s.slotted.example}</example>`, s.slotted),
+                          {
+                            code: (c) => <code className="font-mono text-[11.5px] text-textPrimary">{c}</code>,
+                            muted: (c) => <span className="text-textMuted">{c}</span>,
+                            example: (c) => <span className="text-textPrimary font-medium">{c}</span>,
+                          },
+                          s.values,
+                        )}
+                      </div>
+                      <div className="text-textSecondary text-[11.5px]">{pt(item.labelKey, item.label)}</div>
                     </div>
-                    <div className="text-textSecondary text-[11.5px]">{t.label}</div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           ))}
           <p className="text-[11.5px] leading-relaxed text-textMuted">
-            Not every event carries every value. If an event is missing something your
-            text asks for, that one event keeps the platform's own message instead, so
-            nothing ever goes out with a gap where a number should be.
+            {pt('overlay-builder-tokens-fallback-note', "Not every event carries every value. If an event is missing something your text asks for, that one event keeps the platform's own message instead, so nothing ever goes out with a gap where a number should be.")}
           </p>
         </div>
       )}
@@ -448,10 +491,6 @@ const TokenLegend = () => {
   );
 };
 
-// Custom wording for one event category. Tokens are chips rather than something
-// to memorize: clicking one drops it at the cursor, and the line underneath shows
-// the sentence filled in with sample values so you can see what you're writing
-// before an event ever fires.
 const EventTemplateEditor = ({
   category,
   value,
@@ -461,11 +500,10 @@ const EventTemplateEditor = ({
   value: string;
   onChange: (next: string) => void;
 }) => {
+  const pt = usePrimitiveT();
   const inputRef = useRef<HTMLInputElement>(null);
   const tokens = CATEGORY_TEMPLATE_TOKENS[category];
 
-  // Insert at the caret, not the end — a token usually belongs mid-sentence, and
-  // appending would make every chip click a retype.
   const insert = (token: string) => {
     const el = inputRef.current;
     const chunk = `{${token}}`;
@@ -481,9 +519,7 @@ const EventTemplateEditor = ({
     });
   };
 
-  // What this text turns into, using the sample values from the legend. Typos are
-  // the thing worth catching here: a token that doesn't exist would silently make
-  // every real event fall back, so name it rather than just showing nothing.
+  // A token that doesn't exist would silently make every real event fall back, so it is named.
   const preview = (() => {
     const text = value.trim();
     if (!text) return null;
@@ -491,18 +527,27 @@ const EventTemplateEditor = ({
       .map((m) => m[1])
       .filter((name) => !EVENT_TEMPLATE_TOKENS.some((t) => t.token === name));
     if (unknown.length) {
-      return { error: `No such token: ${[...new Set(unknown)].map((u) => `{${u}}`).join(', ')}` };
+      const list = [...new Set(unknown)].map((u) => `{${u}}`).join(', ');
+      return { error: pt('overlay-builder-unknown-token', `No such token: ${list}`, { tokens: list }) };
     }
     const offered = new Set<string>(tokens);
     const foreign = [...text.matchAll(/\{([a-zA-Z]+)\}/g)]
       .map((m) => m[1])
       .filter((name) => !offered.has(name));
+    const uniqueForeign = [...new Set(foreign)];
+    const foreignList = uniqueForeign.map((f) => `{${f}}`).join(', ');
     return {
-      text: renderEventTemplate(text, sampleContextFor(category)) ?? text,
+      text: renderEventTemplate(text, sampleContextFor(category, pt)) ?? text,
       // A real token that this event type never carries: valid syntax, but it
       // would make every one of these events fall back to the platform message.
-      warn: foreign.length
-        ? `${[...new Set(foreign)].map((f) => `{${f}}`).join(', ')} isn't part of this event, so it would always fall back`
+      warn: uniqueForeign.length
+        ? pt(
+            'overlay-builder-foreign-token',
+            uniqueForeign.length === 1
+              ? `${foreignList} isn't part of this event, so it would always fall back`
+              : `${foreignList} aren't part of this event, so they would always fall back`,
+            { tokens: foreignList, count: uniqueForeign.length },
+          )
         : null,
     };
   })();
@@ -514,27 +559,40 @@ const EventTemplateEditor = ({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         maxLength={200}
-        placeholder={EVENT_TEMPLATE_EXAMPLES[category]}
+        placeholder={pt(EVENT_TEMPLATE_EXAMPLE_KEYS[category], EVENT_TEMPLATE_EXAMPLES[category])}
         className="w-full glass-input rounded-md px-2.5 py-1.5 text-[13px] text-textPrimary placeholder:text-textMuted"
       />
       {preview && (
         <div className="text-[12px] leading-snug">
           {preview.error ? (
             <span className="text-red-400">{preview.error}</span>
-          ) : (
-            <>
-              <span className="text-textMuted">Shows as </span>
-              <span className="text-textPrimary">{preview.text}</span>
-              {preview.warn && <div className="text-amber-400 mt-0.5">{preview.warn}</div>}
-            </>
-          )}
+          ) : (() => {
+            const s = slotRichArgs({ text: preview.text ?? '' });
+            return (
+              <>
+                {renderRichNodes(
+                  pt('overlay-builder-shows-as', `<muted>Shows as</muted> <value>${s.slotted.text}</value>`, s.slotted),
+                  {
+                    muted: (c) => <span className="text-textMuted">{c}</span>,
+                    value: (c) => <span className="text-textPrimary">{c}</span>,
+                  },
+                  s.values,
+                )}
+                {preview.warn && <div className="text-amber-400 mt-0.5">{preview.warn}</div>}
+              </>
+            );
+          })()}
         </div>
       )}
       <div className="flex flex-wrap gap-1.5">
         {tokens.map((t) => {
           const meta = EVENT_TEMPLATE_TOKENS.find((x) => x.token === t);
+          const metaLabel = meta ? pt(meta.labelKey, meta.label) : '';
           return (
-            <Tooltip key={t} content={meta ? `${meta.label}, becomes "${meta.example}"` : String(t)}>
+            <Tooltip
+              key={t}
+              content={meta ? pt('overlay-builder-token-tooltip', `${metaLabel}, becomes "${meta.example}"`, { label: metaLabel, example: meta.example }) : String(t)}
+            >
               <button
                 type="button"
                 onClick={() => insert(t)}
@@ -551,15 +609,13 @@ const EventTemplateEditor = ({
   );
 };
 
-// A per-source hidden-accounts editor (Filters tab). Renders as a flat SettingsRow
-// (channel as the row title, input + chips below) so it sits inline in the section
-// card instead of a nested box-in-box.
 const BlockRow = ({ source, blocked, onAddBlocked, onRemoveBlocked }: {
   source: OverlaySource;
   blocked: string[];
   onAddBlocked: (name: string) => void;
   onRemoveBlocked: (name: string) => void;
 }) => {
+  const pt = usePrimitiveT();
   const [val, setVal] = useState('');
   const add = () => { const n = val.trim(); if (n) { onAddBlocked(n); setVal(''); } };
   return (
@@ -571,17 +627,17 @@ const BlockRow = ({ source, blocked, onAddBlocked, onRemoveBlocked }: {
       ) as unknown as string}
     >
       <div className="space-y-2">
-        <label className="block text-[11px] text-textSecondary">Username or display name to hide</label>
+        <label className="block text-[11px] text-textSecondary">{pt('overlay-builder-hide-user-label', 'Username or display name to hide')}</label>
         <div className="flex items-center gap-2">
           <input
             value={val}
             onChange={(e) => setVal(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
-            placeholder="Type a name"
+            placeholder={pt('overlay-builder-hide-user-placeholder', 'Type a name')}
             className="flex-1 min-w-0 rounded-lg bg-glass border border-borderLight px-3 py-1.5 text-sm text-textPrimary placeholder:text-textMuted focus:outline-none focus:border-accent/60"
           />
           <button onClick={add} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium glass-input text-textPrimary flex-shrink-0">
-            <Plus size={14} /> Hide
+            <Plus size={14} /> {pt('common-hide', 'Hide')}
           </button>
         </div>
         {blocked.length > 0 && (
@@ -602,14 +658,12 @@ const BlockRow = ({ source, blocked, onAddBlocked, onRemoveBlocked }: {
 type CommandMode = 'prefix' | 'exact';
 type CommandFilter = { value: string; mode: CommandMode };
 
-// The command-filter list editor (Filters tab): pick Prefix (hide every command
-// starting with a character) or Exact (hide one specific command), type it, and
-// it's added as a labeled, removable chip. No guessing — you choose the mode.
 const CommandFilterEditor = ({ filters, onAdd, onRemove }: {
   filters: CommandFilter[];
   onAdd: (value: string, mode: CommandMode) => void;
   onRemove: (value: string, mode: CommandMode) => void;
 }) => {
+  const pt = usePrimitiveT();
   const [val, setVal] = useState('');
   const [mode, setMode] = useState<CommandMode>('prefix');
   const add = () => { const t = val.trim(); if (t) { onAdd(t, mode); setVal(''); } };
@@ -620,18 +674,22 @@ const CommandFilterEditor = ({ filters, onAdd, onRemove }: {
         onChange={setMode}
         options={[{ value: 'prefix', label: 'Prefix' }, { value: 'exact', label: 'Exact command' }]}
       />
-      <label className="block text-[11px] text-textSecondary">{mode === 'prefix' ? 'Prefix character' : 'Command to hide'}</label>
+      <label className="block text-[11px] text-textSecondary">
+        {mode === 'prefix'
+          ? pt('overlay-builder-command-prefix-label', 'Prefix character')
+          : pt('overlay-builder-command-exact-label', 'Command to hide')}
+      </label>
       <div className="flex items-center gap-2">
         <input
           value={val}
           onChange={(e) => setVal(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
           maxLength={OVERLAY_TEXT_ENTRY_MAX}
-          placeholder={mode === 'prefix' ? '! or #' : '!title'}
+          placeholder={mode === 'prefix' ? pt('overlay-builder-command-prefix-placeholder', '! or #') : '!title'}
           className="flex-1 min-w-0 rounded-lg bg-glass border border-borderLight px-3 py-1.5 text-sm text-textPrimary placeholder:text-textMuted focus:outline-none focus:border-accent/60"
         />
         <button onClick={add} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium glass-input text-textPrimary flex-shrink-0">
-          <Plus size={14} /> Add
+          <Plus size={14} /> {pt('common-add', 'Add')}
         </button>
       </div>
       {filters.length > 0 && (
@@ -639,26 +697,32 @@ const CommandFilterEditor = ({ filters, onAdd, onRemove }: {
           {filters.filter((f) => f?.value).map((f, i) => (
             <span key={`${f.mode}:${f.value}:${i}`} className="inline-flex items-center gap-1.5 rounded-lg bg-glass px-3 py-1 text-[13px]">
               <span className="font-medium text-textPrimary">{f.value}</span>
-              <span className="text-textMuted">{f.mode === 'prefix' ? 'all commands' : 'exact'}</span>
+              <span className="text-textMuted">
+                {f.mode === 'prefix'
+                  ? pt('overlay-builder-command-all-tag', 'all commands')
+                  : pt('overlay-builder-command-exact-tag', 'exact')}
+              </span>
               <button onClick={() => onRemove(f.value, f.mode)} className="text-textSecondary hover:text-textPrimary"><X size={14} /></button>
             </span>
           ))}
         </div>
       )}
       <p className="text-[12px] leading-relaxed text-textMuted">
-        <span className="text-textSecondary">Prefix</span> hides every command starting with that character. <span className="text-textSecondary">Exact command</span> hides only that one.
+        {renderRichNodes(
+          pt('overlay-builder-command-help', '<b>Prefix</b> hides every command starting with that character. <b>Exact command</b> hides only that one.'),
+          { b: (c) => <span className="text-textSecondary">{c}</span> },
+        )}
       </p>
     </div>
   );
 };
 
-// Word/phrase blocklist editor (Filters tab): type a phrase, it's added as a
-// removable chip. Matching is case-insensitive substring, done in the renderer.
 const PhraseEditor = ({ phrases, onAdd, onRemove }: {
   phrases: string[];
   onAdd: (value: string) => void;
   onRemove: (value: string) => void;
 }) => {
+  const pt = usePrimitiveT();
   const [val, setVal] = useState('');
   const add = () => { const t = val.trim(); if (t) { onAdd(t); setVal(''); } };
   return (
@@ -669,11 +733,11 @@ const PhraseEditor = ({ phrases, onAdd, onRemove }: {
           onChange={(e) => setVal(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
           maxLength={OVERLAY_TEXT_ENTRY_MAX}
-          placeholder="Word or phrase to hide"
+          placeholder={pt('overlay-builder-phrase-placeholder', 'Word or phrase to hide')}
           className="flex-1 min-w-0 rounded-lg bg-glass border border-borderLight px-3 py-1.5 text-sm text-textPrimary placeholder:text-textMuted focus:outline-none focus:border-accent/60"
         />
         <button onClick={add} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium glass-input text-textPrimary flex-shrink-0">
-          <Plus size={14} /> Add
+          <Plus size={14} /> {pt('common-add', 'Add')}
         </button>
       </div>
       {phrases.length > 0 && (
@@ -692,14 +756,10 @@ const PhraseEditor = ({ phrases, onAdd, onRemove }: {
 
 const sourceKey = (s: OverlaySource) => `${s.provider}:${s.channel.toLowerCase()}`;
 
-// Sentinel dropdown value + starter for the custom-font option, and a helper to
-// pull the bare family name out of a font-family string for the text input.
 const CUSTOM_FONT = '__custom__';
 const CUSTOM_FONT_STARTER = "'Poppins', sans-serif";
 const primaryFamilyName = (ff: string) => (ff || '').split(',')[0].trim().replace(/^["']|["']$/g, '');
 
-// Overlay files where the host has no file dialogs of its own (the web
-// builder): a browser download, and the browser's file picker.
 const downloadOverlayFile = (name: string, style: OverlayStyle): string => {
   const fileName = overlayFileName(name);
   const url = URL.createObjectURL(new Blob([buildOverlayFile(name, style)], { type: 'application/json' }));
@@ -715,8 +775,6 @@ const downloadOverlayFile = (name: string, style: OverlayStyle): string => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return fileName;
 };
-// Settles exactly once: the chosen file (checked), null when the streamer
-// cancelled, or an Error whose message is a line for the builder.
 const pickOverlayFileInBrowser = (): Promise<ImportedOverlayFile | null> =>
   new Promise((resolve, reject) => {
     const input = document.createElement('input');
@@ -744,10 +802,9 @@ const pickOverlayFileInBrowser = (): Promise<ImportedOverlayFile | null> =>
       const file = input.files?.[0];
       if (!file) return finish(() => resolve(null));
       if (file.size > MAX_OVERLAY_FILE_BYTES) {
-        return finish(() => reject(new Error('That file is too large to be an overlay file.')));
+        const pt = getPrimitiveTranslate();
+        return finish(() => reject(new Error(pt('profile-sync-file-too-large', 'That file is too large to be an overlay file.'))));
       }
-      // parseOverlayFile throws a builder line for anything that is not an
-      // overlay file; chained this way the throw rejects the picker.
       const read = file.text().then(parseOverlayFile);
       finish(() => read.then(resolve, reject));
     });
@@ -756,20 +813,15 @@ const pickOverlayFileInBrowser = (): Promise<ImportedOverlayFile | null> =>
     input.click();
   });
 
-// A few sample emoji shown in the Emoji-style dropdown so users can compare vendor
-// styles at a glance. Built from codepoints (no literal emoji in source).
 const EMOJI_SAMPLES = [0x1f600, 0x1f602, 0x1f60d].map((cp) => ({
   cp: cp.toString(16),
   char: String.fromCodePoint(cp),
 }));
 
-// What one undo step puts back: the look, the sources and the name.
 type OverlayEdit = { style: OverlayStyle; sources: OverlaySource[]; name: string };
 // Every overlay's undo history, by uid. Module-level so it outlives the editor:
 // closing the builder and opening it again keeps it for the session.
 const editHistory = new EditHistory<OverlayEdit>();
-// Cmd on Apple keyboards, Ctrl everywhere else. A user-agent test, so the site
-// runs it too.
 const MAC_KEYS = typeof navigator !== 'undefined' && /Macintosh|Mac OS X|iPhone|iPad|iPod/.test(navigator.userAgent);
 const MOD_KEY = MAC_KEYS ? 'Cmd' : 'Ctrl';
 // Fields that own Ctrl+Z: their own text undo keeps working there.
@@ -780,20 +832,17 @@ const isTextEntry = (target: EventTarget | null): boolean => {
   return target instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(target.type);
 };
 
-// The section the tabbed builder last showed, so a return visit opens there.
 const SECTION_TAB_KEY = 'sn_overlay_builder_section';
 // The narrowest builder that tabs: the rail and 520 px of settings (712 px,
 // the grid's floor for that column), a 24 px gap and the 340 px preview.
 const TABS_MIN_W = 712 + 24 + 340;
 
 const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
+  const pt = usePrimitiveT();
   const host = useOverlayHost();
   const apiRequest = host.request;
-  // Tabbed (sectionTabs, once the builder itself is TABS_MIN_W wide): the rail
-  // picks the one section shown, so the pane is as long as that section instead
-  // of all ten. Narrower, every section shows and the rail jumps between them.
-  // Measured on the builder, not the window: in the app it sits beside the
-  // Settings menu, on the site it has the page.
+  // Width is measured on the builder, not the window: in the app it sits beside
+  // the Settings menu, on the site it has the page.
   const rootRef = useRef<HTMLDivElement>(null);
   const [rootW, setRootW] = useState(0);
   useLayoutEffect(() => {
@@ -823,14 +872,11 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
   };
   const tabPane = (label: string) =>
     tabbed && sectionIdFromLabel(label) !== sectionTab ? 'hidden' : undefined;
-  // A remembered section that no longer exists would leave the tab empty.
   useEffect(() => {
     if (sectionTabs && !controlsRef.current?.querySelector(`#${CSS.escape(sectionTab)}`)) {
       setSectionTab(sectionIdFromLabel('Sources'));
     }
   }, [sectionTabs, sectionTab]);
-  // A settings search or deep link landing in a closed tab opens it; the jump
-  // measures again on the next frame.
   useEffect(() => {
     const el = controlsRef.current;
     if (!el || !sectionTabs) return;
@@ -841,20 +887,13 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     el.addEventListener(SETTINGS_REVEAL_EVENT, onReveal);
     return () => el.removeEventListener(SETTINGS_REVEAL_EVENT, onReveal);
   });
-  // One load, shared by every initializer below (useState initials only read on
-  // the first render, so the snapshot never goes stale).
   const initial = useMemo(loadProfiles, []);
   const [profiles, setProfiles] = useState<OverlayProfile[]>(initial.profiles);
   const [activeIdx, setActiveIdx] = useState(initial.active);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  // No pinned/unpinned state any more. The switcher is a CARD now, so it is
-  // the same object whether it is resting in the page or holding the top of
-  // the scroller, and there is nothing to fade in. The sentinel and its
-  // IntersectionObserver existed only to drive the old veil's opacity.
   const [style, setStyle] = useState<OverlayStyle>(initial.profiles[initial.active].style);
-  // Reset-everything is armed by a first click and disarms on its own.
   const [resetArmed, setResetArmed] = useState(false);
   useEffect(() => {
     if (!resetArmed) return;
@@ -862,11 +901,8 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     return () => clearTimeout(t);
   }, [resetArmed]);
   const [flow, setFlow] = useState(false);
-  // The last edited setting whose sample sits above the visible tail (the giant
-  // emote, a YouTube avatar). The static sample brings that row into view, and
-  // keeps it there until another such setting is edited.
   const [sampleFocus, setSampleFocus] = useState<string | null>(null);
-  const sampleFeed = useMemo(() => samplesFocusing(sampleFocus), [sampleFocus]);
+  const sampleFeed = useMemo(() => samplesFocusing(sampleFocus, pt), [sampleFocus, pt]);
   const [sources, setSources] = useState<OverlaySource[]>(initial.profiles[initial.active].sources);
   const [sceneBg, setSceneBg] = useState<SceneBg>('scene');
   const [previewMode, setPreviewMode] = useState<'sample' | 'live'>('sample');
@@ -874,30 +910,20 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
   const [addProvider, setAddProvider] = useState<ProviderId>('twitch');
   const [addChannel, setAddChannel] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
-  // Set while an input is looked up (a legacy YouTube link, or a Kick name with
-  // two spellings), so Add can't double-fire.
   const [addBusy, setAddBusy] = useState(false);
   const [publishState, setPublishState] = useState<'idle' | 'publishing' | 'done' | 'error'>('idle');
   const [publishError, setPublishError] = useState<string | null>(null);
   const [publishedUrl, setPublishedUrl] = useState<string | null>(
     initial.profiles[initial.active].id ? `https://streamnook.app/overlay/${initial.profiles[initial.active].id}` : null,
   );
-  // The ACTIVE profile's published id; re-publish updates the same link.
   const overlayIdRef = useRef<string | null>(initial.profiles[initial.active].id);
   // Which profile the editor is showing, by stable uid. Publish requests never
   // read this (they build from their render closure); a response consults it to
   // decide whether the editor is still on the profile the push was for.
   const activeUidRef = useRef<string>(initial.profiles[initial.active].uid);
 
-  // ── Undo and redo ─────────────────────────────────────────────────────────
-  // An undo sets style and sources exactly like an edit, so the effects below
-  // mirror it into the profile and auto-save it to a published overlay's link
-  // the same way (or not at all, when it lands back on the saved copy), and a
-  // draft stays a draft.
-  //
-  // What the editor showed after the last change, so the next change is
-  // recorded with the state it replaced. Loading an overlay and undoing set
-  // this first, so neither is recorded as an edit. `snap` is filled lazily.
+  // Loading an overlay and undoing set this first, so neither is recorded as an
+  // edit. `snap` is filled lazily.
   const shownRef = useRef<{ uid: string; edit: OverlayEdit; snap: string | null }>({
     uid: initial.profiles[initial.active].uid,
     edit: {
@@ -916,10 +942,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     setCanRedo(editHistory.canRedo(activeUidRef.current));
   };
 
-  // The scaled stage measures its own width so the overlay canvas fits the pane
-  // at true proportions (scaled down when the canvas is wider than the pane).
   const stageWrapRef = useRef<HTMLDivElement>(null);
-  // The controls column: the section rail lists and follows its sections.
   const controlsRef = useRef<HTMLDivElement>(null);
   const [stageW, setStageW] = useState(360);
   useLayoutEffect(() => {
@@ -937,8 +960,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // Cap the stage to the available viewport height so a tall overlay scales down
-  // to fit instead of clipping into the settings window.
   const [viewportH, setViewportH] = useState(() => (typeof window !== 'undefined' ? window.innerHeight : 900));
   useEffect(() => {
     const onResize = () => setViewportH(window.innerHeight);
@@ -946,15 +967,11 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     return () => window.removeEventListener('resize', onResize);
   }, []);
   const maxStageH = Math.max(340, viewportH - 240);
-  // Leave an inset around the canvas so it sits framed inside the scene, not edge to edge.
   const STAGE_PAD = 44;
   const scale = Math.min(1, (stageW - STAGE_PAD) / style.width, (maxStageH - STAGE_PAD) / style.height);
-  // Tabbed, the stage is the canvas plus its frame rather than a fixed 620 px
-  // pane around it, so a 400 px wide overlay no longer sits in 220 px of empty
-  // scene and the settings get that width back. The grid reads the width; it
-  // holds while a pointer is down, since a Width drag would otherwise resize
-  // the settings column, and the slider being dragged with it. Never under
-  // the 552 px the preview toolbar needs to stay on one line.
+  // The fit width holds while a pointer is down, since a Width drag would
+  // otherwise resize the settings column and the slider being dragged with it.
+  // Never under the 552 px the preview toolbar needs to stay on one line.
   const previewFitW = Math.max(552, Math.round(style.width * Math.min(1, (maxStageH - STAGE_PAD) / style.height)) + STAGE_PAD);
   const stageH = tabbed ? Math.min(maxStageH, Math.round(style.height * scale) + STAGE_PAD) : maxStageH;
   const [heldFitW, setHeldFitW] = useState(previewFitW);
@@ -973,11 +990,8 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     };
   }, []);
 
-  // The name of the overlay being edited. It rides in the published style, so
-  // a rename is an edit like any other: an undo step and a save.
   const activeName = profiles.find((p) => p.uid === activeUidRef.current)?.name ?? '';
 
-  // Record every change to the overlay being edited as an undo step.
   useEffect(() => {
     const uid = activeUidRef.current;
     const shown = shownRef.current;
@@ -986,18 +1000,14 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     const edit = { style, sources, name: activeName };
     const snap = profileSaveSnapshot(edit);
     shownRef.current = { uid, edit, snap };
-    // Another overlay was loaded, or a change that changed nothing.
     if (shown.uid !== uid) return;
     if ((shown.snap ?? profileSaveSnapshot(was)) === snap) return;
     editHistory.record(uid, was, Date.now(), pointerHeldRef.current);
     refreshHistory();
   }, [style, sources, activeName]);
 
-  // The working state (style/sources/id) IS the active profile: mirror every
-  // change into the profiles list, and keep writing the legacy single-overlay
-  // keys so anything still reading them sees the overlay being edited. Matched
-  // by uid, not position, so a list that changed under the editor (an import
-  // landing while the account list refreshes) can never take another
+  // Matched by uid, not position, so a list that changed under the editor (an
+  // import landing while the account list refreshes) can never take another
   // overlay's look.
   useEffect(() => {
     setProfiles((list) =>
@@ -1021,10 +1031,8 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     if (hasSampleFocus(key)) setSampleFocus(key);
   };
 
-  // Per-row reset. Returns undefined while every key it covers still matches the
-  // StreamNook default, so SettingsRow shows nothing — the icon appearing IS the
-  // "you changed this" signal. Takes every key a row controls so a row with more
-  // than one control resets as a unit.
+  // Undefined while every key still matches the default, so SettingsRow shows no
+  // reset icon: its appearing is the "you changed this" signal.
   const resetFor = (...keys: (keyof OverlayStyle)[]) => {
     if (keys.every((k) => sameAsDefault(style[k], DEFAULT_OVERLAY_STYLE[k]))) return undefined;
     return () =>
@@ -1035,7 +1043,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
       });
   };
 
-  // Per-source event hide, keyed `provider:category`.
   const toggleProviderEvent = (key: string) =>
     setStyle((s) => {
       const hidden = s.hiddenProviderEvents ?? [];
@@ -1067,19 +1074,16 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
   const addSource = async () => {
     const raw = addChannel.trim();
     if (!raw || addBusy) return;
-    // A pasted link names its own platform, whatever the dropdown shows, so a
-    // kick.com link typed with Twitch selected still adds the Kick channel. The
-    // dropdown follows so the row that appears matches what it says.
+    // A pasted link names its own platform, whatever the dropdown shows.
     const linked = linkPlatformOf(raw);
     const provider = linked ?? addProvider;
     if (linked && linked !== addProvider) setAddProvider(linked);
-    // Resolve the input to what each provider actually connects by. The dropdown
-    // has already named the platform, so a typed handle is safe to accept here
-    // (MultiChat's add box takes links only, because its bare words are Twitch).
+    // The dropdown has already named the platform, so a typed handle is safe to
+    // accept here (MultiChat's add box takes links only, because its bare words are Twitch).
     let channel: string | null;
     if (provider === 'youtube') {
       channel = parseYouTubeIdentifier(raw);
-      if (!channel) { setAddError('Enter a YouTube @handle, channel link, or live video link.'); return; }
+      if (!channel) { setAddError(pt('overlay-builder-error-youtube', 'Enter a YouTube @handle, channel link, or live video link.')); return; }
       if (isYouTubeLegacyPath(channel)) {
         // A /c/ or /user/ link names no channel until YouTube says which.
         setAddBusy(true);
@@ -1094,12 +1098,10 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
       }
     } else if (provider === 'tiktok') {
       channel = parseTikTokIdentifier(raw);
-      if (!channel) { setAddError('Enter a TikTok @handle or LIVE link.'); return; }
+      if (!channel) { setAddError(pt('overlay-builder-error-tiktok', 'Enter a TikTok @handle or LIVE link.')); return; }
     } else if (provider === 'kick') {
-      // Cleaned the way MultiChat cleans it, then looked up when a typed
-      // "some_name" could be some-name on Kick.
       channel = kickSlugFromInput(raw);
-      if (!channel) { setAddError('Enter a Kick channel name or link.'); return; }
+      if (!channel) { setAddError(pt('overlay-builder-error-kick', 'Enter a Kick channel name or link.')); return; }
       if (kickSlugHasTwoSpellings(channel)) {
         setAddBusy(true);
         try {
@@ -1112,9 +1114,8 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
         }
       }
     } else {
-      // A Twitch login, typed or read off a pasted channel link.
       channel = parseTwitchLink(raw) ?? raw.replace(/^#/, '').toLowerCase();
-      if (!isTwitchLogin(channel)) { setAddError('Enter a Twitch channel name or link.'); return; }
+      if (!isTwitchLogin(channel)) { setAddError(pt('overlay-builder-error-twitch', 'Enter a Twitch channel name or link.')); return; }
     }
     setAddError(null);
     const chan = channel;
@@ -1130,7 +1131,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
 
   const removeSource = (src: OverlaySource) => {
     setSources((list) => list.filter((s) => !(s.provider === src.provider && s.channel === src.channel)));
-    // Drop that source's blocklist so removed sources don't leave orphan entries.
     setStyle((st) => {
       const key = sourceKey(src);
       if (!st.blockedUsers?.[key]) return st;
@@ -1176,7 +1176,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
   const removeCommandFilter = (value: string, mode: 'prefix' | 'exact') =>
     setStyle((s) => ({ ...s, commandFilters: (s.commandFilters ?? []).filter((x) => !(x.value === value && x.mode === mode)) }));
 
-  // ── Saving ────────────────────────────────────────────────────────────────
   // A published overlay belongs to the Twitch account and may be open in the app
   // and on the site at once. Each save carries the version it last saw; the
   // server refuses one made on top of a newer version (409) or to an overlay
@@ -1194,8 +1193,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
   const idsRef = useRef(new Map<string, string>());
   const inFlightRef = useRef(new Set<string>());
   const againRef = useRef(new Map<string, OverlayProfile>());
-  // The debounced auto-save, holding exactly what it will send, so switching
-  // overlays or closing the builder can send it now instead of dropping it.
   const pendingSaveRef = useRef<{ timer: ReturnType<typeof setTimeout>; profile: OverlayProfile } | null>(null);
   // Each overlay's look and sources as last saved or loaded (by uid). Loading
   // an overlay (on open, on switch, or a newer copy from the account) changes
@@ -1208,32 +1205,28 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
   useEffect(() => {
     profilesRef.current = profiles;
   }, [profiles]);
-  // The list position follows the overlay being edited (by uid), so the picker
-  // and the per-overlay actions point at it even after the list moved under it.
   useEffect(() => {
     const i = profiles.findIndex((p) => p.uid === activeUidRef.current);
     if (i >= 0 && i !== activeIdx) setActiveIdx(i);
   }, [profiles, activeIdx]);
-  // A line under the publish controls when the account's copy replaced this one.
   const [notice, setNotice] = useState<string | null>(null);
-  // The notice a failed auto-save put up, so the next save that lands can take
-  // it down again.
   const saveFailNoticeRef = useRef<string | null>(null);
 
-  const saveError = (err?: string, status?: number): string =>
-    err === 'unauthenticated' ? 'Sign in to Twitch to publish an overlay.'
-      : err === 'no_channels' ? 'Add at least one source first.'
-        : err === 'overlay_limit' ? 'Overlay limit reached (10 per account). Delete one you no longer use first.'
-          : err === 'style_too_large' ? TOO_LARGE_TO_SAVE
-            : `Publish failed (${err || status}).`;
+  // The server refuses a style over OVERLAY_STYLE_MAX_CHARS; the long lists are
+  // what get a style there.
+  const tooLargeToSave = pt('overlay-builder-too-large-to-save', 'This overlay is too large to save. Remove some hidden phrases or command filters.');
 
-  // Save one overlay. `copy` = the manual publish action (copies the OBS link and
-  // shows state); auto-save passes false to update the same link silently, so the
-  // published overlay always mirrors the builder.
+  const saveError = (err?: string, status?: number): string =>
+    err === 'unauthenticated' ? pt('overlay-builder-err-unauthenticated', 'Sign in to Twitch to publish an overlay.')
+      : err === 'no_channels' ? pt('overlay-builder-err-no-channels', 'Add at least one source first.')
+        : err === 'overlay_limit' ? pt('overlay-builder-err-limit', 'Overlay limit reached (10 per account). Delete one you no longer use first.')
+          : err === 'style_too_large' ? tooLargeToSave
+            : pt('overlay-builder-err-publish-detail', `Publish failed (${err || status}).`, { detail: String(err || status) });
+
   const pushProfile = async (forProfile: OverlayProfile, copy: boolean) => {
     const forUid = forProfile.uid;
     if (forProfile.sources.length === 0) {
-      if (copy) { setPublishError('Add at least one source first.'); setPublishState('error'); }
+      if (copy) { setPublishError(pt('overlay-builder-err-no-channels', 'Add at least one source first.')); setPublishState('error'); }
       return;
     }
     if (inFlightRef.current.has(forUid)) {
@@ -1246,7 +1239,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
       // The name rides inside the style so the other surfaces show it. A style
       // the server would refuse is not sent at all.
       const sentStyle = { ...forProfile.style, profileName: forProfile.name };
-      if (overlayStyleTooLarge(sentStyle)) throw new Error(TOO_LARGE_TO_SAVE);
+      if (overlayStyleTooLarge(sentStyle)) throw new Error(tooLargeToSave);
       // Always `create`: an unusable id mints a fresh overlay rather than folding
       // this one into another overlay on the account.
       const res = await apiRequest('POST', PUBLISH_PATH, undefined, {
@@ -1259,18 +1252,16 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
       if (res.status === 409) {
         const body = res.json<{ error?: string; overlay?: ServerOverlay }>();
         if (body?.error === 'conflict' && body.overlay) {
-          // Saved elsewhere since this copy was loaded: show the account's copy.
           const theirs = profileFromServer(body.overlay, forProfile.name, forUid);
           if (theirs) {
             againRef.current.delete(forUid);
-            // Its history was made on a copy that no longer exists.
             editHistory.forget(forUid);
             versionsRef.current.set(forUid, theirs.version);
             savedSnapshotsRef.current.set(forUid, profileSaveSnapshot(theirs));
             setProfiles((list) => list.map((p) => (p.uid === forUid ? theirs : p)));
             if (activeUidRef.current === forUid) {
               applyProfile(theirs);
-              setNotice('This overlay was changed on another device, so it now shows that version.');
+              setNotice(pt('overlay-builder-notice-conflict', 'This overlay was changed on another device, so it now shows that version.'));
             }
             return;
           }
@@ -1278,19 +1269,16 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
         throw new Error(saveError(body?.error, res.status));
       }
       if (res.status === 410) {
-        // Deleted elsewhere. It stays deleted; take it out of this list.
         againRef.current.delete(forUid);
-        dropProfile(forUid, `"${forProfile.name}" was deleted on another device.`);
+        dropProfile(forUid, pt('overlay-builder-notice-deleted-elsewhere', `"${forProfile.name}" was deleted on another device.`, { name: forProfile.name }));
         return;
       }
       if (!res.ok) throw new Error(saveError(res.json<{ error?: string }>()?.error, res.status));
       const data = res.json<{ id: string; url: string; updated_at?: string }>();
-      if (!data?.id || !data?.url) throw new Error('Publish failed (bad reply).');
+      if (!data?.id || !data?.url) throw new Error(pt('overlay-builder-err-bad-reply', 'Publish failed (bad reply).'));
       versionsRef.current.set(forUid, data.updated_at ?? null);
       idsRef.current.set(forUid, data.id);
       savedSnapshotsRef.current.set(forUid, profileSaveSnapshot(forProfile));
-      // Stamp the id and version onto the overlay this save was for, and strip
-      // the id from any other entry that claims the same overlay.
       setProfiles((list) =>
         list.map((p) =>
           p.uid === forUid
@@ -1302,7 +1290,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
         overlayIdRef.current = data.id;
         try { localStorage.setItem(OVERLAY_ID_KEY, data.id); } catch { /* ignore */ }
         setPublishedUrl(data.url);
-        // A save went through, so an earlier failed auto-save's line is stale.
         const stale = saveFailNoticeRef.current;
         if (stale) {
           saveFailNoticeRef.current = null;
@@ -1313,19 +1300,17 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
           setPublishState('done');
         }
       } else if (copy) {
-        // Finished after the user switched away; don't paint result state onto
-        // the overlay now on screen.
         setPublishState('idle');
       }
     } catch (e) {
-      const message = e instanceof Error ? e.message : 'Publish failed.';
+      const message = e instanceof Error ? e.message : pt('overlay-builder-err-publish-generic', 'Publish failed.');
       if (copy && activeUidRef.current === forUid) {
         setPublishError(message);
         setPublishState('error');
       } else if (!copy && activeUidRef.current === forUid) {
-        // An auto-save that fails would otherwise leave OBS behind the builder
-        // without a word.
-        const line = message === TOO_LARGE_TO_SAVE ? message : `Your latest change did not reach the OBS link. ${message}`;
+        const line = message === tooLargeToSave
+          ? message
+          : pt('overlay-builder-notice-autosave-failed', `Your latest change did not reach the OBS link. ${message}`, { message });
         saveFailNoticeRef.current = line;
         setNotice(line);
       }
@@ -1338,7 +1323,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
       }
     }
   };
-  // Timers and the flush-on-close path call the latest pushProfile.
   const pushProfileRef = useRef(pushProfile);
   useEffect(() => {
     pushProfileRef.current = pushProfile;
@@ -1358,8 +1342,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
   };
 
   const publish = () => {
-    // The link is the one thing that needs an account. Signing in keeps the
-    // draft, so the viewer publishes it right after.
     if (!host.accountId) {
       host.signIn();
       return;
@@ -1370,17 +1352,12 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     void pushProfile({ ...p, style, sources }, true);
   };
 
-  // Keep the published link a LIVE MIRROR of the builder: once published, save
-  // any style/source change (debounced), so the streamer never has to re-copy.
   useEffect(() => {
-    // The overlay being edited, by uid: auto-save never sends this look to
-    // another overlay's link, even if the list moved under the editor.
+    // By uid: auto-save never sends this look to another overlay's link, even
+    // if the list moved under the editor.
     const p = profiles.find((x) => x.uid === activeUidRef.current);
     if (!p) return;
     const profile = { ...p, style, sources };
-    // Only a real edit to a published overlay saves: its look, sources or name
-    // differ from what it last saved or loaded. An edit put back before the
-    // debounce sends nothing, and a draft never sends.
     if (!overlayNeedsSave(profile, savedSnapshotsRef.current.get(p.uid))) {
       if (pendingSaveRef.current?.profile.uid === p.uid) {
         clearTimeout(pendingSaveRef.current.timer);
@@ -1396,16 +1373,13 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     pendingSaveRef.current = { timer, profile };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [style, sources, activeName]);
-  // Closing the builder sends an edit still waiting on its debounce.
   useEffect(() => () => flushPendingSave(), []);
 
-  // Load an overlay's saved state into the working editor state.
   const applyProfile = (p: OverlayProfile) => {
     savedSnapshotsRef.current.set(p.uid, profileSaveSnapshot(p));
     activeUidRef.current = p.uid;
     overlayIdRef.current = p.id;
     const loaded = clampOverlayStyle({ ...DEFAULT_OVERLAY_STYLE, ...p.style } as OverlayStyle);
-    // A load is not an edit: the recorder sees exactly what it already shows.
     editHistory.seal();
     shownRef.current = { uid: p.uid, edit: { style: loaded, sources: p.sources, name: p.name }, snap: null };
     setStyle(loaded);
@@ -1418,8 +1392,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     refreshHistory();
   };
 
-  // Put back a step of the overlay being edited, through the same state an
-  // edit sets.
   const restoreEdit = (uid: string, edit: OverlayEdit) => {
     // A name comes back only while no other overlay has taken it.
     const list = profilesRef.current;
@@ -1491,8 +1463,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     };
   }, []);
 
-  // Take an overlay out of the list (deleted on another device), keeping the
-  // editor on a neighbour and the list never empty.
   const dropProfile = (uid: string, message: string) => {
     cancelPendingSave(uid);
     editHistory.forget(uid);
@@ -1501,7 +1471,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     if (idx < 0) return;
     let next = list.filter((p) => p.uid !== uid);
     if (next.length === 0) {
-      next = [{ uid: newProfileUid(), name: 'Default', id: null, version: null, style: { ...DEFAULT_OVERLAY_STYLE }, sources: [] }];
+      next = [{ uid: newProfileUid(), name: pt('common-default', 'Default'), id: null, version: null, style: { ...DEFAULT_OVERLAY_STYLE }, sources: [] }];
     }
     const wasActive = activeUidRef.current === uid;
     const keepUid = wasActive ? next[Math.max(0, Math.min(idx, next.length) - 1)].uid : activeUidRef.current;
@@ -1518,7 +1488,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
 
   const switchProfile = (idx: number) => {
     if (fileBusy || idx === activeIdx || !profiles[idx]) return;
-    // Send the overlay being left if it has an edit waiting, then load the new one.
     flushPendingSave();
     setNotice(null);
     setActiveIdx(idx);
@@ -1531,17 +1500,20 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     for (let n = 2; ; n++) if (!names.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
   };
 
-  // New = a fresh default-styled overlay; duplicate = a copy of the current
-  // one. Both keep the current sources (the point of multiple overlays is the
-  // same chat in different styles). Either way it is a draft on this device
-  // until its first publish mints its own link.
+  // Both keep the current sources (the point of multiple overlays is the same
+  // chat in different styles).
   const addProfile = (duplicate: boolean) => {
     if (fileBusy) return;
     flushPendingSave();
     setNotice(null);
+    const nextNum = profiles.length + 1;
     const p: OverlayProfile = {
       uid: newProfileUid(),
-      name: uniqueProfileName(duplicate ? `${profiles[activeIdx].name} copy` : `Overlay ${profiles.length + 1}`),
+      name: uniqueProfileName(
+        duplicate
+          ? pt('overlay-builder-profile-copy', `${profiles[activeIdx].name} copy`, { name: profiles[activeIdx].name })
+          : pt('profile-sync-overlay-numbered', `Overlay ${nextNum}`, { count: nextNum }),
+      ),
       id: null,
       version: null,
       style: duplicate ? { ...style } : { ...DEFAULT_OVERLAY_STYLE },
@@ -1553,15 +1525,12 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     applyProfile(p);
   };
 
-  // Export: this overlay's look to a file anyone can open. Import: a shared
-  // file as a NEW draft overlay (its own link on first publish), keeping this
-  // streamer's sources. Neither touches a published overlay.
   const exportOverlay = async () => {
-    const name = profiles[activeIdx]?.name ?? 'Overlay';
+    const name = profiles[activeIdx]?.name ?? pt('overlay-builder-overlay-label', 'Overlay');
     setFileBusy(true);
     try {
       const saved = host.exportOverlayFile ? await host.exportOverlayFile(name, style) : downloadOverlayFile(name, style);
-      if (saved) setNotice(`Saved "${name}" to ${saved}. Anyone can open it with Import.`);
+      if (saved) setNotice(pt('overlay-builder-notice-saved', `Saved "${name}" to ${saved}. Anyone can open it with Import.`, { name, path: saved }));
     } catch (e) {
       setNotice(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1592,19 +1561,26 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     applyProfile(p);
     const skipped = file.dropped.length;
     const tooLarge = overlayStyleTooLarge({ ...p.style, profileName: p.name });
-    setNotice(
-      `Imported "${p.name}" as a new overlay.`
-        + (skipped ? ` ${skipped} setting${skipped === 1 ? '' : 's'} in the file could not be used.` : '')
-        + (tooLarge ? ' It is too large to publish as it is: remove some hidden phrases or command filters first.' : ''),
-    );
+    const parts = [pt('overlay-builder-notice-imported', `Imported "${p.name}" as a new overlay.`, { name: p.name })];
+    if (skipped) {
+      parts.push(
+        pt(
+          'overlay-builder-notice-imported-skipped',
+          skipped === 1 ? '1 setting in the file could not be used.' : `${skipped} settings in the file could not be used.`,
+          { count: skipped },
+        ),
+      );
+    }
+    if (tooLarge) {
+      parts.push(pt('overlay-builder-notice-imported-too-large', 'It is too large to publish as it is: remove some hidden phrases or command filters first.'));
+    }
+    setNotice(parts.join(' '));
   };
 
   const commitRename = () => {
     const name = renameValue.trim();
     setRenaming(false);
     if (!name || name === profiles[activeIdx].name) return;
-    // The name travels inside the published style, so the auto-save sends a
-    // rename of a published overlay like any other edit.
     setProfiles((list) => list.map((p, i) => (i === activeIdx ? { ...p, name: uniqueProfileName(name) } : p)));
   };
 
@@ -1621,27 +1597,20 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     setActiveIdx(nextIdx);
     applyProfile(nextList[nextIdx]);
     setNotice(null);
-    // Retire the link on the account so OBS stops serving it and the other
-    // surfaces drop it too. Offline just leaves it; the next open reconciles.
     if (victim.id) {
       void apiRequest('DELETE', `${PUBLISH_PATH}/${victim.id}`).catch(() => { /* offline */ });
     }
   };
 
-  // ── The account's overlays ───────────────────────────────────────────────
-  // On open, and whenever the window comes back into focus (the other surface
-  // may have changed something), line the list up with the account: published
-  // overlays take the account's copy, ones gone from the account leave the list,
-  // overlays made elsewhere appear, and drafts stay as they are.
   const lastSyncRef = useRef(0);
   const syncWithAccount = async () => {
-    if (!host.accountId) return; // signed out: drafts only, no account to line up with
+    if (!host.accountId) return;
     if (Date.now() - lastSyncRef.current < 10_000) return;
     lastSyncRef.current = Date.now();
     let rows: ServerOverlay[];
     try {
       const res = await apiRequest('GET', PUBLISH_PATH, 'all=1');
-      if (!res.ok) return; // offline or signed out: keep what this device has
+      if (!res.ok) return;
       rows = res.json<{ overlays?: ServerOverlay[] }>()?.overlays ?? [];
     } catch {
       return;
@@ -1656,8 +1625,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
       next.every((p, i) => p === current[i] || (p.uid === current[i].uid && p.version === current[i].version && p.id === current[i].id));
     if (unchanged) return;
     for (const p of next) versionsRef.current.set(p.uid, p.version);
-    // An overlay the account replaced or removed loses its history: the steps
-    // were made on a copy that no longer exists.
     for (const p of current) {
       const now = next.find((n) => n.uid === p.uid);
       if (!now || now.version !== p.version || now.id !== p.id) editHistory.forget(p.uid);
@@ -1671,8 +1638,8 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
     if (dropped.length) {
       setNotice(
         dropped.length === 1
-          ? `"${dropped[0]}" is no longer on your account, so it left this list.`
-          : `${dropped.length} overlays are no longer on your account, so they left this list.`,
+          ? pt('overlay-builder-notice-dropped-one', `"${dropped[0]}" is no longer on your account, so it left this list.`, { name: dropped[0] })
+          : pt('overlay-builder-notice-dropped-many', `${dropped.length} overlays are no longer on your account, so they left this list.`, { count: dropped.length }),
       );
     }
   };
@@ -1689,45 +1656,39 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
 
   const fontOptions = useMemo(
     () => [
-      // Preview each font in its own typeface ("Ag") so the difference is visible.
       ...FONT_OPTIONS.map((f) => ({
         value: f.value,
-        label: f.label,
+        label: f.value === 'system-ui, sans-serif' ? pt('settings-opt-system', f.label) : f.label,
         icon: <span style={{ fontFamily: f.value, fontSize: 15, lineHeight: 1, width: 24, display: 'inline-block', textAlign: 'center' }}>Ag</span>,
       })),
-      { value: CUSTOM_FONT, label: 'Custom…' },
+      { value: CUSTOM_FONT, label: pt('overlay-builder-font-custom', 'Custom…') },
     ],
-    [],
+    [pt],
   );
   const isCustomFont = !FONT_OPTIONS.some((f) => f.value === style.fontFamily);
-  // Distinct platforms currently added as sources — drives the per-platform event
-  // toggles + shows the Super Chat currency picker only when YouTube is present.
   const sourceProviders = useMemo(
     () => Array.from(new Set(sources.map((s) => s.provider))),
     [sources],
   );
-  // Which platforms get their own event-filter group: the added sources, or all
-  // four when nothing's added yet so the panel isn't empty while designing.
+  // All four when nothing's added yet so the panel isn't empty while designing.
   const eventProviders = useMemo(
     () => (sourceProviders.length ? sourceProviders : SOURCE_PROVIDERS)
       .filter((p) => (PROVIDER_EVENT_CATEGORIES[p] ?? []).length > 0),
     [sourceProviders],
   );
-  // Platform-specific first (Bits on Twitch, Super Chats on YouTube), generic after.
   const catLabel = (provider: ProviderId, id: string) =>
-    PROVIDER_CATEGORY_LABELS[provider]?.[id as EventCategory]
+    host.eventCategoryLabel?.(id as EventCategory, provider)
+      ?? PROVIDER_CATEGORY_LABELS[provider]?.[id as EventCategory]
       ?? EVENT_CATEGORIES.find((c) => c.id === id)?.label
       ?? id;
   const currencyOptions = useMemo(
-    () => [{ value: '', label: 'As sent' }, ...CURRENCY_OPTIONS.map((c) => ({ value: c, label: c }))],
-    [],
+    () => [{ value: '', label: pt('overlay-builder-currency-as-sent', 'As sent') }, ...CURRENCY_OPTIONS.map((c) => ({ value: c, label: c }))],
+    [pt],
   );
-  // Each emoji-style option previews a few sample emoji in that style (or the OS
-  // font for 'system') so the difference is visible before picking.
   const emojiStyleOptions = useMemo(
     () => EMOJI_STYLES.map((e) => ({
       value: e.value,
-      label: e.label,
+      label: e.value === 'system' ? pt('settings-opt-system', e.label) : e.label,
       icon: (
         <span className="inline-flex items-center gap-0.5">
           {EMOJI_SAMPLES.map((s) => (e.value === 'system'
@@ -1747,23 +1708,15 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
         </span>
       ),
     })),
-    [],
+    [pt],
   );
 
   return (
-    // The preview column's widest size is the host's to pick: the app's settings
-    // pane is narrow, the site page has room for a larger preview.
-    // On wide screens a section rail leads the controls, so the builder carries
-    // its own quick navigation on any host (the app hides its dialog-wide rail
-    // on this tab; the site page has none). The rail lives INSIDE the controls
-    // column, never as a grid column of its own: two breakpoint templates on
-    // one grid resolve in stylesheet order, and the losing order put the
-    // controls in the preview's column and pushed the preview off the page.
-    //
-    // Tabbed, the controls column keeps at least 712 px (the rail and a
-    // comfortable 520 px of settings) and the preview gives way to it, sized to
-    // the canvas. Set inline from the measured width, so no breakpoint class
-    // competes with it.
+    // The rail lives INSIDE the controls column, never as a grid column of its
+    // own: two breakpoint templates on one grid resolve in stylesheet order, and
+    // the losing order put the controls in the preview's column and pushed the
+    // preview off the page. Tabbed, the column template is set inline from the
+    // measured width so no breakpoint class competes with it.
     <div
       ref={rootRef}
       className={`grid gap-6 ${tabbed ? '' : 'lg:grid-cols-[minmax(0,1fr)_minmax(340px,var(--overlay-builder-preview-max,430px))]'}`}
@@ -1772,50 +1725,26 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
       } : undefined}
     >
       <div className="flex min-w-0 gap-6">
-      {/* ── Section rail ─────────────────────────────────────────── */}
-      {/* From 1440 px only: below that the preview column leaves the controls
-          too little room to give 168 px to the rail. Tabbed, always: the grid
-          above holds that room for it. */}
       <div className={`w-[168px] flex-shrink-0 ${tabbed ? '' : 'hidden min-[1440px]:block'}`}>
         <SectionNav
           containerRef={controlsRef}
           tabKey="overlay-builder"
-          // Tabs pin level with the overlay bar, so the columns share one top
-          // edge while scrolled.
           stickyTop={tabbed ? 'var(--overlay-builder-sticky-top, 0.25rem)' : 'calc(var(--overlay-builder-sticky-top, 0.25rem) + 0.5rem)'}
           selectedId={tabbed ? sectionTab : undefined}
           onSelect={tabbed ? pickSectionTab : undefined}
         />
       </div>
 
-      {/* ── Controls ─────────────────────────────────────────────── */}
-      {/* data-section-tabs lets the host's stylesheet lay a wide section's
-          rows out in columns. */}
       <div ref={controlsRef} data-section-tabs={tabbed || undefined} className="space-y-5 min-w-0 flex-1">
-        {/* Which overlay you are editing, and the two things you do to it.
-            Sticks against the settings dialog's scroll port so switching
-            overlays never means scrolling back to the top; data-settings-sticky
-            lets the dialog's deep-link scroll math subtract its height.
-
-            A card, deliberately, and the reason is in `.settings-pinned-card`:
-            a veil that dissolves downward has no edge, so rows do not go UNDER
-            it, they half-dissolve INSIDE it, which is what made this the
-            ugliest thing in the dialog. A card has a rim, so content simply
-            ends at it. Rounded to match the settings cards it sits above,
-            because the rest of this tab is a stack of exactly those and a
-            full-bleed band would be a second grammar. */}
-        {/* The host page can push the pinned parts down past its own sticky
-            header with --overlay-builder-sticky-top; the app leaves the default. */}
+        {/* data-settings-sticky lets the dialog's deep-link scroll math subtract this height.
+            The host page can push the pinned parts down past its own sticky header
+            with --overlay-builder-sticky-top; the app leaves the default. */}
         <div data-settings-sticky className="sticky z-20" style={{ top: 'var(--overlay-builder-sticky-top, 0.25rem)' }}>
           <div className="settings-pinned-card space-y-2.5 px-3 py-2.5">
-        {/* Profiles: each is its own published overlay (own OBS link + style +
-            sources). A compact inline cluster — the picker sizes to its content
-            and the actions are small icon buttons beside it. */}
         {/* flex-wrap: in a narrow column the Reset/Publish cluster drops to
-            its own line (still right-aligned via ml-auto) instead of running
-            out of the column into the preview. */}
+            its own line instead of running out of the column into the preview. */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[12px] text-textMuted mr-0.5">Overlay</span>
+          <span className="text-[12px] text-textMuted mr-0.5">{pt('overlay-builder-overlay-label', 'Overlay')}</span>
           {renaming ? (
             <input
               autoFocus
@@ -1838,13 +1767,13 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
             />
           )}
           {renaming ? (
-            <Tooltip content="Save name">
+            <Tooltip content={pt('overlay-builder-save-name', 'Save name')}>
               <button onClick={commitRename} className="glass-button rounded-md p-1.5 text-textSecondary hover:text-textPrimary transition-colors">
                 <Check size={13} />
               </button>
             </Tooltip>
           ) : (
-            <Tooltip content="Rename">
+            <Tooltip content={pt('overlay-builder-rename', 'Rename')}>
               <button
                 onClick={() => { setRenameValue(profiles[activeIdx]?.name ?? ''); setRenaming(true); }}
                 disabled={fileBusy}
@@ -1854,28 +1783,28 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
               </button>
             </Tooltip>
           )}
-          <Tooltip content="New overlay">
+          <Tooltip content={pt('overlay-builder-new-overlay', 'New overlay')}>
             <button onClick={() => addProfile(false)} disabled={fileBusy} className="glass-button rounded-md p-1.5 text-textSecondary hover:text-textPrimary transition-colors disabled:opacity-50">
               <Plus size={13} />
             </button>
           </Tooltip>
-          <Tooltip content="Duplicate">
+          <Tooltip content={pt('overlay-builder-duplicate', 'Duplicate')}>
             <button onClick={() => addProfile(true)} disabled={fileBusy} className="glass-button rounded-md p-1.5 text-textSecondary hover:text-textPrimary transition-colors disabled:opacity-50">
               <Copy size={13} />
             </button>
           </Tooltip>
-          <Tooltip content="Export to a file you can share">
+          <Tooltip content={pt('overlay-builder-export-tip', 'Export to a file you can share')}>
             <button onClick={() => void exportOverlay()} disabled={fileBusy} className="glass-button rounded-md p-1.5 text-textSecondary hover:text-textPrimary transition-colors disabled:opacity-50">
               <Download size={13} />
             </button>
           </Tooltip>
-          <Tooltip content="Import a shared file as a new overlay">
+          <Tooltip content={pt('overlay-builder-import-tip', 'Import a shared file as a new overlay')}>
             <button onClick={() => void importOverlay()} disabled={fileBusy} className="glass-button rounded-md p-1.5 text-textSecondary hover:text-textPrimary transition-colors disabled:opacity-50">
               <Upload size={13} />
             </button>
           </Tooltip>
           {profiles.length > 1 && (
-            <Tooltip content={confirmDelete ? 'Click again to delete and retire its link' : 'Delete'}>
+            <Tooltip content={confirmDelete ? pt('overlay-builder-delete-confirm-tip', 'Click again to delete and retire its link') : pt('common-delete', 'Delete')}>
               <button
                 onClick={() => {
                   if (!confirmDelete) { setConfirmDelete(true); return; }
@@ -1890,14 +1819,8 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
               </button>
             </Tooltip>
           )}
-          {/* Publish/copy sits with the picker rather than at the foot of the
-              page: it is the one action you return to after every tweak, and at
-              the bottom of whichever tab you happened to be on it read as
-              buried. The OBS size reminder follows on its own line below. */}
           <div className="ml-auto flex items-center gap-1.5">
-            {/* History of this overlay's look and sources. Held, like the
-                rest of the row, while a file dialog is open. */}
-            <Tooltip content={`Undo (${MOD_KEY}+Z)`}>
+            <Tooltip content={pt('overlay-builder-undo-tip', `Undo (${MOD_KEY}+Z)`, { mod: MOD_KEY })}>
               <button
                 onClick={undo}
                 disabled={fileBusy || !canUndo}
@@ -1906,7 +1829,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
                 <Undo2 size={13} />
               </button>
             </Tooltip>
-            <Tooltip content={`Redo (${MOD_KEY}+Shift+Z)`}>
+            <Tooltip content={pt('overlay-builder-redo-tip', `Redo (${MOD_KEY}+Shift+Z)`, { mod: MOD_KEY })}>
               <button
                 onClick={redo}
                 disabled={fileBusy || !canRedo}
@@ -1915,72 +1838,56 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
                 <Redo2 size={13} />
               </button>
             </Tooltip>
-            {/* Two-step, because this throws away every setting on the overlay
-                and the first click used to do it outright. Arming inline keeps
-                it one gesture away without a dialog to dismiss; it disarms
-                itself so a stray click never leaves a live trigger under the
-                cursor. */}
-            <Tooltip content={resetArmed ? 'This clears every setting on this overlay' : 'Reset this overlay to defaults'}>
+            <Tooltip content={resetArmed ? pt('overlay-builder-reset-confirm-tip', 'This clears every setting on this overlay') : pt('overlay-builder-reset-tip', 'Reset this overlay to defaults')}>
               <button
                 onClick={() => {
                   if (!resetArmed) { setResetArmed(true); return; }
                   setResetArmed(false);
                   setStyle({ ...DEFAULT_OVERLAY_STYLE });
                 }}
-                // Like every other action in this row, held while the export or
-                // import file dialog is open.
                 disabled={fileBusy}
                 className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[12px] transition-colors flex-shrink-0 disabled:opacity-50 ${
                   resetArmed ? 'text-error' : 'text-textMuted hover:text-textPrimary'
                 }`}
               >
-                <RotateCcw size={13} /> {resetArmed ? 'Reset everything?' : 'Reset'}
+                <RotateCcw size={13} /> {resetArmed ? pt('overlay-builder-reset-confirm', 'Reset everything?') : pt('common-reset', 'Reset')}
               </button>
             </Tooltip>
             <Tooltip
               content={
                 !host.accountId
-                  ? 'Sign in with Twitch to get an OBS Browser Source link. This overlay stays as you built it.'
+                  ? pt('overlay-builder-publish-signin-tip', 'Sign in with Twitch to get an OBS Browser Source link. This overlay stays as you built it.')
                   : sources.length === 0
-                  ? 'Add a source first'
+                  ? pt('overlay-builder-publish-add-source-tip', 'Add a source first')
                   : publishedUrl
-                    ? 'Copy the OBS link again. It stays in sync as you tweak, so you never need to re-copy.'
-                    : `Publish once to get ${profiles.length > 1 ? 'this overlay its own' : 'a permanent'} OBS Browser Source link.`
+                    ? pt('overlay-builder-publish-copy-tip', 'Copy the OBS link again. It stays in sync as you tweak, so you never need to re-copy.')
+                    : profiles.length > 1
+                      ? pt('overlay-builder-publish-multi-tip', 'Publish once to get this overlay its own OBS Browser Source link.')
+                      : pt('overlay-builder-publish-single-tip', 'Publish once to get a permanent OBS Browser Source link.')
               }
             >
               <button
                 onClick={publish}
                 disabled={fileBusy || publishState === 'publishing' || (!!host.accountId && sources.length === 0)}
-                // Accent on GLASS, not a filled accent slab. Publish does need to
-                // outrank the four icon buttons beside it (it is the action you
-                // come back to after every tweak, and as a plain glass button it
-                // looked exactly like Duplicate) — but a solid fill is toast and
-                // banner language, and dropping one into a glass settings pane
-                // reads as brighter than anything else on the surface. The glass
-                // body keeps it in the material and the accent label carries the
-                // rank, which is how BadgesOverlay marks its selected chips.
-                // `.glass-button:hover` already lifts the body, so no hover here.
+                // Accent on glass, not a filled accent slab: a solid fill is toast and banner
+                // language and reads as brighter than anything else on the surface.
                 className="glass-button inline-flex flex-shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] font-medium text-accent disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {host.accountId ? <Link2 size={13} /> : <LogIn size={13} />}{' '}
                 {!host.accountId
-                  ? 'Sign in to publish'
+                  ? pt('overlay-builder-sign-in-to-publish', 'Sign in to publish')
                   : publishState === 'publishing'
-                  ? 'Publishing…'
+                  ? pt('overlay-builder-publishing', 'Publishing…')
                   : publishState === 'done'
-                    ? 'Copied'
+                    ? pt('common-copied', 'Copied')
                     : publishedUrl
-                      ? 'Copy overlay URL'
-                      : 'Publish overlay URL'}
+                      ? pt('overlay-builder-copy-url', 'Copy overlay URL')
+                      : pt('overlay-builder-publish-url', 'Publish overlay URL')}
               </button>
             </Tooltip>
           </div>
         </div>
 
-        {/* One status line under the publish controls: a publish error, or the OBS
-            source size once there is a link to paste. The size is the one
-            piece of setup people get wrong and it names THEIR layout, so the
-            number stays visible; the why is a hover away. */}
         {publishState === 'error' ? (
           <p className="flex items-center gap-1.5 text-[12px] leading-snug text-error">
             <AlertTriangle size={13} className="flex-shrink-0" />
@@ -1990,17 +1897,19 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
           <p className="flex items-center gap-1.5 text-[12px] leading-snug text-textSecondary">
             <RefreshCw size={13} className="flex-shrink-0 text-accent" />
             <span className="min-w-0 flex-1">{notice}</span>
-            <button onClick={() => setNotice(null)} aria-label="Dismiss" className="flex-shrink-0 text-textMuted hover:text-textPrimary transition-colors">
+            <button onClick={() => setNotice(null)} aria-label={pt('common-dismiss', 'Dismiss')} className="flex-shrink-0 text-textMuted hover:text-textPrimary transition-colors">
               <X size={13} />
             </button>
           </p>
         ) : publishedUrl ? (
-          <Tooltip content="OBS crops to the Browser Source size and never grows to fit, so it has to match your Layout size exactly.">
+          <Tooltip content={pt('overlay-builder-obs-size-tip', 'OBS crops to the Browser Source size and never grows to fit, so it has to match your Layout size exactly.')}>
             <p className="inline-flex cursor-help items-center gap-1.5 text-[12px] leading-snug text-textMuted">
-              <AlertTriangle size={13} className="flex-shrink-0 text-warning" />
+              <Info size={13} className="flex-shrink-0 text-textMuted" />
               <span>
-                OBS Browser Source size:{' '}
-                <span className="font-semibold tabular-nums text-textSecondary">{style.width} × {style.height}</span>
+                {renderRichNodes(
+                  pt('overlay-builder-obs-size', `OBS Browser Source size: <size>${style.width} × ${style.height}</size>`, { width: style.width, height: style.height }),
+                  { size: (c) => <span className="font-semibold tabular-nums text-textSecondary">{c}</span> },
+                )}
               </span>
             </p>
           </Tooltip>
@@ -2011,7 +1920,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
 
         <SettingsSection className={tabPane('Sources')} label="Sources" description="The channels this overlay reads chat from, on any mix of platforms.">
           <div className="settings-row -mx-4 px-4 py-3 space-y-2.5">
-            <label className="block text-[11px] text-textSecondary">Add a channel</label>
+            <label className="block text-[11px] text-textSecondary">{pt('overlay-builder-add-channel', 'Add a channel')}</label>
             <div className="flex items-center gap-2">
               <Dropdown
                 value={addProvider}
@@ -2023,16 +1932,16 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
                 value={addChannel}
                 onChange={(e) => { setAddChannel(e.target.value); if (addError) setAddError(null); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void addSource(); } }}
-                placeholder={SOURCE_PLACEHOLDER[addProvider]}
+                placeholder={sourcePlaceholder(addProvider, pt)}
                 className="flex-1 min-w-0 rounded-lg bg-glass border border-borderLight px-3 py-1.5 text-sm text-textPrimary placeholder:text-textMuted focus:outline-none focus:border-accent/60"
               />
               <button onClick={() => void addSource()} disabled={addBusy} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm font-medium glass-input text-textPrimary flex-shrink-0 disabled:opacity-50">
-                <Plus size={14} /> Add
+                <Plus size={14} /> {pt('common-add', 'Add')}
               </button>
             </div>
             {addError && <p className="text-[12px] text-error">{addError}</p>}
             {sources.length === 0 ? (
-              <p className="text-[12px] text-textMuted">No sources yet. Add a channel to preview its live chat.</p>
+              <p className="text-[12px] text-textMuted">{pt('overlay-builder-no-sources', 'No sources yet. Add a channel to preview its live chat.')}</p>
             ) : (
               <div className="flex flex-col gap-1.5">
                 {sources.map((s) => (
@@ -2041,12 +1950,10 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
               </div>
             )}
             <p className="text-[12px] leading-relaxed text-textMuted">
-              Paste a channel link from any platform and it is added to that platform.
+              {pt('overlay-builder-paste-link-hint', 'Paste a channel link from any platform and it is added to that platform.')}
             </p>
           </div>
           <SettingsRow onReset={resetFor('sources')} title="Platforms" description="Hide a platform's messages without removing its source.">
-            {/* Only a platform you've actually added as a source can be switched;
-                the rest gray out (nothing to show or hide for them). */}
             <SwitchList
               items={SOURCE_PROVIDERS.map((id) => ({
                 id,
@@ -2081,12 +1988,12 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
                 const active = style.width === p.width && style.height === p.height;
                 return (
                   <button
-                    key={p.label}
+                    key={p.id}
                     onClick={() => setStyle((s) => ({ ...s, width: p.width, height: p.height }))}
                     style={{ borderRadius: 8 }}
                     className={`px-2.5 py-1.5 text-[13px] font-medium transition-all ${active ? 'glass-input text-textPrimary' : 'glass-button text-textSecondary hover:text-textPrimary'}`}
                   >
-                    {p.label}
+                    {sizePresetLabel(p.id, pt)}
                   </button>
                 );
               })}
@@ -2133,12 +2040,12 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
                 <input
                   value={primaryFamilyName(style.fontFamily)}
                   onChange={(e) => set('fontFamily', `'${e.target.value.replace(/['"]/g, '')}', sans-serif`)}
-                  placeholder="e.g. Poppins"
+                  placeholder={pt('overlay-builder-custom-font-placeholder', 'e.g. Poppins')}
                   style={{ fontFamily: overlayFontStack(style.fontFamily) }}
                   className="w-full min-w-0 rounded-lg bg-glass border border-borderLight px-3 py-1.5 text-sm text-textPrimary placeholder:text-textMuted focus:outline-none focus:border-accent/60"
                 />
                 <p className="text-[12px] leading-relaxed text-textMuted">
-                  Any free font from fonts.google.com works, just type its exact name. Fonts installed on your streaming PC work too.
+                  {pt('overlay-builder-custom-font-hint', 'Any free font from fonts.google.com works, just type its exact name. Fonts installed on your streaming PC work too.')}
                 </p>
               </div>
             </SettingsRow>
@@ -2229,6 +2136,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
             </SettingsRow>
           </SettingsSubGroup>
           <SettingsRow onReset={resetFor('showPersonalEmotes')} title="Personal emotes" titleBadge={<SourceScope sources={['twitch']} />} description="Emotes a 7TV subscriber brings into every channel from their personal set." help="A subscriber's personal 7TV set works in every channel, so chatters can show emotes your channel never added. Off renders those as the word that was typed. Your channel's own 7TV emotes are unaffected." control={<Toggle enabled={style.showPersonalEmotes !== false} onChange={() => set('showPersonalEmotes', style.showPersonalEmotes === false)} />} />
+          <SettingsRow onReset={resetFor('blurUnlisted7tvEmotes')} title="Blur unlisted 7TV emotes" description="Blur 7TV emotes not approved for listing on 7tv.app on the stream overlay." control={<Toggle enabled={style.blurUnlisted7tvEmotes === true} onChange={() => set('blurUnlisted7tvEmotes', style.blurUnlisted7tvEmotes !== true)} />} />
           <SettingsRow onReset={resetFor('showBadges')} title="Badges" description="Badges the platform sends: subscriber, moderator, VIP, and the rest." help="These arrive with each message from Twitch, Kick, YouTube and TikTok. Chat-client badges and the StreamNook member badge are separate, on the Add-on badges switch below, so turning this off leaves those showing." control={<Toggle enabled={style.showBadges} onChange={() => set('showBadges', !style.showBadges)} />} />
           <SettingsSubGroup>
           <SettingsRow onReset={resetFor('hiddenTwitchBadgeCategories')} title="Twitch badges" titleBadge={<SourceScope sources={['twitch']} />} description="Turn kinds of Twitch badges off." help="Prediction is every blue, pink and gray pick. Gifted subs is gift leaders and sub gifter badges. Bits is bits leaders and cheer badges. Authority roles is lead mod, mod and VIP. Everything else covers Prime, Turbo, and event and game badges. Your own broadcaster badge always shows." disabled={!style.showBadges}>
@@ -2277,12 +2185,12 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
           <SettingsRow onReset={resetFor('showAtSign')} title="@ prefix" titleBadge={<SourceScope sources={['youtube']} />} description="Keep the @ before YouTube usernames." help="YouTube names arrive as @handles. Off drops the leading @ from every name." control={<Toggle enabled={style.showAtSign} onChange={() => set('showAtSign', !style.showAtSign)} />} />
           <SettingsRow onReset={resetFor('readableNameColors')} title="Readable colors" description="Brighten name colors too dark to read." help="Walks a chatter's own color lighter until it stands out against your bubbles, your background, or the stream. The hue stays the same, and 7TV paints are never changed." control={<Toggle enabled={style.readableNameColors} onChange={() => set('readableNameColors', !style.readableNameColors)} />} />
           <SettingsRow onReset={resetFor('showPaints')}
-            title={<span className="inline-flex items-center gap-1.5"><SevenTVLogo className="h-[11px] w-auto text-[#29b6f6]" /> Paints</span>}
+            title={<span className="inline-flex items-center gap-1.5"><SevenTVLogo className="h-[11px] w-auto text-[#29b6f6]" /> {pt('overlay-builder-paints', 'Paints')}</span>}
             description="Colored and animated username gradients."
             control={<Toggle enabled={style.showPaints} onChange={() => set('showPaints', !style.showPaints)} />}
           />
           <SettingsRow onReset={resetFor('showAtmospheres')}
-            title={<span className="inline-flex items-center gap-1.5"><img src={streamNookLogo} alt="" className="w-4 h-4 object-contain" draggable={false} /> Atmospheres</span>}
+            title={<span className="inline-flex items-center gap-1.5"><img src={streamNookLogo} alt="" className="w-4 h-4 object-contain" draggable={false} /> {pt('overlay-builder-atmospheres', 'Atmospheres')}</span>}
             description="A member's animated wash behind their own messages." help="Separate from event styles and your overlay's background."
             control={<Toggle enabled={style.showAtmospheres} onChange={() => set('showAtmospheres', !style.showAtmospheres)} />}
           />
@@ -2302,7 +2210,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
               <div className="flex items-center gap-2">
                 {!!style.firstTimeColor && (
                   <button onClick={() => set('firstTimeColor', '')} className="text-[12px] text-textSecondary hover:text-textPrimary">
-                    Default
+                    {pt('common-default', 'Default')}
                   </button>
                 )}
                 <input
@@ -2363,13 +2271,13 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
             </SettingsSubGroup>
           )}
           <SettingsRow onReset={resetFor('maxMessageLines')} title="Max lines" description="Lines per message; long ones are cut off so one wall of text can't eat the canvas.">
-            <Slider value={style.maxMessageLines} min={OVERLAY_LIMITS.maxMessageLines.min} max={OVERLAY_LIMITS.maxMessageLines.max} step={1} onChange={(v) => set('maxMessageLines', Math.round(v))} format={(v) => (v === 0 ? 'No limit' : `${v}`)} />
+            <Slider value={style.maxMessageLines} min={OVERLAY_LIMITS.maxMessageLines.min} max={OVERLAY_LIMITS.maxMessageLines.max} step={1} onChange={(v) => set('maxMessageLines', Math.round(v))} format={(v) => (v === 0 ? pt('overlay-builder-no-limit', 'No limit') : `${v}`)} />
           </SettingsRow>
         </SettingsSection>
 
         <SettingsSection className={tabPane('Behavior')} label="Behavior" description="How chat flows: where new messages land, how long they stay, and what happens on reload.">
           <SettingsRow onReset={resetFor('maxMessageAgeSec')} title="Auto-clear" description="Removes a message from the overlay once it has been up this long, so a quiet stream never shows stale chat.">
-            <Slider value={style.maxMessageAgeSec} min={OVERLAY_LIMITS.maxMessageAgeSec.min} max={OVERLAY_LIMITS.maxMessageAgeSec.max} step={5} onChange={(v) => set('maxMessageAgeSec', Math.round(v))} format={(v) => (v === 0 ? 'Never' : `${v}s`)} />
+            <Slider value={style.maxMessageAgeSec} min={OVERLAY_LIMITS.maxMessageAgeSec.min} max={OVERLAY_LIMITS.maxMessageAgeSec.max} step={5} onChange={(v) => set('maxMessageAgeSec', Math.round(v))} format={(v) => (v === 0 ? pt('overlay-builder-never', 'Never') : `${v}s`)} />
           </SettingsRow>
           <SettingsRow onReset={resetFor('restoreOnReload')} title="Restore on reload" description="Bring back the last chat messages when the OBS source reloads." help="Off clears the overlay when you reopen OBS or start a stream. A reload in the middle of a stream (a refresh or scene switch within 2 minutes) still keeps the last messages." control={<Toggle enabled={style.restoreOnReload} onChange={() => set('restoreOnReload', !style.restoreOnReload)} />} />
           <SettingsRow onReset={resetFor('loadRecentChat')} title="Recent chat" titleBadge={<SourceScope sources={['twitch']} />} description="Open with the channel's last messages when the overlay starts." help="When the overlay starts, it fills with up to 40 recent Twitch messages instead of waiting for new ones. Deleted messages stay gone." control={<Toggle enabled={style.loadRecentChat} onChange={() => set('loadRecentChat', !style.loadRecentChat)} />} />
@@ -2408,7 +2316,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
         </SettingsSection>
         <SettingsSection className={tabPane('Hidden Accounts')} label="Hidden Accounts" description="Hide specific people on each source, by username or display name.">
           {sources.length === 0 ? (
-            <p className="py-3 text-[13px] text-textMuted">Add a source first, then hide accounts on it.</p>
+            <p className="py-3 text-[13px] text-textMuted">{pt('overlay-builder-hidden-accounts-empty', 'Add a source first, then hide accounts on it.')}</p>
           ) : (
             sources.map((s) => (
               <BlockRow
@@ -2427,7 +2335,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
           <SettingsRow onReset={resetFor('cheerDisplay')} title="Cheers" titleBadge={<SourceScope sources={['twitch']} />} description="Show a bits cheer inline like a normal message, or as an event card like subs and raids.">
             <SegmentedSelect value={style.cheerDisplay ?? 'message'} onChange={(v) => set('cheerDisplay', v)} options={CHEER_DISPLAYS} />
           </SettingsRow>
-          <SettingsRow onReset={resetFor('seventvEmoteChanges')} title={<span className="inline-flex items-center gap-1.5"><SevenTVLogo className="h-[11px] w-auto text-[#29b6f6]" /> Emote changes</span>} description="Show when an emote is added to, removed from or renamed in your 7TV set." help="Each change shows who made it and the emote, styled like your other events." control={<Toggle enabled={style.seventvEmoteChanges !== false} onChange={() => set('seventvEmoteChanges', style.seventvEmoteChanges === false)} />} />
+          <SettingsRow onReset={resetFor('seventvEmoteChanges')} title={<span className="inline-flex items-center gap-1.5"><SevenTVLogo className="h-[11px] w-auto text-[#29b6f6]" /> {pt('overlay-builder-emote-changes', 'Emote changes')}</span>} description="Show when an emote is added to, removed from or renamed in your 7TV set." help="Each change shows who made it and the emote, styled like your other events." control={<Toggle enabled={style.seventvEmoteChanges !== false} onChange={() => set('seventvEmoteChanges', style.seventvEmoteChanges === false)} />} />
           <SettingsRow onReset={resetFor('eventStyle')} title="Event style" description="A subtle tint, a thin platform-colored ring, or the StreamNook gradient wash." help="Every style shows the sender's badges and paint name.">
             <SegmentedSelect
               value={style.eventStyle}
@@ -2444,7 +2352,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
               <div className="flex items-center gap-2">
                 {!!style.eventOutlineColor && (
                   <button onClick={() => set('eventOutlineColor', '')} className="text-[12px] text-textSecondary hover:text-textPrimary">
-                    Default
+                    {pt('common-default', 'Default')}
                   </button>
                 )}
                 <input
@@ -2476,7 +2384,7 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
           </SettingsRow>
           <SettingsSubGroup>
             {EVENT_CATEGORIES.map((c) => (
-              <SettingsRow key={`tpl-${c.id}`} title={c.label}>
+              <SettingsRow key={`tpl-${c.id}`} title={c.label} shownTitle={pt(c.labelKey, c.label)}>
                 <EventTemplateEditor
                   category={c.id}
                   value={style.eventTemplates?.[c.id] ?? ''}
@@ -2530,7 +2438,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
       </div>
       </div>
 
-      {/* ── Preview studio ───────────────────────────────────────── */}
       <div className="lg:sticky self-start space-y-3" style={{ top: 'var(--overlay-builder-sticky-top, 0.5rem)' }}>
         <div className="flex items-center justify-between px-1 gap-3 flex-wrap">
           <div className="flex items-center gap-2">
@@ -2540,19 +2447,19 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
               options={[{ value: 'sample', label: 'Sample' }, { value: 'live', label: 'Live chat' }]}
             />
             {previewMode === 'sample' && (
-              <Tooltip content={flow ? 'Pause the demo chat' : 'Play a live-feeling demo chat'}>
+              <Tooltip content={flow ? pt('overlay-builder-flow-pause-tip', 'Pause the demo chat') : pt('overlay-builder-flow-play-tip', 'Play a live-feeling demo chat')}>
                 <button
                   onClick={() => setFlow((f) => !f)}
                   className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-textSecondary hover:text-textPrimary transition-colors"
                 >
-                  {flow ? <Pause size={13} /> : <Play size={13} />} {flow ? 'Flowing' : 'Flow'}
+                  {flow ? <Pause size={13} /> : <Play size={13} />} {flow ? pt('overlay-builder-flowing', 'Flowing') : pt('overlay-builder-flow', 'Flow')}
                 </button>
               </Tooltip>
             )}
           </div>
           <div className="flex items-center gap-2">
-            <Tooltip content="Preview only. These backdrops just let you check your overlay against different scenes. They don't change your published overlay, that's the Layout background.">
-              <span className="text-[11px] text-textMuted cursor-help">Backdrop</span>
+            <Tooltip content={pt('overlay-builder-backdrop-tip', "Preview only. These backdrops just let you check your overlay against different scenes. They don't change your published overlay, that's the Layout background.")}>
+              <span className="text-[11px] text-textMuted cursor-help">{pt('overlay-builder-backdrop', 'Backdrop')}</span>
             </Tooltip>
             <SegmentedSelect
               value={sceneBg}
@@ -2562,9 +2469,6 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
           </div>
         </div>
 
-        {/* The scene fills the pane so the overlay reads as sitting in a real
-            layout, not floating in empty space; the canvas is centered and framed
-            at true proportion inside it. */}
         <div
           ref={stageWrapRef}
           className="relative w-full flex items-center justify-center rounded-2xl overflow-hidden"
@@ -2601,17 +2505,12 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
               )}
             </div>
           </div>
-          {/* The canvas size, on the canvas: the number the OBS source has to
-              match, shown where the proportions it describes are visible. */}
           <span
-            className="pointer-events-none absolute bottom-2 right-2.5 rounded-md px-1.5 py-0.5 text-[10.5px] tabular-nums"
+            className="pointer-events-none absolute bottom-1 right-2 rounded-md px-1.5 py-0.5 text-[10.5px] tabular-nums"
             style={{ background: 'rgba(0,0,0,0.38)', color: 'rgba(255,255,255,0.72)' }}
           >
             {style.width} × {style.height}
           </span>
-          {/* What the live preview can't show here and why, in the corner
-              opposite the size: outside the scaled canvas, so it stays
-              readable at any canvas size. */}
           {liveNote &&
             (liveNote.action ? (
               <button
@@ -2632,8 +2531,10 @@ const OverlayEditor = ({ sectionTabs }: { sectionTabs: boolean }) => {
             ))}
         </div>
 
-        <p className="px-1 text-[12px] leading-relaxed text-textMuted">
-          {previewMode === 'sample' ? 'Sample chat' : 'Live chat'} through the real overlay renderer. Backdrops change only this preview.
+        <p className="px-1 text-[12px] leading-relaxed text-textMuted text-pretty">
+          {previewMode === 'sample'
+            ? pt('overlay-builder-preview-caption-sample', 'Sample chat through the real overlay renderer. Backdrops change only this preview.')
+            : pt('overlay-builder-preview-caption-live', 'Live chat through the real overlay renderer. Backdrops change only this preview.')}
         </p>
       </div>
     </div>

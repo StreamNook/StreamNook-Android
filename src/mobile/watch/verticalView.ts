@@ -5,10 +5,10 @@
 // dialZone.ts and chatSwipe.ts). The iPhone's twin is SNKit `VerticalView`;
 // both are tested against src/mobile/verticalViewCases.json.
 import { resumeCountText } from '../chat/resumeLabel';
+import type { TranslateFn } from '../../i18n';
 import { chatSwipeIntent, FLING_MIN, FLING_SPEED, SWIPE_MIN } from './chatSwipe';
 import { DIAL_EDGE_GUARD } from './dialZone';
 
-/** The picture a start asks for or was served. */
 export type StreamView = 'landscape' | 'vertical';
 
 /** How the phone is held: only an upright phone can want the tall picture.
@@ -20,7 +20,6 @@ export type Posture = 'upright' | 'landscape' | 'large' | 'tabletop' | 'split';
  *  (pure video), or grown up the screen as the full chat. */
 export type VerticalChatState = 'lower' | 'cleared' | 'expanded';
 
-/** What moves the chat between its states. */
 export type VerticalChatInput =
   | 'swipeRight'
   | 'swipeLeft'
@@ -87,7 +86,6 @@ export function tallLayout(i: LayoutInputs): boolean {
 /** Where the message box needs room under the picture (the field and its
  *  breathing room). */
 export const COMPOSER_ROOM = 56;
-/** The lower third's share of the picture's height. */
 export const LOWER_SHARE = 0.36;
 /** The room the chat button takes beside the message box: its 44 px and the
  *  composer row's own gap. */
@@ -163,7 +161,6 @@ export function holdsLate(event: VerticalAvailable, ticket: number | null): bool
   return event.ticket > ticket;
 }
 
-/** The chat's next state. */
 export function nextChat(state: VerticalChatState, input: VerticalChatInput): VerticalChatState {
   switch (state) {
     case 'lower':
@@ -253,24 +250,22 @@ export function missedWords(count: number): string {
   return resumeCountText(count);
 }
 
-/** What TalkBack reads for the chat button. */
-export function missedSpoken(count: number): string {
-  if (count <= 0) return 'Show chat';
-  return `Show chat, ${count} new ${count === 1 ? 'message' : 'messages'}`;
+export function missedSpoken(count: number, t: TranslateFn): string {
+  if (count <= 0) return t('vertical-view-show-chat');
+  return t('vertical-view-show-chat-new', { count });
 }
 
-/** The pill's word (the picture it switches to) and what TalkBack reads. */
-export function pill(served: StreamView): { text: string; spoken: string } {
+export function pill(served: StreamView, t: TranslateFn): { text: string; spoken: string } {
   return served === 'vertical'
-    ? { text: 'Landscape', spoken: 'Watch landscape' }
-    : { text: 'Vertical', spoken: 'Watch vertical' };
+    ? { text: t('vertical-view-landscape'), spoken: t('vertical-view-watch-landscape') }
+    : { text: t('vertical-view-vertical'), spoken: t('vertical-view-watch-vertical') };
 }
 
-/** The one-time note by the pill when vertical gave up the ad-free relay. */
-export const ADS_NOTE = 'Vertical plays straight from Twitch, so ads can show.';
+/** The catalog key of the one-time note by the pill when vertical gave up the ad-free relay. */
+export const ADS_NOTE_KEY = 'vertical-view-ads-note';
 
-/** The Ad-free page's line while the start's `reason` is `vertical`. */
-export const AD_FREE_DETAIL = 'Vertical view plays straight from Twitch. Ads can appear.';
+/** The catalog key of the Ad-free page's line while the start's `reason` is `vertical`. */
+export const AD_FREE_DETAIL_KEY = 'vertical-view-ad-free-detail';
 
 /** Rows that arrived since chat was cleared, per room. Each room's counter only
  *  grows (the slice's countable live rows); the anchor is taken on entering
@@ -279,7 +274,6 @@ export const AD_FREE_DETAIL = 'Vertical view plays straight from Twitch. Ads can
 export class MissedCount {
   private anchors = new Map<string, number>();
 
-  /** Chat was cleared: count from here. */
   clear(key: string, value: number): void {
     this.anchors.set(key, value);
   }
@@ -315,7 +309,6 @@ export function queueSkips(c: {
   return c.served === c.wanted;
 }
 
-/** Reads a `view` off a start's answer. */
 export function parseView(v: unknown): StreamView | null {
   return v === 'landscape' || v === 'vertical' ? v : null;
 }

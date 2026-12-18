@@ -1,22 +1,21 @@
-// Why Twitch is signed out, when StreamNook signed the user out itself, and the
-// one prompt that says so.
-//
-// Rust holds the reason (services/twitch_signin.rs) and carries it on the
-// Twitch row of the account roster, so every window reads the same answer and
-// it survives a relaunch. This file only words it and keeps the prompt in step
-// with it: the prompt appears when the reason does and goes when a sign-in
-// clears it.
+// Why Twitch is signed out when StreamNook signed the user out itself, and the
+// one prompt that says so. Rust holds the reason (services/twitch_signin.rs) on
+// the Twitch roster row; this file only words it and keeps the prompt in step.
 
+import { t as translate, type TranslateFn } from '../i18n';
 import { useAccountRosterStore, type AccountRoster, type SignInReason } from '../stores/accountRosterStore';
 
-const REASON_TEXT: Record<SignInReason, { sentence: string; short: string }> = {
+const REASON_KEYS: Record<SignInReason, { sentence: string; short: string }> = {
   new_permissions: {
-    sentence: 'Twitch needs you to sign in again for new features.',
-    short: 'Sign in again for new features',
+    sentence: 'twitch-sign-in-new-permissions-sentence',
+    short: 'twitch-sign-in-new-permissions-short',
+  },
+  session_expired: {
+    sentence: 'twitch-sign-in-session-expired-sentence',
+    short: 'twitch-sign-in-session-expired-short',
   },
 };
 
-/** The reason Twitch is waiting on a new sign-in, or null when none is owed. */
 export function twitchSignInReason(roster: AccountRoster | null | undefined): SignInReason | null {
   const twitch = roster?.main.find((a) => a.id === 'twitch');
   if (!twitch || twitch.status === 'connected') return null;
@@ -25,11 +24,14 @@ export function twitchSignInReason(roster: AccountRoster | null | undefined): Si
 
 /** Spoken to the viewer: a full sentence, or the `short` line for a row that
  *  already says "Twitch". */
-export function signInReasonText(reason: SignInReason, form: 'sentence' | 'short' = 'sentence'): string {
-  return REASON_TEXT[reason][form];
+export function signInReasonText(
+  reason: SignInReason,
+  t: TranslateFn,
+  form: 'sentence' | 'short' = 'sentence',
+): string {
+  return t((REASON_KEYS[reason] ?? REASON_KEYS.session_expired)[form]);
 }
 
-/** The pending reason, for surfaces that would otherwise hit a signed-out wall. */
 export function useTwitchSignInReason(): SignInReason | null {
   return useAccountRosterStore((s) => twitchSignInReason(s.roster));
 }
@@ -64,6 +66,6 @@ export function createSignInPrompt(deps: SignInPromptDeps): (reason: SignInReaso
     if (deps.isSignedIn()) deps.markSignedOut();
     if (shownFor === reason) return;
     shownFor = reason;
-    handle = deps.show(signInReasonText(reason));
+    handle = deps.show(signInReasonText(reason, translate));
   };
 }

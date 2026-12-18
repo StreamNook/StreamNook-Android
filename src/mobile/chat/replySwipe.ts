@@ -2,6 +2,7 @@
 // way round): the rules both phones follow, run on every finger move (so
 // they stay out of Rust, as the mod slider's per-move lookups do). The iPhone's twin is SNKit
 // ReplySwipe; both are tested against replySwipeCases.json.
+import type { TranslateFn } from '../../i18n';
 import { pickFittingText } from './placeholderFit';
 
 /** A leftward slide starts after this many px (the mod slider's own distance). */
@@ -33,7 +34,6 @@ export const PROVISIONAL_PREFIXES: readonly string[] = ['local-', 'kick-local-']
 /** One of your own lines still under its local id: nothing can reply to it or delete it yet. */
 export const notSentYet = (messageId: string): boolean => PROVISIONAL_PREFIXES.some((p) => messageId.startsWith(p));
 
-/** What a reply starts with. */
 export interface ReplyTarget {
   messageId: string;
   username: string;
@@ -46,7 +46,6 @@ export function replyShown(pull: number): number {
   return Math.min(REPLY_REACH, REPLY_ARM + (pull - REPLY_ARM) * REPLY_RESISTANCE);
 }
 
-/** Whether a pull arms the reply, given whether it was armed. */
 export function replyArmed(pull: number, was: boolean): boolean {
   return was ? pull >= REPLY_DISARM : pull >= REPLY_ARM;
 }
@@ -62,7 +61,6 @@ export interface ReplyDrag {
 }
 export const REPLY_DRAG_START: ReplyDrag = { armed: false };
 
-/** One finger move of an engaged reply swipe. */
 export function replyStep(
   drag: ReplyDrag,
   pull: number,
@@ -76,7 +74,6 @@ export function snapBackMs(motion: string | null | undefined): number {
   return motion === 'reduced' || motion === 'off' ? 0 : SNAP_BACK_MS;
 }
 
-/** A row as the reply rule reads it. */
 export interface ReplyRow {
   id: string;
   username: string;
@@ -111,7 +108,6 @@ export function replyRowOf(id: string, parsed: ParsedLine, provider: string | un
   };
 }
 
-/** The room's composer as the reply rule reads it. */
 export interface ComposerState {
   /** The landscape overlay or VOD replay: no composer. */
   readOnly: boolean;
@@ -120,11 +116,12 @@ export interface ComposerState {
   /** A moderator's warning not acknowledged yet. */
   warning: boolean;
   kickSignedOut: boolean;
+  twitchSignedOut?: boolean;
 }
 
 /** Whether a reply can start in this room. Emote-only counts: the emote menu types there. */
 export function composerTakesText(c: ComposerState): boolean {
-  return !c.readOnly && (c.blocked == null || c.blocked === 'emote_only') && !c.warning && !c.kickSignedOut;
+  return !c.readOnly && (c.blocked == null || c.blocked === 'emote_only') && !c.warning && !c.kickSignedOut && !c.twitchSignedOut;
 }
 
 /** The one reply rule: the swipe, the hold menu's Reply and the hint all follow it. */
@@ -142,6 +139,14 @@ export function replyAfterSend(draftId: string | null, sentWith: string | null):
 
 /** The paused hint's words for a column `width` px wide (`measure` gives a text's width); `flipped`
  *  is Left-handed swipes. */
-export function replyHintWords(width: number, measure: (text: string) => number | null, flipped = false): string {
-  return pickFittingText(flipped ? [REPLY_HINT_FLIPPED, REPLY_HINT_SHORT_FLIPPED] : [REPLY_HINT, REPLY_HINT_SHORT], width, measure);
+export function replyHintWords(
+  width: number,
+  measure: (text: string) => number | null,
+  flipped: boolean,
+  t: TranslateFn,
+): string {
+  const words = flipped
+    ? [t('m-reply-swipe-hint-flipped'), t('m-reply-swipe-hint-short-flipped')]
+    : [t('m-reply-swipe-hint'), t('m-reply-swipe-hint-short')];
+  return pickFittingText(words, width, measure);
 }

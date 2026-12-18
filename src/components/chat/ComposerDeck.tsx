@@ -4,9 +4,10 @@
 // component). The composer says when the box may teach (`HintGate`); these
 // pick the hint and the face and draw the hint layer over the empty field.
 import type { CSSProperties, Ref } from 'react';
-import { useEmoteMoment } from '../../hooks/useEmoteMoment';
+import { useEmoteMoment, type MomentEmote } from '../../hooks/useEmoteMoment';
 import type { ProviderId } from '../../types/providers';
 import { ComposerHintLayer } from './ComposerHintLayer';
+import { useT } from '../../i18n';
 import {
   deckFace,
   fanCards,
@@ -42,6 +43,7 @@ function DeckButton({
   label: string;
   buttonRef?: Ref<HTMLButtonElement>;
   onClick?: () => void;
+  onShiftClickMoment?: (moment: MomentEmote) => void;
   onMouseLeave?: () => void;
 }) {
   const moment = useEmoteMoment(room?.provider ?? null, room?.channel ?? null);
@@ -63,6 +65,7 @@ export function ComposerDeck({
   layerStyle,
   buttonRef,
   onClick,
+  onShiftClickMoment,
   onMouseLeave,
 }: {
   showButton: boolean;
@@ -80,11 +83,13 @@ export function ComposerDeck({
   layerStyle?: CSSProperties;
   buttonRef?: Ref<HTMLButtonElement>;
   onClick?: () => void;
+  onShiftClickMoment?: (moment: MomentEmote) => void;
   onMouseLeave?: () => void;
 }) {
   // The GIF hint points at the button's menu: without the button it is only
   // the prompt and commands.
   const cycle = hintCycle({ slash, gifs: gifs && showButton });
+  const t = useT();
   const hint = useComposerHint(gate.active, cycle, roomKeyOf(room), text);
   // Only a shown button can show a GIF chip.
   const gifLink = useGifLinkInBox(text, gifs && showButton);
@@ -101,14 +106,15 @@ export function ComposerDeck({
           label={label}
           buttonRef={buttonRef}
           onClick={onClick}
+          onShiftClickMoment={onShiftClickMoment}
           onMouseLeave={onMouseLeave}
         />
       )}
       {gate.layer && (
         <ComposerHintLayer
           hintKey={hint}
-          wide={HINT_WORDS[hint].wide}
-          narrow={HINT_WORDS[hint].narrow}
+          wide={t(HINT_WORDS[hint].wide)}
+          narrow={t(HINT_WORDS[hint].narrow)}
           className={layerClassName}
           style={layerStyle}
         />
@@ -151,7 +157,8 @@ export function PhoneHintLayer({
   pick: (wordings: string[]) => string;
   className?: string;
 }) {
+  const t = useT();
   const hint = useComposerHint(gate.active, hintCycle({ slash: false, gifs }), roomKeyOf(room), text);
   if (!gate.layer) return null;
-  return <ComposerHintLayer hintKey={hint} wide={pick([HINT_WORDS[hint].wide, HINT_WORDS[hint].narrow])} className={className} />;
+  return <ComposerHintLayer hintKey={hint} wide={pick([t(HINT_WORDS[hint].wide), t(HINT_WORDS[hint].narrow)])} className={className} />;
 }

@@ -1,22 +1,12 @@
-// Section rail for long settings tabs: the tab's sections listed down the
-// right edge of the pane, a hairline track beside them, and one accent
-// indicator that glides (spring) to whichever section you are reading.
-// Clicking a name scrolls there smoothly and the indicator follows.
-//
-// Typography-led, no chips or boxes: it reads like the margin of a well set
-// page and never competes with the settings themselves. Discovers sections
-// from the DOM (every SettingsSection carries data-settings-section), so any
-// tab with enough sections gets it without per-tab wiring.
-//
-// It follows whatever actually scrolls the sections: the container itself
-// (the Settings dialog's pane), the nearest scrolling ancestor, or the window
-// (streamnook.app's overlay page). A pinned header inside the container
-// (data-settings-sticky) counts as the top edge, so the section under it is
-// the one being read.
+// Section rail for long settings tabs. Discovers sections from the DOM (every
+// SettingsSection carries data-settings-section) and follows whatever scrolls
+// them: the container, the nearest scrolling ancestor, or the window
+// (streamnook.app's overlay page). A pinned header (data-settings-sticky) counts as the top edge.
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { motion } from 'framer-motion';
 import { Tooltip } from '../ui/Tooltip';
+import { usePrimitiveT } from './_primitives';
 import { setSectionInView } from './sectionInView';
 
 interface SectionNavProps {
@@ -41,7 +31,6 @@ interface Entry {
   displayLabel: string;
 }
 
-/** The element whose scrolling moves `el`, or null for the window. */
 function scrollerOf(el: HTMLElement): HTMLElement | null {
   for (let node: HTMLElement | null = el; node; node = node.parentElement) {
     const { overflowY } = getComputedStyle(node);
@@ -53,6 +42,7 @@ function scrollerOf(el: HTMLElement): HTMLElement | null {
 }
 
 export default function SectionNav({ containerRef, tabKey, hidden = false, minSections = 4, stickyTop, selectedId, onSelect }: SectionNavProps) {
+  const pt = usePrimitiveT();
   const [entries, setEntries] = useState<Entry[]>([]);
   const [spiedId, setActiveId] = useState<string | null>(null);
   const tabs = onSelect != null;
@@ -207,14 +197,13 @@ export default function SectionNav({ containerRef, tabKey, hidden = false, minSe
 
   return (
     <nav
-      aria-label={tabs ? 'Settings sections' : 'Sections on this page'}
+      aria-label={tabs ? pt('section-nav-settings-sections', 'Settings sections') : pt('section-nav-page-sections', 'Sections on this page')}
       // As tabs the host decides when the rail fits; as a jump list it shows
       // from 1120 px.
       className={`sn-section-rail sticky top-6 w-[168px] flex-shrink-0 self-start ${tabs ? 'block' : 'hidden min-[1120px]:block'}`}
       style={stickyTop ? { top: stickyTop } : undefined}
     >
       <div className="relative pl-4">
-        {/* The track: a hairline the indicator travels along. */}
         <span aria-hidden className="absolute bottom-1 left-0 top-1 w-px bg-white/[0.08]" />
         <ul className="flex flex-col">
           {entries.map((e) => {

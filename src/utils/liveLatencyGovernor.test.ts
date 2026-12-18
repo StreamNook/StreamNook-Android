@@ -41,9 +41,8 @@ describe('latency governor, latency-targeting hysteresis', () => {
     });
     vi.advanceTimersByTime(100);
     expect(video.playbackRate).toBeGreaterThan(1.0);
-    // Inside the band but still above the target: the old behaviour released
-    // here and parked the session at target + band for good. The finish runs
-    // at the fixed finish rate, not a glide.
+    // Inside the band but still above the target: the finish runs at the
+    // fixed finish rate, not a glide, instead of parking at target + band.
     latency = 3.5;
     vi.advanceTimersByTime(100);
     expect(video.playbackRate).toBeGreaterThan(1.0);
@@ -122,6 +121,31 @@ describe('latency governor, latency-targeting hysteresis', () => {
     });
     vi.advanceTimersByTime(100);
     expect(video.playbackRate).toBe(0.97);
+    stop();
+  });
+
+  it('holds 1.0x while isPausedByUser is true after a deliberate rewind (SN-910)', () => {
+    const video = fakeVideo(6);
+    let pausedByUser = false;
+    const stop = startLatencyGovernor(fakeHls, video, {
+      latencyTarget: () => 3,
+      getLatency: () => 12,
+      band: 0.75,
+      gain: 0.12,
+      ceiling: 1.05,
+      tickMs: 100,
+      isPausedByUser: () => pausedByUser,
+    });
+    vi.advanceTimersByTime(100);
+    expect(video.playbackRate).toBeGreaterThan(1.0);
+
+    pausedByUser = true;
+    vi.advanceTimersByTime(100);
+    expect(video.playbackRate).toBe(1.0);
+
+    pausedByUser = false;
+    vi.advanceTimersByTime(100);
+    expect(video.playbackRate).toBeGreaterThan(1.0);
     stop();
   });
 });

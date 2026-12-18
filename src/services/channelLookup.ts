@@ -10,11 +10,10 @@
 //   - A Kick name with `_` or `-`. Kick's API answers only the exact slug, and
 //     whether a username's underscores became hyphens in its slug depends on
 //     the account, so Rust tries both spellings and stores the one Kick reports.
-//
-// It also holds the one lookup needed after a channel is stored: the name of a
-// YouTube channel kept as a UC id, which otherwise reads as a string of letters.
 
 import { invoke } from '@tauri-apps/api/core';
+import type { TranslateFn } from '../i18n';
+import { boundedSet } from '../utils/boundedMap';
 import { isYouTubeLegacyPath, kickSlugHasTwoSpellings } from '../utils/parseChannelInput';
 
 /** The identifier to store for a parsed YouTube identifier. Rejects with a line
@@ -32,6 +31,7 @@ export async function resolveKickSlug(slug: string): Promise<string> {
   return invoke<string>('resolve_kick_slug', { name: slug });
 }
 
+const YOUTUBE_TITLES_MAX = 256;
 const youTubeTitles = new Map<string, Promise<string | null>>();
 
 /** A YouTube channel's name for its `UC…` id, or null when YouTube won't say.
@@ -47,13 +47,13 @@ export function youTubeChannelTitle(channelId: string): Promise<string | null> {
         youTubeTitles.delete(channelId);
         return null;
       });
-    youTubeTitles.set(channelId, title);
+    boundedSet(youTubeTitles, channelId, title, YOUTUBE_TITLES_MAX);
   }
   return title;
 }
 
 /** A lookup's rejection as a line for the add box. Rust words its own errors for
  *  this; anything else (a failed IPC call) gets a generic line. */
-export function lookupError(err: unknown, platform: string): string {
-  return typeof err === 'string' && err ? err : `Couldn't look that ${platform} channel up. Please try again.`;
+export function lookupError(err: unknown, platform: string, t: TranslateFn): string {
+  return typeof err === 'string' && err ? err : t('channel-lookup-failed', { platform });
 }

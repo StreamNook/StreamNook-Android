@@ -15,8 +15,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { User } from 'phosphor-react';
+import { useT } from '../../i18n';
 import EmoteProviderLogo from '../../components/chat/EmoteProviderLogo';
+import EmoteThumb from '../../components/chat/EmoteThumb';
+import { LegendaryName, LegendaryTierWord } from '../../components/chat/LegendaryName';
 import { inlineEmoteTier, sevenTvTierUrl } from '../../services/emoteService';
+import { useAppStore } from '../../stores/AppStore';
 import type { EmoteTabCandidate } from '../../utils/chatInputWord';
 
 // Tile plus its gap. The snap index is derived from this, so it has to match
@@ -26,6 +30,7 @@ const GAP = 6;
 const STRIDE = TILE + GAP;
 
 const Thumb: React.FC<{ tok: EmoteTabCandidate }> = ({ tok }) => {
+  const blurUnlisted = useAppStore((s) => s.settings.chat_design?.blur_unlisted_7tv_emotes ?? false);
   const emote = tok.emote;
   if (!emote) {
     // A chatter suggestion has no art, so it shows its name instead.
@@ -35,24 +40,36 @@ const Thumb: React.FC<{ tok: EmoteTabCandidate }> = ({ tok }) => {
       </span>
     );
   }
+  if (emote.provider === 'emoji' && tok.insertText) {
+    return <EmoteThumb emote={{ ...emote, insertText: tok.insertText }} size={36} />;
+  }
   const tier = inlineEmoteTier();
   const src =
     emote.provider === '7tv'
       ? emote.localUrl || sevenTvTierUrl(emote.id, tier)
       : emote.localUrl || emote.url;
-  return (
+  const shouldBlur = blurUnlisted && Boolean(emote.isUnlisted);
+  const img = (
     <img
       src={src}
       alt={emote.name}
       loading="lazy"
       draggable={false}
-      className="max-w-full max-h-full object-contain"
+      className={shouldBlur ? 'max-w-full max-h-full object-contain blur-[5px] scale-105' : 'max-w-full max-h-full object-contain'}
       onError={(e) => {
         const t = e.currentTarget;
         if (emote.localUrl && t.src !== emote.url) t.src = emote.url;
       }}
     />
   );
+  if (shouldBlur) {
+    return (
+      <span className="inline-flex max-w-full max-h-full items-center justify-center overflow-hidden rounded ring-1 ring-textPrimary/15">
+        {img}
+      </span>
+    );
+  }
+  return img;
 };
 
 interface Props {
@@ -61,6 +78,7 @@ interface Props {
 }
 
 export const MobileEmoteCarousel: React.FC<Props> = ({ candidates, onSelect }) => {
+  const t = useT();
   const scroller = useRef<HTMLDivElement>(null);
   // Stamped with the list it belongs to and compared during render, rather than
   // reset from an effect when the list changes. Writing state from an effect is
@@ -133,7 +151,9 @@ export const MobileEmoteCarousel: React.FC<Props> = ({ candidates, onSelect }) =
         {/* Where it comes from: the provider's logo (it names the provider, so
             only the set it is in sits beside it), or a person for a chatter. */}
         <span className="min-w-0 flex items-center gap-1.5">
-          <span className="text-[12px] font-semibold text-textPrimary truncate">{current.name}</span>
+          <span className="text-[12px] font-semibold text-textPrimary truncate">
+            <LegendaryName name={current.name} legendary={current.emote?.legendary} />
+          </span>
           {current.emote && (
             <span className="shrink-0 flex items-center gap-1 text-[10px] leading-none text-textMuted">
               <EmoteProviderLogo
@@ -143,14 +163,18 @@ export const MobileEmoteCarousel: React.FC<Props> = ({ candidates, onSelect }) =
                 tinted={current.emote.provider !== 'ffz'}
                 className="w-2.5 h-2.5"
               />
-              {current.sourceDetail}
+              {current.emote.legendary ? (
+                <LegendaryTierWord tier={current.emote.legendary.tier} className="font-semibold" />
+              ) : (
+                current.sourceDetail
+              )}
             </span>
           )}
           {current.chatter && (
-            <User size={10} weight="fill" className="shrink-0 text-textMuted" aria-label="Chatter" />
+            <User size={10} weight="fill" className="shrink-0 text-textMuted" aria-label={t('emote-menu-strip-chatter')} />
           )}
         </span>
-        <span className="text-[10px] text-textMuted shrink-0">Swipe, tap to use</span>
+        <span className="text-[10px] text-textMuted shrink-0">{t('emote-menu-strip-hint')}</span>
       </div>
     </motion.div>
   );

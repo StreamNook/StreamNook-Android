@@ -51,7 +51,9 @@ import {
   FastForward,
   FileText,
   Film,
+  Flame,
   Flashlight,
+  FlipHorizontal2,
   FolderOpen,
   Funnel,
   Gauge,
@@ -183,9 +185,11 @@ import {
 
 /** Titles that mean the same thing wherever they appear. */
 const BY_TITLE: Record<string, LucideIcon> = {
-  // Player
   'Stream switching': Shuffle,
   'Follow raids': Swords,
+  'Advance queue when stream ends': ListVideo,
+  'Switch queue if category changes': ArrowLeftRight,
+  'Skip offline queued streams': FastForward,
   'Stay in chat': MessageCircle,
   'AV1 & h265': Film,
   'Video codecs': Film,
@@ -220,7 +224,14 @@ const BY_TITLE: Record<string, LucideIcon> = {
   'App language': Globe,
   Languages: Languages,
 
-  // Chat
+  'Chat profiles': SlidersHorizontal,
+  'Chat translation': Languages,
+  'Show Translate on messages': Languages,
+  'Translate into': Globe,
+  'Translate from': ListFilter,
+  'Translate every chat': Languages,
+  'Languages on this device': HardDrive,
+  'Show the bar': PanelRight,
   Overlay: PictureInPicture2,
   Layout: PanelRight,
   'Keep screen on': Sun,
@@ -229,6 +240,8 @@ const BY_TITLE: Record<string, LucideIcon> = {
   Currency: Banknote,
   Polls: Vote,
   Predictions: TrendingUp,
+  'Hype Train bar': Flame,
+  'Level-up confetti': PartyPopper,
   'Confetti cleanup': PartyPopper,
   Redemptions: Award,
   'Pin mentions': Pin,
@@ -243,6 +256,8 @@ const BY_TITLE: Record<string, LucideIcon> = {
   'Event text': PenLine,
   Dividers: SeparatorHorizontal,
   'Striped rows': Rows3,
+  'Chat background': Blend,
+  'Padding style': MoveHorizontal,
   'Text size': ALargeSmall,
   'Activity feed size': ALargeSmall,
   'Text weight': Bold,
@@ -279,6 +294,7 @@ const BY_TITLE: Record<string, LucideIcon> = {
   'Emoji style': Smile,
   'Smiley style': Smile,
   'Personal emotes': SmilePlus,
+  'Blur unlisted 7TV emotes': EyeOff,
   'Emote words': Captions,
   'Sentences only': WholeWord,
   'Word size': ALargeSmall,
@@ -290,6 +306,7 @@ const BY_TITLE: Record<string, LucideIcon> = {
   'FFZ effects': Wand,
   Modifiers: Combine,
   'BetterTTV modifiers': Combine,
+  'Show emote modifier text': Type,
   'Giant emotes': Maximize,
   'Duplicate sends': Copy,
   'Ctrl+Enter': CornerDownLeft,
@@ -297,6 +314,7 @@ const BY_TITLE: Record<string, LucideIcon> = {
   'Chat modes': ShieldHalf,
   'Hide placeholder': TextCursorInput,
   'Hide emote button': EyeOff,
+  'Default emote tab': LayoutGrid,
   'Inbox button': Inbox,
   'Wallet balance': Wallet,
   'Points balance': Wallet,
@@ -311,6 +329,7 @@ const BY_TITLE: Record<string, LucideIcon> = {
   'Smooth resume': FastForward,
   Scrollback: ScrollText,
   'Message history': ScrollText,
+  'Message batching': Timer,
   'Menu style': Menu,
   'Known bots': Bot,
   Everywhere: Globe,
@@ -362,13 +381,11 @@ const BY_TITLE: Record<string, LucideIcon> = {
   Reminders: AlarmClock,
   Nicknames: PenLine,
 
-  // Cache
   'Disk cache': HardDrive,
   'Refresh after': CalendarClock,
   Storage: Database,
   'Followed channels': CloudDownload,
 
-  // Support
   'Detailed log': FileText,
   'Log export': Share,
   'Log folder': FolderOpen,
@@ -380,27 +397,31 @@ const BY_TITLE: Record<string, LucideIcon> = {
   'Missed mentions': AtSign,
   'Privacy policy': FileText,
 
-  // Theme
   Theme: Palette,
   Glassiness: Droplets,
   Font: Type,
   'OLED accent': Droplet,
   'Blur behind glass': Aperture,
 
-  // Ad-free
   'Ad-free playback': ShieldCheck,
   Relays: Route,
 
-  // Notifications
   Notifications: Bell,
   'Live channels': Radio,
   'Mentions and replies': AtSign,
   Whispers: MessageCircle,
   Drops: Package,
+  'Emote drops': Smile,
   'New badges': Medal,
+  'Ending-soon badges': AlarmClock,
+  'Reminder timing': AlarmClock,
   'Which channels': ListFilter,
   'Instant alerts': Zap,
   'How often to check': AlarmClock,
+
+  'Action notices': Megaphone,
+  'Hide strikethrough': EyeOff,
+  'Flip video horizontally': FlipHorizontal2,
 };
 
 /** Short names that mean different things in different sections ("Style",
@@ -424,6 +445,10 @@ const BY_SECTION: Record<string, Record<string, LucideIcon>> = {
   'Repeated Messages': { Mode: Repeat2, 'Collapse repeats': Repeat2 },
   'Moderating Messages': { Style: Paintbrush, Length: MoveHorizontal, Steps: ListOrdered },
   'Highlight Appearance': { Style: PaintBucket },
+  StreamNook: {
+    'Tier highlights': Sparkles,
+    'StreamNook user alerts': BellRing,
+  },
   'Settings file': { Export: Share, Import: Download },
   'Small notices': {
     'Welcome back': Hand,
@@ -432,6 +457,7 @@ const BY_SECTION: Record<string, Record<string, LucideIcon>> = {
     'Quality changes': Gauge,
     'Stream restarted': RefreshCw,
     'Resumed video': History,
+    'Emote Chests': PackageOpen,
   },
   Mentions: {
     'Counts as a mention': ListChecks,

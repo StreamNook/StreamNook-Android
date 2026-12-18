@@ -1,10 +1,7 @@
-// Desktop Performance mode (Settings > Interface > Performance mode). Rust
-// decides when it is active (services::performance_mode: "In the background"
-// depends on whether ANY StreamNook window is in front, which no single page
-// can see) and tells every window through `performance-state`. This module
-// applies it to the window it runs in: decorative loops rest and CSS
-// animations finish at once (utils/lowPower), the backdrop blur goes (themes),
-// and with Freeze emotes the chat draws first frames. The video is untouched.
+// Desktop Performance mode. Rust decides when it is active (no single page can
+// see whether ANY StreamNook window is in front) and tells every window through
+// `performance-state`. This module applies it to the window it runs in: loops
+// rest (utils/lowPower), the blur goes (themes), the video is untouched.
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isPerformanceQuiet, setLowPowerSource } from './lowPower';
@@ -14,7 +11,6 @@ import { peekPreloadedSettings } from '../bootPreload';
 import { Logger } from './logger';
 import type { Settings } from '../types';
 
-/** What Rust sends (`performance_mode::PerformanceState`). */
 export interface PerformanceState {
   active: boolean;
   still_chat: boolean;
@@ -42,8 +38,25 @@ function timelineNow(): number | null {
 export function finishReplays(uncapAt: number | null): void {
   if (uncapAt === null || typeof document === 'undefined') return;
   if (typeof document.getAnimations !== 'function' || typeof CSSAnimation === 'undefined') return;
-  const first = document.getAnimations()[0];
-  if (first) void first.playState;
+  const animations = document.getAnimations();
+  if (animations.length === 0) return;
+  // Avoid forcing a synchronous style recalc (`void animations[0].playState`)
+  // unless there is actually a finite non-exempt CSS animation to finish (SN-826).
+  let hasCandidate = false;
+  for (const a of animations) {
+    try {
+      if (!(a instanceof CSSAnimation)) continue;
+      if (a.effect?.getComputedTiming().iterations === Infinity) continue;
+      const target = (a.effect as KeyframeEffect | null)?.target;
+      if (target?.matches?.(CHEAP_EXEMPT)) continue;
+      hasCandidate = true;
+      break;
+    } catch {
+      // ignore detached animation
+    }
+  }
+  if (!hasCandidate) return;
+  void animations[0].playState;
   for (const a of document.getAnimations()) {
     try {
       if (!(a instanceof CSSAnimation)) continue;

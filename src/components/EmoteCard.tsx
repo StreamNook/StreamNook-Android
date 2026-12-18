@@ -1,11 +1,7 @@
 // The card an emote opens when clicked in chat: the emote large, its name and
-// where it comes from, and the people who made it as chips that go to their
-// profiles (a Twitch account opens StreamNook's profile view; 7TV, BetterTTV
-// and FFZ creators their page there). Rust answers who made it and builds the
-// links (`emote_credit` with `detail`), cached per emote.
-//
-// 7TV emotes clicked in the main window open the 7TV spotlight instead, which
-// carries the same creator chip plus its add-to-channel tools.
+// where it comes from, and its creators as chips. Rust answers who made it
+// (`emote_credit` with `detail`), cached per emote. 7TV emotes clicked in the
+// main window open the 7TV spotlight instead.
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
@@ -14,10 +10,11 @@ import { Copy, ExternalLink, X } from 'lucide-react';
 import { CreatorChip } from './chat/CreatorChip';
 import { useAppStore } from '../stores/AppStore';
 import { useEmoteCardStore, type EmoteCardTarget } from '../stores/emoteCardStore';
+import { useLocale, useT } from '../i18n';
 import { emoteLargeUrl, emoteProviderLabel, fetchEmoteCredit, type EmoteCredit } from '../services/emoteCredit';
 import { openExternal } from '../utils/openExternal';
+import { LegendaryName } from './chat/LegendaryName';
 
-/** Art box: the emote large enough to read, wide emotes keep their shape. */
 const ART_PX = 112;
 /** How long the card waits for Rust before showing, so a normal answer lands
  *  before the first frame and the chips never push the card around. */
@@ -31,10 +28,12 @@ export default function EmoteCard() {
 }
 
 function Card({ emote, onClose }: { emote: EmoteCardTarget; onClose: () => void }) {
+  const t = useT();
   const [credit, setCredit] = useState<EmoteCredit | null>(null);
   const [settled, setSettled] = useState(false);
   const [lookupDone, setLookupDone] = useState(false);
   const [art, setArt] = useState(() => emoteLargeUrl(emote.provider, emote.id, emote.url));
+  const localeRevision = useLocale().revision;
 
   useEffect(() => {
     let live = true;
@@ -56,7 +55,7 @@ function Card({ emote, onClose }: { emote: EmoteCardTarget; onClose: () => void 
       live = false;
       window.clearTimeout(timer);
     };
-  }, [emote]);
+  }, [emote, localeRevision]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -71,16 +70,15 @@ function Card({ emote, onClose }: { emote: EmoteCardTarget; onClose: () => void 
 
   if (!settled) return null;
 
-  const provider = emoteProviderLabel(emote.provider);
-  // Rust's line (alias, provider and kind); the provider's name alone when no answer came.
+  const provider = emoteProviderLabel(emote.provider, t);
   const subtitle = credit?.subtitle ?? provider;
   const creators = credit?.creators ?? [];
   const pageUrl = credit?.pageUrl;
 
   const copyName = () => {
     void navigator.clipboard.writeText(emote.name).then(
-      () => useAppStore.getState().addToast(`Copied ${emote.name}`, 'success', undefined, { notice: 'copied' }),
-      () => useAppStore.getState().addToast('Could not copy the name', 'error'),
+      () => useAppStore.getState().addToast(t('emote-card-copied', { name: emote.name }), 'success', undefined, { notice: 'copied' }),
+      () => useAppStore.getState().addToast(t('emote-card-copy-failed'), 'error'),
     );
   };
 
@@ -99,7 +97,7 @@ function Card({ emote, onClose }: { emote: EmoteCardTarget; onClose: () => void 
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close"
+          aria-label={t('common-close')}
           autoFocus
           className="absolute right-3 top-3 rounded p-1.5 text-textSecondary hover:bg-glass hover:text-textPrimary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent/70"
         >
@@ -120,7 +118,9 @@ function Card({ emote, onClose }: { emote: EmoteCardTarget; onClose: () => void 
         </span>
 
         <div className="mt-3 flex flex-col items-center gap-0.5">
-          <h2 className="text-lg font-semibold leading-tight text-textPrimary [overflow-wrap:anywhere]">{emote.name}</h2>
+          <h2 className="text-lg font-semibold leading-tight text-textPrimary [overflow-wrap:anywhere]">
+            <LegendaryName name={emote.name} legendary={credit?.legendary} />
+          </h2>
           <span className="text-xs text-textSecondary">{subtitle}</span>
         </div>
 
@@ -137,7 +137,7 @@ function Card({ emote, onClose }: { emote: EmoteCardTarget; onClose: () => void 
           // Said only when the provider answered: a failed lookup claims nothing.
           credit?.emptyLine ? <p className="mt-3 text-xs text-textMuted">{credit.emptyLine}</p> : null
         ) : (
-          <p className="mt-3 text-xs text-textMuted">Looking up who made it...</p>
+          <p className="mt-3 text-xs text-textMuted">{t('emote-card-looking-up')}</p>
         )}
 
         <div className="mt-4 flex items-center justify-center gap-4">
@@ -157,7 +157,7 @@ function Card({ emote, onClose }: { emote: EmoteCardTarget; onClose: () => void 
             className="flex items-center gap-1.5 py-1 text-xs text-textSecondary hover:text-textPrimary"
           >
             <Copy size={13} />
-            Copy name
+            {t('emote-card-copy-name')}
           </button>
         </div>
       </motion.div>

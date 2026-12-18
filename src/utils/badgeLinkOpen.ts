@@ -12,7 +12,6 @@ export interface BadgeLinkTarget {
   version: string;
 }
 
-/** One version of a Twitch badge set, as Twitch's list carries it. */
 export interface BadgeVersion {
   id: string;
   image_url_1x: string;
@@ -26,10 +25,10 @@ export interface BadgeVersion {
 }
 
 /** What the sheet says when Twitch's list was read and has no such badge. */
-export const BADGE_NOT_FOUND_TEXT = "Couldn't find this badge yet";
+export const BADGE_NOT_FOUND_KEY = 'badge-link-open-not-found';
 
 /** What the sheet says when the list could not be read at all (offline, a rejected read, too slow). */
-export const BADGE_LOAD_FAILED_TEXT = "Couldn't load this badge";
+export const BADGE_LOAD_FAILED_KEY = 'badge-link-open-load-failed';
 
 /** How long a badge link waits for the list before the sheet says it failed. */
 export const BADGE_LINK_LIMIT_MS = 6000;
@@ -97,7 +96,6 @@ const hitAnswer = (hit: BadgeVersion & { set_id: string }): BadgeLinkAnswer => (
   setId: hit.set_id,
 });
 
-/** The list as already cached, or null when there is none (or the read was rejected). */
 async function readCachedList(): Promise<TwitchBadgeList | null> {
   try {
     return asList(await invoke<unknown>('get_cached_global_badges'));

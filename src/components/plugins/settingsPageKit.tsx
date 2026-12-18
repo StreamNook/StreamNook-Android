@@ -23,10 +23,12 @@ import {
 } from 'react';
 import { motion } from 'framer-motion';
 import { Award, ChevronDown, Play, Plus, TriangleAlert, X } from 'lucide-react';
+import { Activity } from 'phosphor-react';
 import { ACCENT_BUTTON, ACCENT_FILL, GLAZE_PILL } from '../ui/glazeButtons';
 import SectionNav from '../settings/SectionNav';
 import { descKey, ResetArrow, SegmentedSelect, slugifyKey, usePrimitiveT, useRowName, useSectionName } from '../settings/_primitives';
 import { IS_MOBILE } from '../../utils/platform';
+import { useT } from '../../i18n';
 import { Tooltip } from '../ui/Tooltip';
 import { progressPercent, readDisclosureOpen, writeDisclosureOpen } from './settingsKitPure';
 
@@ -41,7 +43,7 @@ export function SettingsPage({ railKey, children }: { railKey: string; children:
   const scrollRef = useRef<HTMLDivElement>(null);
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto custom-scrollbar animate-in fade-in">
-      <div className="mx-auto flex max-w-[1024px] justify-center gap-10 px-6 pb-10 pt-6">
+      <div className="mx-auto flex max-w-[1024px] justify-center gap-10 pb-10">
         <div className="w-full min-w-0 max-w-3xl space-y-8">{children}</div>
         <SectionNav containerRef={scrollRef} tabKey={railKey} />
       </div>
@@ -54,7 +56,7 @@ export function SettingsPage({ railKey, children }: { railKey: string; children:
 export function PillList({
   items,
   numbered = false,
-  placeholder = 'Add',
+  placeholder: placeholderProp,
   onChange,
 }: {
   items: string[];
@@ -63,6 +65,8 @@ export function PillList({
   placeholder?: string;
   onChange: (next: string[]) => void;
 }) {
+  const t = useT();
+  const placeholder = placeholderProp ?? t('common-add');
   const [input, setInput] = useState('');
   const add = () => {
     const name = input.trim();
@@ -81,7 +85,7 @@ export function PillList({
           <span className="min-w-0 truncate">{item}</span>
           <button
             type="button"
-            aria-label={`Remove ${item}`}
+            aria-label={t('plugin-remove-item', { name: item })}
             onClick={() => onChange(items.filter((_, j) => j !== i))}
             className="rounded-full p-0.5 text-textMuted transition-colors hover:bg-white/10 hover:text-textPrimary"
           >
@@ -109,7 +113,7 @@ export function PillList({
             onClick={add}
             className="ml-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11.5px] font-medium text-accent transition-colors hover:bg-accent/25"
           >
-            Add
+            {t('common-add')}
           </button>
         )}
       </div>
@@ -234,8 +238,9 @@ export function SubControl({
     shownTitle ?? (secSlug && rowSlug ? pt(`settings-sub-${secSlug}-${rowSlug}-${subSlug}`, rowScopedTitle) : rowScopedTitle);
   const displayDescription = description
     ? (() => {
-        const contentFb = pt(descKey(description), description);
-        const fb = pt(`settings-sub-${subSlug}-desc`, pt(`settings-row-${subSlug}-desc`, contentFb));
+        const byContent = pt(descKey(description), '');
+        if (byContent && !byContent.includes('{$')) return byContent;
+        const fb = pt(`settings-sub-${subSlug}-desc`, pt(`settings-row-${subSlug}-desc`, description));
         const rs = rowSlug ? pt(`settings-sub-${rowSlug}-${subSlug}-desc`, fb) : fb;
         return secSlug && rowSlug ? pt(`settings-sub-${secSlug}-${rowSlug}-${subSlug}-desc`, rs) : rs;
       })()
@@ -446,6 +451,7 @@ export function ModeSwitch<T extends string>({
   onChange,
   label,
   disabled = false,
+  allowReselect = false,
 }: {
   value: T;
   options: ModeOption<T>[];
@@ -453,6 +459,9 @@ export function ModeSwitch<T extends string>({
   /** What the group chooses, for screen readers. */
   label: string;
   disabled?: boolean;
+  /** Allows clicking the already-selected option (e.g. clicking Off while a
+   *  manual one-shot job is still active or queued). */
+  allowReselect?: boolean;
 }) {
   // One pill per switch: two switches on a page must never trade pills.
   const pillId = useId();
@@ -472,7 +481,7 @@ export function ModeSwitch<T extends string>({
             role="radio"
             aria-checked={on}
             onClick={() => {
-              if (!on) onChange(opt.value);
+              if (!on || allowReselect) onChange(opt.value);
             }}
             // In a narrow window each choice keeps its label's width plus an
             // equal share of what is left, so a long label is never cut.
@@ -542,6 +551,7 @@ export function StatusCard({
     onChange: (next: string) => void;
     label: string;
     disabled?: boolean;
+    allowReselect?: boolean;
   };
   queue?: {
     heading: string;
@@ -551,6 +561,7 @@ export function StatusCard({
   };
   choices?: { key: string; icon?: ReactNode; title: string; text: string; onPick: () => void }[];
 }) {
+  const t = useT();
   // The card keeps one height in every state, so nothing below it ever moves:
   // a hidden sizer lays out the tallest shape (label row, one title line, two
   // subtitle lines, the bar row), and the real content sits centered over it,
@@ -594,6 +605,7 @@ export function StatusCard({
             onChange={modes.onChange}
             label={modes.label}
             disabled={modes.disabled}
+            allowReselect={modes.allowReselect}
           />
         </div>
       )}
@@ -617,7 +629,12 @@ export function StatusCard({
       >
         <div className="animate-enter-fade motion-reduce:animate-none">
         <div className="flex min-h-[22px] flex-wrap items-center gap-2">
-          <span className="text-[12px] font-semibold uppercase tracking-[0.12em] text-textMuted">{label}</span>
+          <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-[0.12em] text-textMuted">
+            <span className="inline-flex text-accent-on-surface" aria-hidden>
+              <Activity size={13} weight="bold" />
+            </span>
+            {label}
+          </span>
           {tag && (
             <span
               className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-semibold text-textPrimary"
@@ -699,7 +716,7 @@ export function StatusCard({
               </span>
               <span className="mt-px inline-flex shrink-0 items-center gap-1 text-[12px] font-semibold text-accent-on-surface opacity-80 transition-opacity group-hover:opacity-100">
                 <Play size={11} className="fill-current" />
-                Start
+                {t('plugin-kit-start')}
               </span>
             </button>
           ))}
@@ -752,14 +769,18 @@ export function Disclosure({
   id,
   title,
   summary,
+  variant = 'card',
   children,
 }: {
   id: string;
   title: string;
   /** What is set inside, in one line, shown while shut. */
   summary: string;
+  /** `row`: a hairline-topped row inside a card that already frames it, with no glaze of its own. */
+  variant?: 'card' | 'row';
   children: ReactNode;
 }) {
+  const flat = variant === 'row';
   const [open, setOpen] = useState(() => readDisclosureOpen(id));
   // `mounted` keeps the content in the tree through the closing animation;
   // `shown` is the animated height; `settled` lets a fully open fold stop
@@ -803,9 +824,12 @@ export function Disclosure({
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={toggle}
-        // The glaze, lit a little brighter under the pointer, like the chrome's own controls.
-        className="chrome-glaze chrome-glaze--control flex w-full items-center justify-between gap-4 px-4 py-3.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--color-text-primary)]"
-        style={FOLD_GLAZE}
+        className={`flex w-full items-center justify-between gap-4 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--color-text-primary)] ${
+          flat
+            ? `${CARD_RULE} mt-3 pt-3`
+            : 'chrome-glaze chrome-glaze--control px-4 py-3.5'
+        }`}
+        style={flat ? undefined : FOLD_GLAZE}
       >
         <span className="min-w-0">
           <span className="block text-[14px] font-semibold text-textPrimary">{title}</span>
@@ -832,7 +856,7 @@ export function Disclosure({
               className="transition-opacity duration-[220ms] ease-out motion-reduce:transition-none"
               style={{ paddingTop: 8, opacity: shown ? 1 : 0 }}
             >
-              <div className="chrome-glaze settings-glaze px-4">{children}</div>
+              {flat ? children : <div className="chrome-glaze settings-glaze px-4">{children}</div>}
             </div>
           )}
         </div>
@@ -844,9 +868,10 @@ export function Disclosure({
 /** Autopilot 0.4.x drew the app's own Drops settings page through this name.
  *  The page ships with the plugin now, so an older Autopilot gets a pointer. */
 export function DropsSettingsTab(_props: Record<string, unknown>) {
+  const t = useT();
   return (
     <div className="flex h-full items-center justify-center px-6 text-center text-[13px] text-textSecondary">
-      Update Autopilot in the Marketplace to see its settings here.
+      {t('plugin-kit-update-autopilot')}
     </div>
   );
 }

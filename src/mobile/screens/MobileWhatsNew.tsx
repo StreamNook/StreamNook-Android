@@ -8,11 +8,6 @@
 // The mobile changelog is the `notes` field of the Android update manifest,
 // which is written next to the APK it describes. That makes the changelog and
 // the build it belongs to physically impossible to get out of step.
-//
-// Limitation worth knowing: the manifest only ever describes the CURRENT
-// release, so this shows one entry rather than a history. A real archive would
-// need a separate object in R2 that accumulates past releases; that is worth
-// doing once there are enough Android releases for a history to mean anything.
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -29,6 +24,9 @@ import {
   UserCircle,
   Wrench,
 } from 'phosphor-react';
+import { useT } from '../../i18n';
+import { useFormat } from '../../i18n/format';
+import { Rich } from '../../i18n/Rich';
 import { getAppVersion } from '../updateCheck';
 import { Logger } from '../../utils/logger';
 import type { AndroidChangeTopic, AndroidRelease } from '../../types';
@@ -56,8 +54,10 @@ const topicIcon = (topic: AndroidChangeTopic) => {
 };
 
 /** Designed skeleton rather than the word "Loading". */
-const Skeleton: React.FC = () => (
-  <div className="space-y-4" aria-busy="true" aria-label="Loading release notes">
+const Skeleton: React.FC = () => {
+  const t = useT();
+  return (
+  <div className="space-y-4" aria-busy="true" aria-label={t('m-mobile-whats-new-loading')}>
     <div className="flex items-center gap-3">
       <div className="h-11 w-11 rounded-xl bg-surface animate-pulse shrink-0" />
       <div className="flex-1 space-y-2">
@@ -78,9 +78,12 @@ const Skeleton: React.FC = () => (
       ))}
     </div>
   </div>
-);
+  );
+};
 
 export const MobileWhatsNew: React.FC = () => {
+  const t = useT();
+  const fmt = useFormat();
   const [release, setRelease] = useState<AndroidRelease | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
@@ -120,13 +123,17 @@ export const MobileWhatsNew: React.FC = () => {
         <div className="h-14 w-14 rounded-2xl bg-surface flex items-center justify-center mb-3">
           <Sparkle size={24} className="text-textMuted" />
         </div>
-        <div className="text-[15px] font-semibold text-textPrimary">No release notes right now</div>
+        <div className="text-[15px] font-semibold text-textPrimary">{t('m-mobile-whats-new-none')}</div>
         <div className="mt-1 text-[13px] text-textMuted max-w-[260px] leading-relaxed">
-          These load from the update service, so this usually just means no connection.
+          {t('m-mobile-whats-new-none-hint')}
         </div>
         {running && (
           <div className="mt-4 text-[12.5px] text-textMuted">
-            You are on <span className="text-textSecondary font-medium">{running}</span>
+            <Rich
+              id="m-mobile-whats-new-running"
+              args={{ version: running }}
+              tags={{ b: (c) => <span className="text-textSecondary font-medium">{c}</span> }}
+            />
           </div>
         )}
       </div>
@@ -134,7 +141,7 @@ export const MobileWhatsNew: React.FC = () => {
   }
 
   const date = release.published_at
-    ? new Date(release.published_at).toLocaleDateString(undefined, {
+    ? fmt.date(new Date(release.published_at), {
         year: 'numeric',
         month: 'long',
         day: 'numeric',
@@ -165,13 +172,13 @@ export const MobileWhatsNew: React.FC = () => {
             {isRunning ? (
               <span className="inline-flex items-center gap-1.5 text-[12.5px] text-success">
                 <CheckCircle size={14} weight="fill" />
-                You are on this version
+                {t('m-mobile-whats-new-on-this')}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-[12.5px] text-accent">
                 <DownloadSimple size={14} weight="bold" />
-                Update available
-                {running && <span className="text-textMuted">· you are on {running}</span>}
+                {t('m-mobile-whats-new-update-available')}
+                {running && <span className="text-textMuted">{t('m-mobile-whats-new-you-are-on', { version: running })}</span>}
               </span>
             )}
           </div>
@@ -205,7 +212,7 @@ export const MobileWhatsNew: React.FC = () => {
           })}
         </div>
       ) : (
-        <div className="text-[14px] text-textMuted">No notes for this release.</div>
+        <div className="text-[14px] text-textMuted">{t('m-mobile-whats-new-no-notes')}</div>
       )}
     </div>
   );

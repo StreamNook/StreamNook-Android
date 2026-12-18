@@ -1,17 +1,14 @@
-// The inbox: one timeline, newest first, of every mention, reply, highlight
-// and whisper conversation, with chips across the top to narrow it. One
-// component, two ways in: the bottom sheet the message bar's tray opens, and
-// You > Inbox.
-//
-// Rust builds the view (`get_inbox_view`): it filters by chip, folds identical
-// messages in a row into one, merges the whisper conversations in by time, and
-// attaches the senders' pictures it has. This draws it, relays taps, and marks
-// the mention rows that were on screen read when it closes. A whisper
-// conversation is read only by opening it.
+// The inbox: one timeline, newest first, of every mention, reply, highlight and
+// whisper conversation, with chips to narrow it. One component, two ways in: the
+// bottom sheet the message bar's tray opens, and You > Inbox. Rust builds the
+// view (`get_inbox_view`); this draws it, relays taps, and marks the mention
+// rows that were on screen read when it closes.
 import { mentionRowIdsOf, useInboxFocus } from '../../components/inbox/useInboxFocus';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArrowLeft, BellSlash, Bell, Check, Trash } from 'phosphor-react';
 import { CheckCheck, ChevronDown, Settings } from 'lucide-react';
+import { useT } from '../../i18n';
+import { useFormat } from '../../i18n/format';
 import { useAppStore } from '../../stores/AppStore';
 import { useMobileNavStore } from '../navStore';
 import { MobileSheet } from '../ui/MobileSheet';
@@ -21,7 +18,7 @@ import { PullToRefresh } from '../ui/PullToRefresh';
 import { ProviderMark } from '../../components/ProviderLogo';
 import { PinnedChatter } from '../../components/chat/PinnedChatter';
 import { Logger } from '../../utils/logger';
-import { SESSION_PROBLEM_TEXT } from '../../utils/whisperDelivery';
+import { SESSION_PROBLEM_KEY } from '../../utils/whisperDelivery';
 import type { InboxMentionItem, InboxWhisperItem, WhisperRowMeta } from '../../types';
 import {
   PAGE_SIZE,
@@ -42,7 +39,7 @@ import {
   type InboxItem,
   type InboxViewPayload,
 } from './mentionInbox';
-import { CHIP_LABEL, emptyWords, foldedWords, inboxTime, whereWords } from './inboxText';
+import { CHIP_LABEL_KEY, emptyWords, foldedWords, inboxTime, whereWords } from './inboxText';
 import { InboxFace, InboxMessage, InboxParts } from './InboxParts';
 import { chipsOf, faceOfEntry, mentionItems, mergePage, seenIdsOf, whisperName, whisperPreview } from './inboxModel';
 import {
@@ -62,7 +59,6 @@ const ICON_BOX = 'flex w-6 h-6 shrink-0 items-center justify-center';
 const ROW_BUTTON =
   'w-full flex items-start gap-2.5 px-3 py-2.5 text-left active:bg-textPrimary/5 select-none [-webkit-touch-callout:none]';
 
-/** A press that is a tap, or a hold after `LONG_PRESS_MS` that is not. */
 function usePressHold(onHold: () => void, onTap: () => void) {
   const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number; fired: boolean } | null>(null);
   const cancel = () => {
@@ -95,12 +91,13 @@ const MentionRow: React.FC<{
   now: number;
   mixed: boolean;
   onHold: (row: InboxItem) => void;
-  /** A pinned mention asked for this row (SN-284). */
   focused?: boolean;
 }> = React.memo(({ row, now, mixed, onHold, focused = false }) => {
+  const t = useT();
+  const fmt = useFormat();
   const [open, setOpen] = useState(false);
   const entry = row.entry;
-  const where = whereWords(entry);
+  const where = whereWords(entry, t);
   const read = !row.unread;
   const press = usePressHold(
     () => onHold(row),
@@ -137,11 +134,11 @@ const MentionRow: React.FC<{
               </span>
             )}
             <span className="flex-1" />
-            <span className="shrink-0 text-[11.5px] text-textMuted tabular-nums">{inboxTime(entry.at_ms, now)}</span>
+            <span className="shrink-0 text-[11.5px] text-textMuted tabular-nums">{inboxTime(entry.at_ms, now, t, fmt)}</span>
             <span
               className="shrink-0 w-2 h-2 rounded-full self-center ml-1"
               style={{ background: row.unread ? 'var(--color-accent)' : 'transparent' }}
-              aria-label={row.unread ? 'Unread' : undefined}
+              aria-label={row.unread ? t('m-inbox-panel-unread') : undefined}
             />
           </span>
           <span
@@ -161,7 +158,7 @@ const MentionRow: React.FC<{
             aria-expanded={open}
             className="sn-touch-y flex items-center gap-1 text-[12px] font-medium text-textMuted active:text-textPrimary"
           >
-            {foldedWords(entry, row.folded.length + 1)}
+            {foldedWords(entry, row.folded.length + 1, t)}
             <ChevronDown size={13} strokeWidth={2.4} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
           </button>
           {open && (
@@ -177,8 +174,8 @@ const MentionRow: React.FC<{
                   className="flex items-center gap-2 py-1.5 text-left text-[12.5px] text-textSecondary active:text-textPrimary"
                 >
                   <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: f.read ? 'var(--color-border)' : 'var(--color-accent)' }} />
-                  <span className="tabular-nums text-textMuted w-12 shrink-0">{inboxTime(f.at_ms, now)}</span>
-                  <span className="truncate">The same message</span>
+                  <span className="tabular-nums text-textMuted w-12 shrink-0">{inboxTime(f.at_ms, now, t, fmt)}</span>
+                  <span className="truncate">{t('m-inbox-panel-same-message')}</span>
                 </button>
               ))}
             </div>
@@ -190,8 +187,6 @@ const MentionRow: React.FC<{
 });
 MentionRow.displayName = 'MentionRow';
 
-/** A whisper partner's picture: a plain round face (no corner mark), with the
- *  live ring while they stream. The first letter stands in while there is none. */
 const WhisperFace: React.FC<{ m: WhisperRowMeta; size: number }> = ({ m, size }) => {
   const [broken, setBroken] = useState<string | null>(null);
   const url = m.profile_image_url && broken !== m.profile_image_url ? m.profile_image_url : null;
@@ -216,22 +211,19 @@ const WhisperFace: React.FC<{ m: WhisperRowMeta; size: number }> = ({ m, size })
   );
 };
 
-/** The unread count on a whisper row, the red-tinted capsule on every theme (a
- *  count in the theme's colour gets overlooked): no corner marks, "99+" past 99. */
 const UnreadCapsule: React.FC<{ count: number }> = ({ count }) => (
   <span className="sn-unread-capsule shrink-0 min-w-[22px] h-[22px] px-[7px] rounded-full text-[12px] leading-[22px] text-center tabular-nums">
     {count > 99 ? '99+' : count}
   </span>
 );
 
-/** A whisper conversation at its newest message, in direction A's row: the
- *  person's face (live ring while streaming), their name in its paint or color
- *  (no badges: a run of them pushed the name out of the line; the
- *  conversation's header shows them), the time, what was said last ("You: " for yours), and the
- *  unread count as a red capsule. Roomy (52 px face) on the Whispers chip;
+/** No badges on the name: a run of them pushed it out of the line; the
+ *  conversation's header shows them. Roomy (52 px face) on the Whispers chip;
  *  in All it keeps the mention rows' 32 px column so the timeline lines up. */
 const WhisperRow: React.FC<{ row: InboxWhisperItem; now: number; roomy: boolean; onHold: (row: InboxItem) => void }> = React.memo(
   ({ row, now, roomy, onHold }) => {
+    const t = useT();
+    const fmt = useFormat();
     const m = row.whisper;
     const unread = m.unread_count > 0;
     const press = usePressHold(
@@ -243,7 +235,10 @@ const WhisperRow: React.FC<{ row: InboxWhisperItem; now: number; roomy: boolean;
         <button
           type="button"
           className={roomy ? `${ROW_BUTTON} !items-center !gap-[13px] !py-[11px]` : ROW_BUTTON}
-          aria-label={`${unread ? 'Unread. ' : ''}${whisperName(m)}: ${whisperPreview(m)}`}
+          aria-label={t(unread ? 'm-inbox-panel-whisper-unread' : 'm-inbox-panel-whisper-read', {
+            name: whisperName(m, t),
+            preview: whisperPreview(m, t),
+          })}
           {...press}
         >
           <span className={roomy ? 'shrink-0 block' : 'mt-1 shrink-0 block'}>
@@ -264,7 +259,7 @@ const WhisperRow: React.FC<{ row: InboxWhisperItem; now: number; roomy: boolean;
               </span>
               <span className="flex-1" />
               <span className="shrink-0 text-[12px] text-textMuted tabular-nums">
-                {inboxTime(m.last_message_timestamp, now)}
+                {inboxTime(m.last_message_timestamp, now, t, fmt)}
               </span>
             </span>
             <span className="flex items-center gap-2 min-w-0">
@@ -273,7 +268,7 @@ const WhisperRow: React.FC<{ row: InboxWhisperItem; now: number; roomy: boolean;
                   unread ? 'font-semibold text-textPrimary' : 'text-textSecondary'
                 }`}
               >
-                {m.last_is_sent && <span className="font-normal text-textMuted">You: </span>}
+                {m.last_is_sent && <span className="font-normal text-textMuted">{t('m-inbox-panel-you')} </span>}
                 {m.last_parts.length > 0 ? (
                   <InboxParts parts={m.last_parts} text={m.last_text} emote={21} />
                 ) : (
@@ -296,6 +291,7 @@ export const InboxPanel: React.FC<{
   variant: 'sheet' | 'screen';
   onClose: () => void;
 }> = ({ variant, onClose }) => {
+  const t = useT();
   const revision = useMentionsStore((s) => s.revision);
   const storeUnread = useMentionsStore((s) => s.unreadTotal);
   const muted = useAppStore((s) => s.settings.mentions?.muted_channels);
@@ -310,14 +306,11 @@ export const InboxPanel: React.FC<{
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const seen = useRef(new Set<string>());
 
-  // Coming on screen asks Rust for a light whisper sync (it decides how often).
   useEffect(() => {
     noteInboxOpened();
   }, []);
 
-  // The first page on open and on each chip, then again whenever Rust says
-  // the inbox changed (or a picture landed), keeping as many rows as are
-  // loaded so the list never shrinks under you.
+  // Re-reads keep as many rows as are loaded so the list never shrinks under you.
   useEffect(() => {
     let cancelled = false;
     void getInboxView(filter, null, Math.min(REREAD_MAX, Math.max(PAGE_SIZE, loaded.current)))
@@ -337,8 +330,8 @@ export const InboxPanel: React.FC<{
   }, [filter, revision]);
 
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(t);
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   // What was on screen is read once the inbox closes: the dots stay while you
@@ -404,17 +397,22 @@ export const InboxPanel: React.FC<{
       .finally(() => setLoadingMore(false));
   }, [view, loadingMore, filter]);
 
+  const loadMoreRef = useRef(loadMore);
+  useEffect(() => {
+    loadMoreRef.current = loadMore;
+  }, [loadMore]);
+
   // The scroller is this panel's own div, or the pull-to-refresh's on the
   // screen; either way it is in `scrollRef` by the time effects run.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onScroll = () => {
-      if (el.scrollHeight - el.scrollTop - el.clientHeight < 300) loadMore();
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 300) loadMoreRef.current();
     };
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
-  }, [loadMore, variant]);
+  }, [variant]);
 
   const pick = (f: InboxFilterId) => {
     if (f === filter) return;
@@ -429,7 +427,6 @@ export const InboxPanel: React.FC<{
   }, []);
 
   const list = view?.rows ?? [];
-  // A pinned mention from another chat opens this inbox at its entry (SN-284).
   const focusedRow = useInboxFocus({
     rows: list,
     hasMore: !!view?.has_more,
@@ -446,7 +443,7 @@ export const InboxPanel: React.FC<{
   const heldMention = held?.kind === 'mention' ? held : null;
   const heldWhisper = held?.kind === 'whisper' ? held : null;
   const heldMuted = !!heldMention && (muted ?? []).includes(heldMention.entry.room.toLowerCase());
-  const empty = emptyWords(filter, filter === 'whispers' && !!status?.syncing);
+  const empty = emptyWords(filter, filter === 'whispers' && !!status?.syncing, t);
   const sessionProblem = (filter === 'all' || filter === 'whispers') && status?.session_problem ? status.session_problem : null;
 
   const body = (
@@ -456,20 +453,23 @@ export const InboxPanel: React.FC<{
           the top rather than coming and going. */}
       {sessionProblem && (
         <div className="mx-3 mb-2 px-3 py-2.5 glass-panel flex items-center gap-3" role="status">
-          <span className="flex-1 min-w-0 text-[13px] leading-[18px] text-textSecondary">{SESSION_PROBLEM_TEXT}</span>
+          <span className="flex-1 min-w-0 text-[13px] leading-[18px] text-textSecondary">{t(SESSION_PROBLEM_KEY)}</span>
           <button
             type="button"
             onClick={() => void useAppStore.getState().loginToTwitch()}
             className="sn-touch shrink-0 px-2 text-[13px] font-semibold text-accent-on-surface active:opacity-70"
           >
-            Sign in
+            {t('common-sign-in')}
           </button>
         </div>
       )}
       {view && list.length === 0 && (
-        <EmptyNote text={failed ? 'The inbox did not load.' : empty.text} hint={failed ? 'Try again in a moment.' : empty.hint} />
+        <EmptyNote
+          text={failed ? t('m-inbox-panel-failed') : empty.text}
+          hint={failed ? t('m-inbox-panel-failed-hint') : empty.hint}
+        />
       )}
-      {!view && failed && <EmptyNote text="The inbox did not load." hint="Try again in a moment." />}
+      {!view && failed && <EmptyNote text={t('m-inbox-panel-failed')} hint={t('m-inbox-panel-failed-hint')} />}
       {list.map((r) =>
         r.kind === 'mention' ? (
           <MentionRow key={r.row_id} row={r} now={now} mixed={mixed} onHold={setHeld} focused={focusedRow === r.row_id} />
@@ -484,7 +484,7 @@ export const InboxPanel: React.FC<{
             disabled={loadingMore}
             className="sn-touch px-3 text-[13px] text-textMuted active:text-textPrimary disabled:opacity-50"
           >
-            {loadingMore ? 'Loading' : 'Show older'}
+            {loadingMore ? t('m-inbox-panel-loading-more') : t('m-inbox-panel-show-older')}
           </button>
         </div>
       )}
@@ -503,7 +503,7 @@ export const InboxPanel: React.FC<{
         nav.openSettings('Notifications');
       }}
       className="shrink-0 w-9 h-9 flex items-center justify-center text-textMuted active:text-textPrimary"
-      aria-label="Notification settings"
+      aria-label={t('m-inbox-panel-notification-settings')}
     >
       <Settings size={18} strokeWidth={2.1} />
     </button>
@@ -511,27 +511,27 @@ export const InboxPanel: React.FC<{
 
   return (
     <div className="flex flex-col min-h-0 flex-1 h-full">
-      {/* The screen's header: back, the title and count, mark all read, the
-          notification settings. The sheet's grabber and title are MobileSheet's. */}
       {variant === 'screen' && (
         <div className="shrink-0 flex items-center h-10 pr-[2.5px] pl-1">
           <button
             onClick={onClose}
             className="sn-touch flex items-center justify-center text-textSecondary -mr-1"
-            aria-label="Back"
+            aria-label={t('common-back')}
           >
             <ArrowLeft size={22} />
           </button>
           <span className="flex items-baseline gap-2 min-w-0">
-            <span className="text-[16px] font-bold text-textPrimary tracking-tight">Inbox</span>
-            {unread > 0 && <span className="text-[12.5px] font-medium text-textMuted tabular-nums">{unread} new</span>}
+            <span className="text-[16px] font-bold text-textPrimary tracking-tight">{t('m-inbox-panel-title')}</span>
+            {unread > 0 && (
+              <span className="text-[12.5px] font-medium text-textMuted tabular-nums">{t('m-inbox-panel-new-count', { count: unread })}</span>
+            )}
           </span>
           <span className="flex-1" />
           {unread > 0 && (
             <button
               onClick={() => void markAllInboxRead()}
               className="w-9 h-9 flex items-center justify-center text-textMuted active:text-textPrimary"
-              aria-label="Mark all read"
+              aria-label={t('m-inbox-panel-mark-all-read')}
             >
               <CheckCheck size={18} strokeWidth={2.1} />
             </button>
@@ -539,16 +539,15 @@ export const InboxPanel: React.FC<{
           {notificationSettings}
         </div>
       )}
-      {/* The categories as the app's segmented control, each with its unread
-          count in its label (no corner dot). Sheet actions live beside the
-          sheet's "Inbox" title so the control always gets the full width. */}
+      {/* Sheet actions live beside the sheet's "Inbox" title so the control
+          always gets the full width. */}
       <div className="shrink-0 px-3 pb-2">
         <SegmentedControl<InboxFilterId>
-          label="Show"
+          label={t('common-show')}
           fill
           value={filter}
           onChange={pick}
-          segments={chips.map((c) => ({ value: c.id, label: CHIP_LABEL[c.id] ?? c.id, count: c.unread }))}
+          segments={chips.map((c) => ({ value: c.id, label: CHIP_LABEL_KEY[c.id] ? t(CHIP_LABEL_KEY[c.id]) : c.id, count: c.unread }))}
         />
       </div>
       {/* The screen pulls down to sync whispers now; a sheet does not, since
@@ -567,11 +566,10 @@ export const InboxPanel: React.FC<{
         </div>
       )}
 
-      {/* A held mention row's own actions. */}
       <MobileSheet
         open={!!heldMention}
         onClose={() => setHeld(null)}
-        title={heldMention ? (whereWords(heldMention.entry).place ?? heldMention.entry.sender_name) : undefined}
+        title={heldMention ? (whereWords(heldMention.entry, t).place ?? heldMention.entry.sender_name) : undefined}
         maxHeightFraction={0.5}
       >
         <div className="flex flex-col">
@@ -586,7 +584,7 @@ export const InboxPanel: React.FC<{
             <span className={ICON_BOX}>
               {heldMuted ? <Bell size={22} className="text-textSecondary" /> : <BellSlash size={22} className="text-textSecondary" />}
             </span>
-            <span className="flex-1 text-left">{heldMuted ? 'Unmute this chat' : 'Mute this chat'}</span>
+            <span className="flex-1 text-left">{heldMuted ? t('m-inbox-panel-unmute-chat') : t('m-inbox-panel-mute-chat')}</span>
           </button>
           <div className="my-1 mx-2 border-t border-borderSubtle" />
           <button
@@ -603,16 +601,15 @@ export const InboxPanel: React.FC<{
             <span className={ICON_BOX}>
               <Trash size={22} />
             </span>
-            <span className="flex-1 text-left">Remove</span>
+            <span className="flex-1 text-left">{t('common-remove')}</span>
           </button>
         </div>
       </MobileSheet>
 
-      {/* A held whisper conversation's own actions. */}
       <MobileSheet
         open={!!heldWhisper}
         onClose={() => setHeld(null)}
-        title={heldWhisper ? whisperName(heldWhisper.whisper) : undefined}
+        title={heldWhisper ? whisperName(heldWhisper.whisper, t) : undefined}
         maxHeightFraction={0.5}
       >
         <div className="flex flex-col">
@@ -629,7 +626,7 @@ export const InboxPanel: React.FC<{
                 <span className={ICON_BOX}>
                   <Check size={22} className="text-textSecondary" />
                 </span>
-                <span className="flex-1 text-left">Mark read</span>
+                <span className="flex-1 text-left">{t('m-inbox-panel-mark-read')}</span>
               </button>
               <div className="my-1 mx-2 border-t border-borderSubtle" />
             </>
@@ -647,7 +644,7 @@ export const InboxPanel: React.FC<{
             <span className={ICON_BOX}>
               <Archive size={22} className="text-textSecondary" />
             </span>
-            <span className="flex-1 text-left">Archive</span>
+            <span className="flex-1 text-left">{t('common-archive')}</span>
           </button>
         </div>
       </MobileSheet>

@@ -9,9 +9,11 @@ import {
   nextTurn,
   turnAvailable,
   turnBox,
-  turnLabel,
+  turnLabelKey,
   type PictureTurn,
 } from './turnPicture';
+import { useT, type TranslateFn } from '../../i18n';
+import { useFormat } from '../../i18n/format';
 import { SubscribeBadge } from '../ui/menuIcons';
 import { shareText } from '../nativeBridge';
 import { mutedIncludes, setLiveAlert } from '../notifyChannels';
@@ -36,7 +38,7 @@ import { noteViewerPause } from './viewerPause';
 import { QualitySheet } from './QualitySheet';
 import PenroseMarch from '../../components/PenroseMarch';
 import { CollabAvatarStack } from '../../components/SharedViewers';
-import { collabLabel, isTogether } from '../../utils/sharedViewers';
+import { collabLabel, displayedViewerCount, groupFor, isTogether } from '../../utils/sharedViewers';
 import { TogetherSheet } from './TogetherSheet';
 import { CastSheet } from '../cast/CastSheet';
 import { isCastable, useCastState } from '../cast/castState';
@@ -49,15 +51,13 @@ import { recordedLine, seekTarget } from '../watch/channelMedia';
 import { useChannelSheet } from '../watch/MobileChannelSheet';
 import { createZoomSurface, fillScale, registerZoomSurface, type ZoomSurface } from './videoFill';
 import { useZoomToFill } from './zoomToFill';
-import { ADS_NOTE, pill } from '../watch/verticalView';
+import { ADS_NOTE_KEY, pill } from '../watch/verticalView';
 import { WatchTagArea } from '../watch/WatchTagArea';
 import { liveStreamTags, liveTagsApply } from '../../utils/streamTags';
 
 const CONTROLS_HIDE_MS = 3000;
-// Every bottom-bar glyph at one size, so no button out-pulls another.
 const BAR_ICON = 20;
 
-// "2h 14m" since the broadcast started, refreshed while the overlay is up.
 function formatUptime(startedAt: string | undefined, nowMs: number): string {
   if (!startedAt) return '';
   const start = Date.parse(startedAt);
@@ -68,22 +68,20 @@ function formatUptime(startedAt: string | undefined, nowMs: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-// The error line says what went wrong in words a viewer can act on, rather
-// than one "Stream unavailable" for every cause.
-function failureLine(reason: MobilePlayerFailure | null): string {
+function failureLine(reason: MobilePlayerFailure | null, t: TranslateFn): string {
   switch (reason) {
     case 'network':
-      return 'The stream stopped loading. Check your connection.';
+      return t('m-mobile-player-failure-network');
     case 'stall':
-      return 'The stream stopped sending video.';
+      return t('m-mobile-player-failure-stall');
     case 'timeout':
-      return 'The stream took too long to start.';
+      return t('m-mobile-player-failure-timeout');
     case 'media':
-      return 'This phone could not play the video.';
+      return t('m-mobile-player-failure-media');
     case 'unsupported':
-      return 'This phone cannot play live video here.';
+      return t('m-mobile-player-failure-unsupported');
     default:
-      return 'Playback failed. Try again in a moment.';
+      return t('m-mobile-player-failure-default');
   }
 }
 
@@ -106,20 +104,23 @@ const CloseVideoButton: React.FC<{ onClose: () => void; className: string; style
   onClose,
   className,
   style,
-}) => (
-  <button
-    type="button"
-    onClick={(e) => {
-      e.stopPropagation();
-      onClose();
-    }}
-    className={`${className} w-10 h-10 flex items-center justify-center text-white/80 active:opacity-60`}
-    style={style}
-    aria-label="Close video"
-  >
-    <X size={18} />
-  </button>
-);
+}) => {
+  const t = useT();
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+      className={`${className} w-10 h-10 flex items-center justify-center text-white/80 active:opacity-60`}
+      style={style}
+      aria-label={t('m-mobile-player-close-video')}
+    >
+      <X size={18} />
+    </button>
+  );
+};
 
 export const MobilePlayer: React.FC<{
   /** Landscape immersive mode: overlay carries no bottom rounding, adds insets. */
@@ -128,17 +129,13 @@ export const MobilePlayer: React.FC<{
   /** Shrink into the floating player. In-app that is the mini box; leaving the
    *  app hands the same thing to the OS as system picture-in-picture. */
   onMinimize?: () => void;
-  /** Turns the screen between portrait and landscape full screen. */
   onRotate?: () => void;
-  /** The screen is on its side now (the rotate button's glyph and label). */
   landscapeNow?: boolean;
   /** Mini/PiP presentation: video only, no overlay chrome. */
   compact?: boolean;
-  /** Current big-screen arrangement, for the toggle's icon and label. */
   layoutMode?: 'columns' | 'stacked';
   /** Set only where both arrangements fit, which is what gates the control. */
   onToggleLayout?: () => void;
-  /** Whether landscape chat is showing, for the toggle's icon and label. */
   chatOpen?: boolean;
   /** Keep the control layer off one edge: landscape chat floats there. */
   controlsInset?: { side: 'left' | 'right'; px: number };
@@ -172,6 +169,8 @@ export const MobilePlayer: React.FC<{
   viewPill = false,
   controlsBottom = 0,
 }) => {
+  const t = useT();
+  const fmt = useFormat();
   const videoRef = useRef<HTMLVideoElement>(null);
   const { state, reason } = useMobileHlsEngine(videoRef);
   // The core's sleep timer: its fade and its stop reach the player from here,
@@ -202,7 +201,6 @@ export const MobilePlayer: React.FC<{
   );
   const restartStream = useAppStore((s) => s.restartStream);
   const currentStream = useAppStore((s) => s.currentStream);
-  // A channel that is not streaming, opened as its offline room.
   const offline = useAppStore((s) => s.streamUrl === 'offline');
   // A VOD plays (a channel's video, or an offline room's latest broadcast): its
   // own header line and transport, and no mute or reload, as on the iPhone. A
@@ -211,6 +209,7 @@ export const MobilePlayer: React.FC<{
   const vod = vodPlayback && currentMediaType !== 'live' && !offline ? vodPlayback : null;
   const roomVod = !!vod && currentMediaType === 'offline_chat';
   const leaveRoomVod = useAppStore((s) => s.leaveOfflineRoomVod);
+  const flipVideoHorizontal = useAppStore((s) => s.settings.video_player?.flip_video_horizontal === true);
   const vodClock = useVodClock(videoRef, vod);
   // The VOD's speed, back to 1x for the next one. Set on the element and as its
   // default, so a reload of the same VOD keeps it.
@@ -267,12 +266,11 @@ export const MobilePlayer: React.FC<{
     userName: currentStream?.user_name ?? null,
     enabled: canSubscribe,
   });
-  const subTerms = platformTerms(streamProv);
+  const subTerms = platformTerms(streamProv, t);
 
   // Live viewer count from the Rust channel_state service (one Helix batch
   // for every watched channel, emitted only on change), the same source the
-  // desktop chat header uses. Without it the count was whatever startStream
-  // captured and never moved.
+  // desktop chat header uses.
   const channelStateLogin = streamIsTwitch ? (currentStream?.user_login?.toLowerCase() ?? null) : null;
   const channelState = useChannelState(channelStateLogin);
   useEffect(() => {
@@ -284,9 +282,19 @@ export const MobilePlayer: React.FC<{
   }, [channelStateLogin, currentStream?.user_id]);
   // Shared Viewership: a Together chip beside the channel's own count, tapped
   // open into who else is on. Outside a group, the Twitch Shared Chat session
-  // takes the same chip ("Shared chat" and the partners' faces).
-  const collab = channelState?.collab ?? channelState?.shared_chat ?? null;
-  const viewerCount = channelState?.viewer_count ?? currentStream?.viewer_count ?? 0;
+  // takes the same chip ("Shared chat" and the partners' faces). Fall back to
+  // AppStore's cached collaborations/sharedChats immediately on stream open so
+  // the avatars do not wait for channel_state's first poll (SN-560).
+  const collabs = useAppStore((s) => s.collaborations);
+  const sharedChats = useAppStore((s) => s.sharedChats);
+  const storeGroup =
+    currentStream && collabs && sharedChats ? groupFor(collabs, sharedChats, currentStream) ?? null : null;
+  const collab =
+    channelState?.collab_at != null
+      ? (channelState.collab ?? channelState.shared_chat ?? null)
+      : (channelState?.collab ?? channelState?.shared_chat ?? storeGroup);
+  const rawViewerCount = channelState?.viewer_count ?? currentStream?.viewer_count ?? 0;
+  const viewerCount = displayedViewerCount(rawViewerCount, collab) ?? rawViewerCount;
 
   // Title, category and start time follow the same pushes, so a retitle or a
   // game change shows here without reopening the stream. A push that left a
@@ -430,16 +438,9 @@ export const MobilePlayer: React.FC<{
   const [nowMs, setNowMs] = useState(() => Date.now());
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // The loading logo fades out over the first playing frames instead of
-  // vanishing on the exact tick the state flips — that hard swap was half of
-  // the "logo snaps into the video" jank. `idle` counts as loading because the
-  // engine sits idle until the stream URL resolves, which is precisely the
-  // stretch the logo exists to cover. Unmounted after the fade so the logo's
-  // animation loop is not left running invisibly under playback.
   // Low Latency takes effect at the origin probe that runs when a stream
-  // STARTS, so flipping it mid-stream changed nothing until the next open.
-  // Desktop restarts the stream on the flip (VideoPlayer.tsx); mobile shares
-  // that settings panel but had no equivalent, so the toggle looked inert.
+  // STARTS, so flipping it mid-stream restarts the stream, as desktop does
+  // (VideoPlayer.tsx).
   // Ref-compared rather than first-run-flagged for the same reason desktop
   // does it: the restart remounts this component, and a flag would let the
   // remount read as another toggle and loop.
@@ -448,8 +449,6 @@ export const MobilePlayer: React.FC<{
   useEffect(() => {
     if (prevLowLatency.current === lowLatency) return;
     prevLowLatency.current = lowLatency;
-    // The settings panel already pushed the flag to the backend; this only has
-    // to re-run the origin probe that reads it.
     if (currentStream) void restartStream();
   }, [lowLatency, currentStream, restartStream]);
 
@@ -484,12 +483,9 @@ export const MobilePlayer: React.FC<{
   // which is the exact battery cost this feature is meant to be worth paying.
   useEffect(() => () => releaseLockScreenAudio(), []);
 
-  // Manual restart feedback: the icon spins from the tap until the reload has
-  // been THROUGH loading and out the other side. A simple "clear when not
-  // loading" wiped the flag on the very render the tap caused — the engine
-  // still reported playing for that instant, so the spin never drew and only
-  // a second tap (landing after the state flipped) ever showed it. The phase
-  // must observe loading before the exit condition may clear it.
+  // The restart icon spins from the tap until the reload has been THROUGH
+  // loading: the engine still reports playing on the render the tap causes, so
+  // the phase must observe loading before the exit condition may clear it.
   const [restartPhase, setRestartPhase] = useState<'none' | 'kicked' | 'loading'>('none');
   if (restartPhase === 'kicked' && (state === 'loading' || state === 'idle')) {
     setRestartPhase('loading');
@@ -526,8 +522,6 @@ export const MobilePlayer: React.FC<{
     return () => clearTimeout(t);
   }, [logoWanted]);
 
-  // Uptime ticks while the overlay chrome exists at all.
-  //
   // useVisibleInterval rather than a bare setInterval, because a WebView timer
   // is throttled or frozen outright while the app is backgrounded: the clock
   // silently falls behind and then reads stale for up to a full period after
@@ -540,17 +534,33 @@ export const MobilePlayer: React.FC<{
     setNowMs(Date.now());
   }, 30_000);
 
+  const playbackBlocked = !compact && Boolean(noticeLine || (state === 'error' && !offline));
+  const controlsShown = controlsVisible && !compact && (!offline || Boolean(noticeLine));
+
   const scheduleHide = useCallback(() => {
-    if (hideTimer.current) clearTimeout(hideTimer.current);
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+    if (playbackBlocked) return;
     hideTimer.current = setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS);
-  }, []);
+  }, [playbackBlocked]);
 
   useEffect(() => {
     scheduleHide();
     return () => {
-      if (hideTimer.current) clearTimeout(hideTimer.current);
+      if (hideTimer.current) {
+        clearTimeout(hideTimer.current);
+        hideTimer.current = null;
+      }
     };
   }, [scheduleHide]);
+
+  const [prevBlocked, setPrevBlocked] = useState(playbackBlocked);
+  if (prevBlocked !== playbackBlocked) {
+    setPrevBlocked(playbackBlocked);
+    if (playbackBlocked) setControlsVisible(true);
+  }
 
   // Back to full size from the mini box (or picture in picture), the controls
   // show for their usual spell, as on the iPhone. The watch layer takes every
@@ -678,36 +688,41 @@ export const MobilePlayer: React.FC<{
   const changingView = useAppStore((s) => s.changingStreamView);
   const adsNote = useAppStore((s) => s.verticalAdsNote);
   const changeStreamView = useAppStore((s) => s.changeStreamView);
-  const pillWords = viewPill && streamView && !compact ? pill(streamView) : null;
+  const pillWords = viewPill && streamView && !compact ? pill(streamView, t) : null;
   const pillRef = useRef<HTMLSpanElement>(null);
-  // Close video shows in the header unless the failure card is up, which
-  // carries its own at the same spot (and hides the header under it).
-  const closeInHeader = !!onCloseVideo && !(state === 'error' && !offline);
+  const closeInHeader = !!onCloseVideo && !!currentStream;
   const uptimeText = formatUptime(liveStartedAt, nowMs);
   const subLabel = sub.isSubscribed ? subTerms.paidGift : sub.hasSubHistory ? subTerms.paidAgain : subTerms.paid;
+  const measureGiveWayRef = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     const row = identityRowRef.current;
-    if (!row) return;
+    if (!row) {
+      measureGiveWayRef.current = () => {};
+      return;
+    }
     const width = (el: Element | null) => (el ? el.getBoundingClientRect().width : 0);
     const measure = () => {
+      const currentRow = identityRowRef.current;
+      if (!currentRow) return;
       // The view pill keeps its room; everything else gives way around it.
-      const available = row.clientWidth - (pillRef.current ? width(pillRef.current) + 8 : 0);
+      const available = currentRow.clientWidth - (pillRef.current ? width(pillRef.current) + 8 : 0);
       const name = width(measureNameRef.current);
       const subscribe = canSubscribe ? width(measureSubRef.current) + GAP_SUB : 0;
-      const metrics = [
+      const metricsWidths = [
         width(measureFullRef.current),
         width(measureFacesRef.current),
         width(measureNoUptimeRef.current),
       ];
       const needs = (level: number) =>
-        name + (level >= GIVE_WAY_SUBSCRIBE ? 0 : subscribe) + GAP_METRICS + metrics[Math.min(level, GIVE_WAY_UPTIME)];
+        name + (level >= GIVE_WAY_SUBSCRIBE ? 0 : subscribe) + GAP_METRICS + metricsWidths[Math.min(level, GIVE_WAY_UPTIME)];
       let level = 0;
       while (level < GIVE_WAY_SUBSCRIBE && needs(level) > available + 0.5) level += 1;
       setGiveWay(level);
     };
+    measureGiveWayRef.current = measure;
     measure();
-    // The row follows the viewport and the landscape chat inset; the copies
-    // follow late loads (a subscriber badge) and live numbers.
+    // Re-attach ResizeObserver only when element presence changes, never on
+    // every 30s uptime tick or viewer-count push (SN-596).
     const observer = new ResizeObserver(measure);
     for (const el of [
       row,
@@ -721,7 +736,11 @@ export const MobilePlayer: React.FC<{
       if (el) observer.observe(el);
     }
     return () => observer.disconnect();
-  }, [canSubscribe, currentStream?.user_name, currentStream?.broadcaster_type, streamIsTwitch, subLabel, collab, uptimeText, viewerCount, sleepOn, pillWords?.text]);
+  }, [!!currentStream, canSubscribe, !!(pillWords && streamView)]);
+
+  useLayoutEffect(() => {
+    measureGiveWayRef.current();
+  }, [currentStream?.user_name, currentStream?.broadcaster_type, streamIsTwitch, subLabel, collab, uptimeText, viewerCount, sleepOn, pillWords?.text]);
 
   const onSurfaceTap = () => {
     setControlsVisible((v) => {
@@ -789,8 +808,8 @@ export const MobilePlayer: React.FC<{
               }}
               aria-label={
                 alertsOff
-                  ? `Turn on live alerts for ${currentStream.user_name}`
-                  : `Turn off live alerts for ${currentStream.user_name}`
+                  ? t('m-mobile-player-live-alerts-on', { name: currentStream.user_name })
+                  : t('m-mobile-player-live-alerts-off', { name: currentStream.user_name })
               }
               aria-pressed={!alertsOff}
               className={`relative shrink-0 w-3.5 h-5 flex items-center justify-center transition-colors ${
@@ -842,10 +861,22 @@ export const MobilePlayer: React.FC<{
     const togetherClass = `flex items-center gap-1 rounded-full bg-white/15 py-0.5 pl-0.5 ${
       compactGroup ? 'pr-0.5' : 'pr-2'
     } text-[11.5px] font-semibold text-white/85 leading-none`;
+    // Hidden measurement copies (`interactive === false`) use a lightweight
+    // fixed-width placeholder instead of mounting 3 extra CollabAvatarStack /
+    // SevenTvAvatar image trees inside a w-0 h-0 container (SN-560, SN-596).
+    const peerCount = collab ? collab.members.filter((m) => !m.is_self).length : 0;
+    const shownFaces = Math.min(peerCount, 3);
+    const extraCount = Math.max(0, peerCount - 3);
+    const stackApproxWidth = shownFaces > 0 ? 16 + (shownFaces - 1) * 12 + (extraCount > 0 ? 18 : 0) : 0;
     const together = collab && (
       <>
-        <CollabAvatarStack collab={collab} size={16} ringClass="ring-black/60" />
-        {!compactGroup && (isTogether(collab) ? 'Together' : 'Shared chat')}
+        {interactive ? (
+          <CollabAvatarStack collab={collab} size={16} ringClass="ring-black/60" />
+        ) : (
+          <span aria-hidden className="inline-block shrink-0" style={{ width: stackApproxWidth, height: 16 }} />
+        )}
+        {!compactGroup &&
+          (isTogether(collab) ? t('m-mobile-player-together') : t('m-mobile-player-shared-chat'))}
       </>
     );
     return (
@@ -867,12 +898,12 @@ export const MobilePlayer: React.FC<{
           ))}
         <span className="flex items-center gap-1">
           <UsersThree size={11} weight="fill" aria-hidden />
-          {viewerCount.toLocaleString()}
-          <span className="sr-only"> viewers</span>
+          {fmt.number(viewerCount)}
+          <span className="sr-only"> {t('m-mobile-player-viewers')}</span>
         </span>
         {withUptime && uptimeText && <span>{uptimeText}</span>}
         {sleepOn && (
-          <MoonStars size={11} weight="fill" aria-label={sleepTimer?.rowLabel ?? 'Sleep timer on'} />
+          <MoonStars size={11} weight="fill" aria-label={sleepTimer?.rowLabel ?? t('m-mobile-player-sleep-timer-on')} />
         )}
       </span>
     );
@@ -900,7 +931,7 @@ export const MobilePlayer: React.FC<{
           // which the zoom surface owns). Width and height swap against the player
           // when turned, so the rotated box is the contain fit.
           className="sn-turn-video absolute left-1/2 top-1/2 object-contain"
-          style={turnBox(turn)}
+          style={turnBox(turn, flipVideoHorizontal)}
           playsInline
           autoPlay
           // A <video> with no poster gets Android WebView's own grey play-triangle
@@ -937,7 +968,7 @@ export const MobilePlayer: React.FC<{
       {/* The room has no player controls, so its way out is always on show:
           minimize (back to the page it was opened from, the room in the mini
           box) and close, in the band's top corner. */}
-      {offline && !compact && (
+      {offline && !noticeLine && !compact && (
         <div
           className="absolute right-1 z-20 flex"
           style={{ top: immersive ? 'calc(var(--sn-safe-t, 0px) + 4px)' : 4 }}
@@ -949,7 +980,7 @@ export const MobilePlayer: React.FC<{
                 onMinimize();
               }}
               className="sn-touch flex items-center justify-center"
-              aria-label="Minimize"
+              aria-label={t('m-mobile-player-minimize')}
             >
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white">
                 <CaretDown size={15} weight="bold" />
@@ -962,7 +993,7 @@ export const MobilePlayer: React.FC<{
               void useAppStore.getState().exitStream();
             }}
             className="sn-touch flex items-center justify-center"
-            aria-label="Close"
+            aria-label={t('common-close')}
           >
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white">
               <X size={13} weight="bold" />
@@ -975,36 +1006,27 @@ export const MobilePlayer: React.FC<{
           A provider stream that ended or never started says so here while its
           chat keeps running below. Not in the mini box, which has no room for
           a sentence and whose taps belong to the box. */}
-      {!compact && (noticeLine || (state === 'error' && !offline)) && (
-        <div
-          className="absolute inset-0 flex flex-col items-center justify-center gap-3.5 bg-black/70 p-6"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* The card takes every tap, so the controls cannot come up over it:
-              Close video is here instead, at the header button's exact spot
-              (the header's 8 px top and 12 px side, less the button's 10 px
-              overhang), clear of a landscape chat column on that side. */}
-          {onCloseVideo && (
+      {playbackBlocked && (
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/70 px-6 py-2">
+          {onCloseVideo && (!controlsVisible || !closeInHeader) && (
             <CloseVideoButton
               onClose={onCloseVideo}
-              // Above the controls layer, which is drawn after the card and
-              // would take the first tap while the controls are up.
-              className="absolute z-10"
+              className="pointer-events-auto absolute z-10"
               style={{
                 top: immersive ? 'calc(var(--sn-safe-t, 0px) - 2px)' : -2,
                 right: 2 + (controlsInset?.side === 'right' ? controlsInset.px : 0),
               }}
             />
           )}
-          <div className="text-[14px] text-white/80 text-center">{noticeLine ?? failureLine(reason)}</div>
+          <div className="text-[14px] text-white/80 text-center">{noticeLine ?? failureLine(reason, t)}</div>
           <button
             onClick={(e) => {
               e.stopPropagation();
               void restartStream();
             }}
-            className="chrome-glaze chrome-glaze--control chrome-glaze--frosted px-5 py-2.5 text-sm font-semibold text-white"
+            className="relative z-10 pointer-events-auto chrome-glaze chrome-glaze--control chrome-glaze--frosted px-5 py-2.5 text-sm font-semibold text-white"
           >
-            Retry
+            {t('common-retry')}
           </button>
         </div>
       )}
@@ -1016,8 +1038,8 @@ export const MobilePlayer: React.FC<{
         // No fade into the mini box: the controls go the moment a minimize
         // starts (as Xtra hides its controller), rather than fading out while
         // the player shrinks under them.
-        className={`absolute inset-0 ${compact ? '' : 'transition-opacity duration-200'} ${
-          controlsVisible && !compact && !offline ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`pointer-events-none absolute inset-0 ${compact ? '' : 'transition-opacity duration-200'} ${
+          controlsShown ? 'opacity-100' : 'opacity-0'
         }`}
         style={{
           // Dark at the top and the bottom, clear through the middle. The top
@@ -1046,7 +1068,9 @@ export const MobilePlayer: React.FC<{
         )}
         {currentStream && (
           <div
-            className="absolute inset-x-0 top-0 px-3 pt-2 [text-shadow:0_1px_2px_rgba(0,0,0,0.6)]"
+            className={`absolute inset-x-0 top-0 px-3 pt-2 [text-shadow:0_1px_2px_rgba(0,0,0,0.6)] ${
+              controlsShown ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
             style={immersive ? { paddingTop: 'calc(var(--sn-safe-t, 0px) + 8px)' } : undefined}
           >
             <div className="relative flex items-start gap-2.5">
@@ -1059,7 +1083,7 @@ export const MobilePlayer: React.FC<{
                   if (streamIsTwitch && currentStream.user_id) useChannelSheet.getState().open(currentStream);
                 }}
                 disabled={!streamIsTwitch || !currentStream.user_id}
-                aria-label={`${currentStream.user_name}'s videos and clips`}
+                aria-label={t('m-mobile-player-videos-and-clips', { name: currentStream.user_name })}
                 className="shrink-0 rounded-full"
               >
                 {currentStream.profile_image_url ? (
@@ -1157,7 +1181,7 @@ export const MobilePlayer: React.FC<{
                         {vod.title || currentStream.title}
                       </div>
                     )}
-                    <div className="text-[12px] leading-4 text-white/70 truncate">{recordedLine(vod.recorded_at)}</div>
+                    <div className="text-[12px] leading-4 text-white/70 truncate">{recordedLine(vod.recorded_at, t, fmt)}</div>
                   </>
                 ) : (
                   <>
@@ -1183,25 +1207,31 @@ export const MobilePlayer: React.FC<{
           </div>
         )}
         {/* Center play/pause */}
-        <button
-          onClick={togglePlay}
-          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-16 rounded-full bg-glass-ink/45 flex items-center justify-center text-white active:scale-95 transition-transform"
-          aria-label={paused ? 'Play' : 'Pause'}
-        >
-          {/* A triangle's visual weight sits left of its box center; the
-              nudge puts it where the eye expects the middle. */}
-          {paused ? (
-            <Play size={30} weight="fill" style={{ transform: 'translateX(7%)' }} />
-          ) : (
-            <Pause size={30} weight="fill" />
-          )}
-        </button>
+        {!playbackBlocked && (
+          <button
+            onClick={togglePlay}
+            className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-16 rounded-full bg-glass-ink/45 flex items-center justify-center text-white active:scale-95 transition-transform ${
+              controlsShown ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+            aria-label={paused ? t('m-mobile-player-play') : t('m-mobile-player-pause')}
+          >
+            {/* A triangle's visual weight sits left of its box center; the
+                nudge puts it where the eye expects the middle. */}
+            {paused ? (
+              <Play size={30} weight="fill" style={{ transform: 'translateX(7%)' }} />
+            ) : (
+              <Pause size={30} weight="fill" />
+            )}
+          </button>
+        )}
 
         {/* Bottom bar, on the header's visible edges: the LIVE dot starts at
             the avatar ring's outer edge (pl-2.5: px-3 less the 2px ring), and
             the last icon's ink ends where the uptime text does. */}
         <div
-          className="absolute inset-x-0 bottom-0 flex flex-col pl-2.5 pr-3 pb-2"
+          className={`absolute inset-x-0 bottom-0 flex flex-col pl-2.5 pr-3 pb-2 ${
+            controlsShown ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
           style={
             immersive
               ? { paddingBottom: 'calc(var(--sn-safe-b, 0px) + 8px)' }
@@ -1241,10 +1271,10 @@ export const MobilePlayer: React.FC<{
                     void leaveRoomVod();
                   }}
                   className="flex h-11 items-center gap-1 pl-3 pr-1.5 text-[12px] font-bold text-white"
-                  aria-label="Back to the room"
+                  aria-label={t('m-mobile-player-back-to-room')}
                 >
                   <CaretLeft size={13} weight="bold" />
-                  Room
+                  {t('m-mobile-player-room')}
                 </button>
               )}
               <VodTransport
@@ -1260,16 +1290,16 @@ export const MobilePlayer: React.FC<{
                Gone while playback has failed, which is not live. */
             <div
               ref={barLeftRef}
-              className={`flex shrink-0 items-center gap-[5px] ${state === 'error' ? 'opacity-0' : ''}`}
+              className={`flex shrink-0 items-center gap-[5px] ${playbackBlocked ? 'opacity-0' : ''}`}
               role="img"
-              aria-label="Live"
-              aria-hidden={state === 'error'}
+              aria-label={t('m-mobile-player-live')}
+              aria-hidden={playbackBlocked}
             >
               <span
                 className="w-[7px] h-[7px] rounded-full bg-live shrink-0"
                 style={{ boxShadow: '0 0 3px color-mix(in srgb, var(--color-live) 60%, transparent)' }}
               />
-              <span className="text-[12px] font-bold tracking-[0.4px] text-white leading-none">LIVE</span>
+              <span className="text-[12px] font-bold tracking-[0.4px] text-white leading-none">{t('m-mobile-player-live-badge')}</span>
             </div>
           )}
           {/* One size and one weight for every bar icon, so no button
@@ -1290,7 +1320,7 @@ export const MobilePlayer: React.FC<{
                       scheduleHide();
                     }}
                     className="sn-bar-btn flex items-center justify-center text-white"
-                    aria-label="Create clip"
+                    aria-label={t('m-mobile-player-create-clip')}
                   >
                     <Scissors size={BAR_ICON} />
                   </button>
@@ -1306,7 +1336,7 @@ export const MobilePlayer: React.FC<{
                         setCastOpen(true);
                       }}
                       className="sn-bar-btn flex items-center justify-center text-white"
-                      aria-label="Watch on a TV"
+                      aria-label={t('m-mobile-player-watch-on-tv')}
                     >
                       <Screencast size={BAR_ICON} />
                     </button>
@@ -1331,7 +1361,7 @@ export const MobilePlayer: React.FC<{
                           );
                       }}
                       className="sn-bar-btn flex items-center justify-center text-white"
-                      aria-label="Share stream"
+                      aria-label={t('m-mobile-player-share-stream')}
                     >
                       <ShareNetwork size={BAR_ICON} />
                     </button>
@@ -1343,7 +1373,7 @@ export const MobilePlayer: React.FC<{
                   <button
                     onClick={toggleMute}
                     className="sn-bar-btn flex items-center justify-center text-white"
-                    aria-label={muted ? 'Unmute' : 'Mute'}
+                    aria-label={muted ? t('m-mobile-player-unmute') : t('m-mobile-player-mute')}
                   >
                     {muted ? <SpeakerSlash size={BAR_ICON} /> : <SpeakerHigh size={BAR_ICON} />}
                   </button>
@@ -1364,7 +1394,7 @@ export const MobilePlayer: React.FC<{
                       scheduleHide();
                     }}
                     className="sn-bar-btn flex items-center justify-center text-white"
-                    aria-label="Restart stream"
+                    aria-label={t('m-mobile-player-restart-stream')}
                   >
                     <ArrowClockwise size={BAR_ICON} className={restarting ? 'animate-spin' : ''} />
                   </button>
@@ -1378,7 +1408,7 @@ export const MobilePlayer: React.FC<{
                       setQualityOpen(true);
                     }}
                     className="sn-bar-btn flex items-center justify-center text-white"
-                    aria-label="Quality"
+                    aria-label={t('m-mobile-player-quality')}
                   >
                     <Gear size={BAR_ICON} />
                   </button>
@@ -1392,7 +1422,9 @@ export const MobilePlayer: React.FC<{
                       }}
                       className="sn-bar-btn flex items-center justify-center text-white"
                       aria-label={
-                        layoutMode === 'columns' ? 'Stack player above chat' : 'Put chat beside player'
+                        layoutMode === 'columns'
+                          ? t('m-mobile-player-stack-above-chat')
+                          : t('m-mobile-player-chat-beside')
                       }
                     >
                       {layoutMode === 'columns' ? <Rows size={BAR_ICON} /> : <Columns size={BAR_ICON} />}
@@ -1409,7 +1441,7 @@ export const MobilePlayer: React.FC<{
                         onToggleFullscreen();
                       }}
                       className="sn-bar-btn flex items-center justify-center text-white"
-                      aria-label={chatOpen ? 'Hide chat' : 'Show chat'}
+                      aria-label={chatOpen ? t('m-mobile-player-hide-chat') : t('m-mobile-player-show-chat')}
                     >
                       {/* One glyph, filled while chat is showing: this button is
                           "chat" in both states, and a crossed-out icon read as a
@@ -1429,8 +1461,8 @@ export const MobilePlayer: React.FC<{
                         scheduleHide();
                       }}
                       className="sn-bar-btn flex items-center justify-center text-white"
-                      aria-label={turnLabel(turn)}
-                      title={turnLabel(turn)}
+                      aria-label={t(turnLabelKey(turn))}
+                      title={t(turnLabelKey(turn))}
                     >
                       {turn === 'none' ? (
                         <ArrowBendUpRight size={BAR_ICON} />
@@ -1453,7 +1485,9 @@ export const MobilePlayer: React.FC<{
                         scheduleHide();
                       }}
                       className="sn-bar-btn flex items-center justify-center text-white"
-                      aria-label={landscapeNow ? 'Rotate to portrait' : 'Rotate to landscape'}
+                      aria-label={
+                        landscapeNow ? t('m-mobile-player-rotate-portrait') : t('m-mobile-player-rotate-landscape')
+                      }
                     >
                       {landscapeNow ? <CornersIn size={BAR_ICON} /> : <CornersOut size={BAR_ICON} />}
                     </button>
@@ -1469,7 +1503,7 @@ export const MobilePlayer: React.FC<{
                         onMinimize();
                       }}
                       className="sn-bar-btn flex items-center justify-center text-white"
-                      aria-label="Minimize player"
+                      aria-label={t('m-mobile-player-minimize-player')}
                     >
                       <CaretDown size={BAR_ICON} />
                     </button>
@@ -1491,7 +1525,7 @@ export const MobilePlayer: React.FC<{
           className="sn-popover pointer-events-none absolute right-3 z-20 max-w-[260px] rounded-2xl px-3 py-2 text-[12.5px] leading-snug text-textPrimary sn-chat-reveal"
           style={{ top: 60 }}
         >
-          {ADS_NOTE}
+          {t(ADS_NOTE_KEY)}
         </div>
       )}
 

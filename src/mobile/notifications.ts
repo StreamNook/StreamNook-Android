@@ -7,6 +7,7 @@
 // allow-is-permission-granted).
 import { invoke } from '@tauri-apps/api/core';
 import { Logger } from '../utils/logger';
+import { t as translate } from '../i18n';
 import {
   areNotificationsEnabled,
   cancelBackgroundChecks,
@@ -62,7 +63,6 @@ export async function getNotificationPermission(): Promise<NotifyPermission> {
   return hasAsked() ? 'blocked' : 'default';
 }
 
-/** Returns true when permission is granted (asking only if not already). */
 export async function ensureNotificationPermission(): Promise<boolean> {
   if (await isNotificationPermissionGranted()) return true;
   markAsked();
@@ -116,14 +116,12 @@ export async function getNotifyDelivery(): Promise<NotifyDelivery> {
  * Channels are IMMUTABLE once created: Android ignores later changes to an
  * existing channel's name or importance, so changing either means minting a new
  * id. Treat the values below as permanent.
- *
- * `notification:default` already grants `allow-create-channel`, so this needs
- * no capability change.
  */
 export const NOTIFY_CHANNEL = {
   live: 'live-channels',
   drops: 'drops',
   badges: 'badges',
+  badgeReminders: 'badge-reminders',
   points: 'channel-points',
   mentions: 'mentions',
   whispers: 'whispers',
@@ -132,29 +130,35 @@ export const NOTIFY_CHANNEL = {
 export type NotifyChannelId = (typeof NOTIFY_CHANNEL)[keyof typeof NOTIFY_CHANNEL];
 
 // Importance: 4 = High (heads-up), 3 = Default (shade + sound), 2 = Low (silent).
-const CHANNELS: { id: string; name: string; description: string; importance: number }[] = [
+const CHANNELS: { id: string; nameKey: string; descriptionKey: string; importance: number }[] = [
   {
     id: NOTIFY_CHANNEL.live,
-    name: 'Channels going live',
-    description: 'A channel you follow started streaming',
+    nameKey: 'm-notifications-live-name',
+    descriptionKey: 'm-notifications-live-description',
     importance: 4,
   },
   {
     id: NOTIFY_CHANNEL.drops,
-    name: 'Drops',
-    description: 'Rewards ready to claim, and rewards claimed for you',
+    nameKey: 'm-notifications-drops-name',
+    descriptionKey: 'm-notifications-drops-description',
     importance: 3,
   },
   {
     id: NOTIFY_CHANNEL.badges,
-    name: 'New badges',
-    description: 'A new global badge became available',
+    nameKey: 'm-notifications-badges-name',
+    descriptionKey: 'm-notifications-badges-description',
+    importance: 3,
+  },
+  {
+    id: NOTIFY_CHANNEL.badgeReminders,
+    nameKey: 'm-notifications-badge-reminders-name',
+    descriptionKey: 'm-notifications-badge-reminders-description',
     importance: 3,
   },
   {
     id: NOTIFY_CHANNEL.points,
-    name: 'Channel points',
-    description: 'Bonus chests collected in the background',
+    nameKey: 'm-notifications-points-name',
+    descriptionKey: 'm-notifications-points-description',
     // Quiet on purpose: this can fire every quarter hour while watching, so it
     // belongs in the shade rather than on top of whatever you are doing.
     importance: 2,
@@ -164,16 +168,16 @@ const CHANNELS: { id: string; name: string; description: string; importance: num
     // the page is paused whenever the app is off screen. Named and ranked the
     // same in NotifyChannels.kt, whichever side creates it first.
     id: NOTIFY_CHANNEL.mentions,
-    name: 'Mentions and replies',
-    description: 'Someone mentioned or replied to you in a chat',
+    nameKey: 'm-notifications-mentions-name',
+    descriptionKey: 'm-notifications-mentions-description',
     importance: 4,
   },
   {
     // Posted from Rust too (android_notify.rs, WhisperNotify.kt), with a reply
     // box. Same name and rank as NotifyChannels.kt.
     id: NOTIFY_CHANNEL.whispers,
-    name: 'Whispers',
-    description: 'Someone whispered you on Twitch',
+    nameKey: 'm-notifications-whispers-name',
+    descriptionKey: 'm-notifications-whispers-description',
     importance: 4,
   },
 ];
@@ -182,7 +186,12 @@ const CHANNELS: { id: string; name: string; description: string; importance: num
 export async function ensureNotificationChannels(): Promise<void> {
   for (const channel of CHANNELS) {
     try {
-      await invoke('plugin:notification|create_channel', channel);
+      await invoke('plugin:notification|create_channel', {
+        id: channel.id,
+        name: translate(channel.nameKey),
+        description: translate(channel.descriptionKey),
+        importance: channel.importance,
+      });
     } catch (err) {
       // Not fatal. A notification naming an unknown channel still posts to the
       // default one, so the worst case is losing the per-category control.
@@ -249,9 +258,7 @@ export function stableNotifyId(key: string): number {
  */
 export function syncBackgroundChecks(prefs: Partial<LiveNotificationSettings> | undefined): void {
   // The worker is the single delivery lane, so the master switch is the only
-  // thing that turns it off. (`background_checks` is retired: with one lane,
-  // "notifications on but background checks off" would silently mean no
-  // notifications at all while the UI implied otherwise.)
+  // thing that turns it off.
   if (prefs?.enabled !== false) {
     scheduleBackgroundChecks(prefs?.background_interval_minutes ?? 15);
   } else {
@@ -259,8 +266,7 @@ export function syncBackgroundChecks(prefs: Partial<LiveNotificationSettings> | 
   }
 }
 
-/** What follows a change to the notification switches: the background checks.
- *  The push registration follows the same switches from Rust (the settings
+/** The push registration follows the same switches from Rust (the settings
  *  save re-registers or drops this phone), so nothing here calls it. */
 export function applyDelivery(next: Partial<LiveNotificationSettings>): void {
   syncBackgroundChecks(next);

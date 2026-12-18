@@ -1,13 +1,7 @@
-// The accolade catalog (accolades.catalog.json), parsed once and typed: every
-// accolade the wall can show with its colors, rule, hints and window, the stat
-// tiles' labels and icons, the meme member numbers with their names, and the
-// section titles. The phones read the same file through Rust, and the member
-// page on streamnook.app runs the same shared cases against its own copy of the
-// rules.
-//
-// The parse is strict: an unknown key, a bad color or a duplicate id throws
-// when the module loads, so a bad edit to the file fails at once instead of
-// drawing a blank medallion.
+// The accolade catalog (accolades.catalog.json), parsed once and typed. The
+// phones read the same file through Rust, and streamnook.app runs the same
+// shared cases against its own copy of the rules. The parse is strict: an
+// unknown key, a bad color or a duplicate id throws when the module loads.
 import raw from './accolades.catalog.json';
 
 export type AccoladeKind = 'base' | 'secret' | 'offline' | 'seasonal' | 'cake' | 'event';
@@ -55,8 +49,26 @@ export interface AccoladeCatalog {
 const KINDS: readonly string[] = ['base', 'secret', 'offline', 'seasonal', 'cake', 'event'];
 const STATS: readonly string[] = ['messages', 'hours', 'streams', 'drops', 'points', 'cosmetics', 'years'];
 const SPECIALS: readonly string[] = ['first_hundred', 'completionist', 'triple', 'palindrome', 'nice', 'saved'];
-const DEF_KEYS = new Set(['id', 'label', 'icon', 'colors', 'kind', 'rule', 'progress', 'goal', 'hint', 'hint_earned', 'window', 'ended']);
-const STAT_KEYS = new Set(['key', 'label', 'icon', 'caption']);
+const DEF_KEYS = new Set([
+  'id',
+  'label',
+  'label_key',
+  'icon',
+  'colors',
+  'kind',
+  'rule',
+  'progress',
+  'progress_key',
+  'goal',
+  'goal_key',
+  'hint',
+  'hint_key',
+  'hint_earned',
+  'hint_earned_key',
+  'window',
+  'ended',
+]);
+const STAT_KEYS = new Set(['key', 'label', 'label_key', 'icon', 'caption', 'caption_key']);
 const WINDOW_KEYS = ['from_m', 'from_d', 'to_m', 'to_d'];
 const HEX = /^#[0-9a-f]{6}$/;
 
@@ -136,7 +148,10 @@ export function parseCatalog(input: unknown): AccoladeCatalog {
   if (input.v !== 1) fail('file', 'v must be 1');
   if (!isObject(input.titles)) fail('titles', 'expected an object');
   const titles: Record<string, string> = {};
-  for (const [k, t] of Object.entries(input.titles as Record<string, unknown>)) titles[k] = text(t, `titles.${k}`);
+  for (const [k, t] of Object.entries(input.titles as Record<string, unknown>)) {
+    const val = text(t, `titles.${k}`);
+    if (!k.endsWith('_key')) titles[k] = val;
+  }
   for (const k of ['hidden_secret_hint', 'collected']) if (!titles[k]) fail('titles', `missing "${k}"`);
 
   if (!Array.isArray(input.stats)) fail('stats', 'expected an array');
@@ -150,9 +165,14 @@ export function parseCatalog(input: unknown): AccoladeCatalog {
 
   const names = input.member_number_names;
   if (!isObject(names) || !isObject(names.exact)) return fail('member_number_names', 'expected { exact, ends_in_67 }');
-  onlyKeys(names, new Set(['exact', 'ends_in_67']), 'member_number_names');
+  onlyKeys(names, new Set(['exact', 'ends_in_67', 'ends_in_67_key']), 'member_number_names');
+  if (names.ends_in_67_key !== undefined) text(names.ends_in_67_key, 'member_number_names.ends_in_67_key');
   const exact: Record<string, string> = {};
   for (const [k, name] of Object.entries(names.exact)) {
+    if (/^[1-9]\d*_key$/.test(k)) {
+      text(name, `member_number_names.exact.${k}`);
+      continue;
+    }
     if (!/^[1-9]\d*$/.test(k)) fail('member_number_names.exact', `"${k}" is not a member number`);
     exact[k] = text(name, `member_number_names.exact.${k}`);
   }

@@ -36,9 +36,12 @@ use crate::models::settings::{AppState, AutoSwitchMode};
 use crate::models::stream::TwitchStream;
 use crate::services::eventsub_service::{ChannelUpdateEvent, RaidEvent, StreamOnlineEvent};
 use crate::services::hype_train_watch;
+use crate::services::i18n::t_args;
 use crate::services::twitch_service::TwitchService;
+use crate::services::unified_discover::DiscoverRow;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sn_i18n::FluentValue;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -48,6 +51,7 @@ use tauri::{Emitter, Manager};
 
 pub const REDIRECT_EVENT: &str = "watch-session://redirect";
 pub const OFFLINE_EVENT: &str = "watch-session://offline";
+pub const QUEUE_ADVANCE_EVENT: &str = "watch-session://queue-advance";
 pub const WENT_LIVE_EVENT: &str = "watch-session://went-live";
 pub const STREAM_UPDATE_EVENT: &str = "watch-session://stream-update";
 pub const RESOLVING_EVENT: &str = "watch-session://resolving";
@@ -126,6 +130,11 @@ struct Session {
     resolving: bool,
     /// An offline room already announced its channel going live.
     live_sent: bool,
+    category_advancing: bool,
+    /// `Some(true)` = offline `channel_state::watch(..., true)` registered;
+    /// `Some(false)` = full live `channel_state::watch(..., false)` registered.
+    watching_channel_state: Option<bool>,
+    watching_hype_train: bool,
 }
 
 /// How long an offline room waits for a channel that announced `stream.online`
@@ -291,11 +300,26 @@ async fn begin(app: AppHandle, target: WatchTarget, ticket: Option<u64>) -> bool
             last_raid_to,
             resolving: false,
             live_sent: false,
+            category_advancing: false,
+            watching_channel_state: None,
+            watching_hype_train: false,
         }))
     });
     let Some(previous) = taken else { return false };
     if let Some(prev) = previous {
         release(prev);
+    }
+    if !target.offline {
+        if let Some(state) = app.try_state::<AppState>() {
+            let uid = (!target.user_id.is_empty()).then_some(target.user_id.as_str());
+            crate::services::stream_queue::consume_if_queued(
+                &app,
+                &state,
+                &target.provider,
+                &target.login,
+                uid,
+            );
+        }
     }
     // Drops progress follows the channel being earned on, in its game.
     if target.provider == "twitch" && !target.offline && !target.user_id.is_empty() {
@@ -341,12 +365,24 @@ async fn begin(app: AppHandle, target: WatchTarget, ticket: Option<u64>) -> bool
     refresh_raid_fallback(&app);
 
     let mut tasks = Vec::new();
+    let mut watched_channel_state: Option<bool> = None;
+    let mut watched_hype_train = false;
+
+    // If a newer start() or stop() superseded this session during
+    // aim_watch_socket().await, skip registering channel_state / hype_train
+    // watches so we never leak INTERNAL refcounts (SN-588).
+    let still_current = with_session(|s| s.as_ref().is_some_and(|s| s.seq == seq));
+    if !still_current {
+        return false;
+    }
+
     if target.provider == "twitch" {
         if target.offline {
             // The batched viewer poll notices the go-live too, signed in or
             // not; a channel that is also docked costs no extra request.
             if !target.user_id.is_empty() {
                 let known = crate::services::channel_state::watch(&target.login, &target.user_id, true).await;
+                watched_channel_state = Some(true);
                 // Another surface already watches it and knows it is live: no
                 // edge will come, so look now.
                 if known.started_at.is_some() {
@@ -360,6 +396,13 @@ async fn begin(app: AppHandle, target: WatchTarget, ticket: Option<u64>) -> bool
             }
             tasks.push(tauri::async_runtime::spawn(poll_waiting(app.clone(), seq)));
         } else {
+            // Keep the live watched channel under full channel_state polling so
+            // the 60s points/chest fallback stays active even when chat input is
+            // unmounted (Android PiP, mini player, fullscreen landscape, audio) (SN-588).
+            if !target.user_id.is_empty() {
+                let _ = crate::services::channel_state::watch(&target.login, &target.user_id, false).await;
+                watched_channel_state = Some(false);
+            }
             hype_train_watch::watch(
                 &app,
                 hype_train_watch::INTERNAL_OWNER,
@@ -367,6 +410,7 @@ async fn begin(app: AppHandle, target: WatchTarget, ticket: Option<u64>) -> bool
                 Some(target.user_id.clone()),
                 &target.user_name,
             );
+            watched_hype_train = true;
         }
     } else if !target.offline {
         // Offline rooms are Twitch-only.
@@ -379,13 +423,28 @@ async fn begin(app: AppHandle, target: WatchTarget, ticket: Option<u64>) -> bool
     let orphaned = with_session(|s| match s.as_mut().filter(|s| s.seq == seq) {
         Some(session) => {
             session.tasks = tasks;
+            session.watching_channel_state = watched_channel_state;
+            session.watching_hype_train = watched_hype_train;
             None
         }
         None => Some(tasks),
     });
-    // A newer start won while this one was connecting: its tasks are not ours.
-    for task in orphaned.into_iter().flatten() {
-        task.abort();
+    // A newer start won while this one was connecting: abort its tasks and
+    // undo any channel_state / hype_train watches registered above so refcounts
+    // never leak.
+    if let Some(orphan_tasks) = orphaned {
+        for task in orphan_tasks {
+            task.abort();
+        }
+        if watched_hype_train {
+            hype_train_watch::unwatch(hype_train_watch::INTERNAL_OWNER, &target.login);
+        }
+        if let Some(offline) = watched_channel_state {
+            let login = target.login;
+            tauri::async_runtime::spawn(async move {
+                crate::services::channel_state::unwatch(&login, offline).await;
+            });
+        }
     }
     true
 }
@@ -446,12 +505,13 @@ fn release(session: Session) {
     if session.target.provider != "twitch" {
         return;
     }
-    if !session.target.offline {
+    if session.watching_hype_train {
         hype_train_watch::unwatch(hype_train_watch::INTERNAL_OWNER, &session.target.login);
-    } else if !session.target.user_id.is_empty() {
+    }
+    if let Some(offline) = session.watching_channel_state {
         let login = session.target.login;
         tauri::async_runtime::spawn(async move {
-            crate::services::channel_state::unwatch(&login, true).await;
+            crate::services::channel_state::unwatch(&login, offline).await;
         });
     }
 }
@@ -1114,13 +1174,16 @@ pub fn on_channel_update(app: &AppHandle, update: &ChannelUpdateEvent) {
     else {
         return;
     };
-    let target = with_session(|s| {
+    let next_game_id = Some(update.category_id.clone()).filter(|id| !id.is_empty());
+    let updated = with_session(|s| {
         let session = s.as_mut().filter(|s| s.seq == seq)?;
+        let prev_game_id = session.target.game_id.clone();
+        let prev_game_name = session.target.game_name.clone();
         session.target.title = update.title.clone();
         session.target.game_name = update.category_name.clone();
-        session.target.game_id = Some(update.category_id.clone()).filter(|id| !id.is_empty());
+        session.target.game_id = next_game_id.clone();
         presence(Some(&session.target));
-        Some(session.target.clone())
+        Some((session.target.clone(), prev_game_id, prev_game_name))
     });
     let _ = app.emit(
         STREAM_UPDATE_EVENT,
@@ -1130,10 +1193,208 @@ pub fn on_channel_update(app: &AppHandle, update: &ChannelUpdateEvent) {
             "game_id": update.category_id,
         }),
     );
-    // A new category can qualify for a watch reward the old one did not.
-    if target.is_some_and(|t| t.provider == "twitch") {
-        crate::services::member_rewards::watching_changed();
+    if let Some((target, prev_game_id, prev_game_name)) = updated {
+        if target.provider == "twitch" {
+            crate::services::member_rewards::watching_changed();
+        }
+        maybe_schedule_category_advance(
+            app,
+            seq,
+            prev_game_id.as_deref(),
+            &prev_game_name,
+            next_game_id.as_deref(),
+            &update.category_name,
+        );
     }
+}
+
+pub(crate) fn is_real_category_change(
+    prev_id: Option<&str>,
+    prev_name: &str,
+    next_id: Option<&str>,
+    next_name: &str,
+) -> bool {
+    let prev_name = prev_name.trim();
+    let next_name = next_name.trim();
+    if prev_name.is_empty() || next_name.is_empty() {
+        return false;
+    }
+    let prev_id = prev_id.map(str::trim).filter(|s| !s.is_empty());
+    let next_id = next_id.map(str::trim).filter(|s| !s.is_empty());
+    match (prev_id, next_id) {
+        (Some(a), Some(b)) => a != b,
+        _ => !prev_name.eq_ignore_ascii_case(next_name),
+    }
+}
+
+fn target_exclude_keys(target: &WatchTarget) -> Vec<String> {
+    let mut keys = vec![crate::services::providers::key::stream_key(
+        &target.provider,
+        &target.login,
+    )];
+    if target.provider == "youtube" && !target.user_id.is_empty() {
+        keys.push(crate::services::providers::key::stream_key(
+            "youtube",
+            &target.user_id,
+        ));
+    }
+    keys
+}
+
+fn session_category_still_changed(seq: u64, old_game: &str, now: i64) -> bool {
+    if grid_open() {
+        return false;
+    }
+    with_session(|s| {
+        let Some(session) = s.as_ref().filter(|s| s.seq == seq) else {
+            return false;
+        };
+        if session.target.offline {
+            return false;
+        }
+        if session.last_raid_ms > 0 && now - session.last_raid_ms < RAID_COOLDOWN_MS {
+            return false;
+        }
+        let cur = session.target.game_name.trim();
+        !cur.is_empty() && !cur.eq_ignore_ascii_case(old_game.trim())
+    })
+}
+
+fn clear_category_advancing(seq: u64) {
+    with_session(|s| {
+        if let Some(session) = s.as_mut().filter(|s| s.seq == seq) {
+            session.category_advancing = false;
+        }
+    });
+}
+
+fn maybe_schedule_category_advance(
+    app: &AppHandle,
+    seq: u64,
+    prev_id: Option<&str>,
+    prev_name: &str,
+    next_id: Option<&str>,
+    next_name: &str,
+) {
+    if !is_real_category_change(prev_id, prev_name, next_id, next_name) {
+        return;
+    }
+    if grid_open() {
+        return;
+    }
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let armed = state
+        .settings
+        .lock()
+        .map(|s| s.stream_queue.advance_on_category_change && !s.stream_queue.items.is_empty())
+        .unwrap_or(false);
+    if !armed {
+        return;
+    }
+    let now = now_ms();
+    let started = with_session(|s| {
+        let session = s.as_mut().filter(|s| s.seq == seq)?;
+        if session.target.offline || session.category_advancing {
+            return None;
+        }
+        if session.last_raid_ms > 0 && now - session.last_raid_ms < RAID_COOLDOWN_MS {
+            return None;
+        }
+        session.category_advancing = true;
+        Some((
+            session.target.login.clone(),
+            display_name(&session.target).to_string(),
+            target_exclude_keys(&session.target),
+        ))
+    });
+    let Some((from_login, from_display, exclude_keys)) = started else {
+        return;
+    };
+    let old_game = prev_name.trim().to_string();
+    let fallback_new_game = next_name.trim().to_string();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if !session_category_still_changed(seq, &old_game, now_ms()) {
+            clear_category_advancing(seq);
+            return;
+        }
+        let Some(state) = app_clone.try_state::<AppState>() else {
+            clear_category_advancing(seq);
+            return;
+        };
+        let still_enabled = state
+            .settings
+            .lock()
+            .map(|s| s.stream_queue.advance_on_category_change)
+            .unwrap_or(false);
+        if !still_enabled {
+            clear_category_advancing(seq);
+            return;
+        }
+        match crate::services::stream_queue::pop_next_target(
+            &app_clone,
+            &state,
+            &exclude_keys,
+            None,
+            |s| {
+                !grid_open()
+                    && s.stream_queue.advance_on_category_change
+                    && session_category_still_changed(seq, &old_game, now_ms())
+            },
+        )
+        .await
+        {
+            crate::services::stream_queue::PopQueueOutcome::Loaded {
+                stream,
+                skipped_offline,
+            } => {
+                let new_game = current(seq)
+                    .map(|t| t.game_name)
+                    .filter(|g| !g.trim().is_empty())
+                    .unwrap_or(fallback_new_game);
+                let target_name = stream.user_name().to_string();
+                let message = if skipped_offline > 0 {
+                    t_args(
+                        "rs-watch-session-category-advance-skipped",
+                        &[
+                            ("from", FluentValue::from(from_display.as_str())),
+                            ("game", FluentValue::from(new_game.as_str())),
+                            ("target", FluentValue::from(target_name.as_str())),
+                            ("count", FluentValue::from(skipped_offline as i64)),
+                        ],
+                    )
+                } else {
+                    t_args(
+                        "rs-watch-session-category-advance",
+                        &[
+                            ("from", FluentValue::from(from_display.as_str())),
+                            ("game", FluentValue::from(new_game.as_str())),
+                            ("target", FluentValue::from(target_name.as_str())),
+                        ],
+                    )
+                };
+                let _ = app_clone.emit(
+                    QUEUE_ADVANCE_EVENT,
+                    json!({
+                        "reason": "category_change",
+                        "from_login": from_login,
+                        "old_game": old_game,
+                        "new_game": new_game,
+                        "stream": stream,
+                        "notice": Notice { message, error: false },
+                    }),
+                );
+            }
+            crate::services::stream_queue::PopQueueOutcome::AllOffline { .. }
+            | crate::services::stream_queue::PopQueueOutcome::Empty
+            | crate::services::stream_queue::PopQueueOutcome::Cancelled => {
+                clear_category_advancing(seq);
+            }
+        }
+    });
 }
 
 // ---- Polls -----------------------------------------------------------------------
@@ -1174,22 +1435,26 @@ async fn poll_provider_live(app: AppHandle, seq: u64) {
             Ok(rows) => match rows.first() {
                 Some(row) if row.is_live => {
                     strikes = 0;
-                    // A new title or category reaches the session (and Discord),
-                    // as `channel.update` does for Twitch.
-                    with_session(|s| {
-                        if let Some(session) = s.as_mut().filter(|s| s.seq == seq) {
-                            let art = row.category_thumbnail.clone().unwrap_or_default();
-                            if session.target.title != row.title
-                                || session.target.game_name != row.game_name
-                                || session.target.category_art != art
-                            {
-                                session.target.title = row.title.clone();
+                    let has_game = !row.game_name.trim().is_empty();
+                    let next_game_id = Some(row.game_id.clone()).filter(|id| !id.is_empty());
+                    let prev_game = with_session(|s| {
+                        let session = s.as_mut().filter(|s| s.seq == seq)?;
+                        let prev = (session.target.game_id.clone(), session.target.game_name.clone());
+                        let art = row.category_thumbnail.clone().unwrap_or_default();
+                        let game_changed = has_game && session.target.game_name != row.game_name;
+                        if session.target.title != row.title
+                            || game_changed
+                            || session.target.category_art != art
+                        {
+                            session.target.title = row.title.clone();
+                            if has_game {
                                 session.target.game_name = row.game_name.clone();
-                                session.target.game_id = Some(row.game_id.clone()).filter(|id| !id.is_empty());
-                                session.target.category_art = art;
-                                presence(Some(&session.target));
+                                session.target.game_id = next_game_id.clone();
                             }
+                            session.target.category_art = art;
+                            presence(Some(&session.target));
                         }
+                        Some(prev)
                     });
                     let _ = app.emit(
                         STREAM_UPDATE_EVENT,
@@ -1200,6 +1465,18 @@ async fn poll_provider_live(app: AppHandle, seq: u64) {
                             "game_id": row.game_id,
                         }),
                     );
+                    if has_game {
+                        if let Some((prev_game_id, prev_game_name)) = prev_game {
+                            maybe_schedule_category_advance(
+                                &app,
+                                seq,
+                                prev_game_id.as_deref(),
+                                &prev_game_name,
+                                next_game_id.as_deref(),
+                                &row.game_name,
+                            );
+                        }
+                    }
                 }
                 _ => {
                     strikes += 1;
@@ -1250,7 +1527,7 @@ pub enum OfflineDecision {
     /// Stop everything; `notice`, when set, is shown to the user.
     Stop { notice: Option<Notice> },
     /// Stop everything and open this stream.
-    SwitchTo { stream: TwitchStream, notice: Option<Notice> },
+    SwitchTo { stream: DiscoverRow, notice: Option<Notice> },
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1307,8 +1584,15 @@ pub enum OfflineTrigger {
 /// stale chat, a live poll): concurrent calls resolve once.
 pub async fn resolve_offline(app: AppHandle, trigger: OfflineTrigger) -> OfflineDecision {
     let state = app.state::<AppState>();
-    let auto = state.settings.lock().map(|s| s.auto_switch.clone()).ok();
-    let Some(auto) = auto else {
+    let loaded = state
+        .settings
+        .lock()
+        .map(|s| {
+            let queue_armed = s.stream_queue.advance_on_offline && !s.stream_queue.items.is_empty();
+            (s.auto_switch.clone(), queue_armed)
+        })
+        .ok();
+    let Some((auto, queue_offline_armed)) = loaded else {
         return OfflineDecision::Nothing { why: "settings unavailable".into(), ended: false };
     };
     let started = with_session(|s| {
@@ -1323,9 +1607,7 @@ pub async fn resolve_offline(app: AppHandle, trigger: OfflineTrigger) -> Offline
         if twitch && session.last_raid_ms > 0 && now_ms() - session.last_raid_ms < RAID_COOLDOWN_MS {
             return Some(Err("a raid redirect just happened"));
         }
-        // Auto-switch decides what follows an ENDED Twitch stream. A stalled
-        // player still needs to learn the stream is live, so it is checked.
-        if twitch && !auto.enabled && trigger != OfflineTrigger::Player {
+        if twitch && !auto.enabled && !(!grid_open() && queue_offline_armed) && trigger != OfflineTrigger::Player {
             return Some(Err("auto-switch is off"));
         }
         session.resolving = true;
@@ -1338,9 +1620,9 @@ pub async fn resolve_offline(app: AppHandle, trigger: OfflineTrigger) -> Offline
     };
     let _ = app.emit(RESOLVING_EVENT, true);
     let decision = if target.provider == "twitch" {
-        decide_offline(&state, &target, &auto, seq, trigger).await
+        decide_offline(&app, &state, &target, &auto, seq, trigger).await
     } else {
-        decide_provider_offline(&app, &target, seq).await
+        decide_provider_offline(&app, &state, &target, seq).await
     };
     with_session(|s| {
         if let Some(session) = s.as_mut().filter(|s| s.seq == seq) {
@@ -1355,6 +1637,7 @@ pub async fn resolve_offline(app: AppHandle, trigger: OfflineTrigger) -> Offline
 }
 
 async fn decide_offline(
+    app: &AppHandle,
     state: &AppState,
     target: &WatchTarget,
     auto: &crate::models::settings::AutoSwitchSettings,
@@ -1392,6 +1675,73 @@ async fn decide_offline(
     // confirmed answer counts; a bare `stream.offline` also fires on a
     // reconnect the stream comes back from.
     crate::services::live_bookmark::note_ended(login);
+    let queue_armed = !grid_open()
+        && state
+            .settings
+            .lock()
+            .map(|s| s.stream_queue.advance_on_offline && !s.stream_queue.items.is_empty())
+            .unwrap_or(false);
+    if queue_armed {
+        let exclude_keys = target_exclude_keys(target);
+        match crate::services::stream_queue::pop_next_target(
+            app,
+            state,
+            &exclude_keys,
+            None,
+            |s| !grid_open() && current(seq).is_some() && s.stream_queue.advance_on_offline,
+        )
+        .await
+        {
+            crate::services::stream_queue::PopQueueOutcome::Loaded {
+                stream,
+                skipped_offline,
+            } => {
+                let target_name = stream.user_name().to_string();
+                let message = if skipped_offline > 0 {
+                    t_args(
+                        "rs-watch-session-offline-advance-skipped",
+                        &[
+                            ("channel", FluentValue::from(display_name(target))),
+                            ("target", FluentValue::from(target_name.as_str())),
+                            ("count", FluentValue::from(skipped_offline as i64)),
+                        ],
+                    )
+                } else {
+                    t_args(
+                        "rs-watch-session-offline-advance",
+                        &[
+                            ("channel", FluentValue::from(display_name(target))),
+                            ("target", FluentValue::from(target_name.as_str())),
+                        ],
+                    )
+                };
+                return OfflineDecision::SwitchTo {
+                    stream,
+                    notice: Some(Notice { message, error: false }),
+                };
+            }
+            crate::services::stream_queue::PopQueueOutcome::Cancelled => {
+                return OfflineDecision::Nothing {
+                    why: "cancelled before queue pop".into(),
+                    ended: false,
+                };
+            }
+            crate::services::stream_queue::PopQueueOutcome::AllOffline { .. } => {
+                if !auto.enabled {
+                    return OfflineDecision::Notify {
+                        notice: Notice {
+                            message: t_args(
+                                "rs-watch-session-offline-queue-offline",
+                                &[("channel", FluentValue::from(display_name(target)))],
+                            ),
+                            error: false,
+                        },
+                    };
+                }
+            }
+            crate::services::stream_queue::PopQueueOutcome::Empty => {}
+        }
+    }
     if !auto.enabled {
         return OfflineDecision::Nothing { why: "auto-switch is off".into(), ended: true };
     }
@@ -1413,7 +1763,10 @@ async fn decide_offline(
             let game_id = game_id.filter(|id| !id.is_empty());
             if game_id.is_none() && game_name.is_empty() {
                 // Nothing is stopped on this path, exactly as before.
-                let message = format!("{login} went offline. Unable to find similar streams.");
+                let message = t_args(
+                    "rs-watch-session-offline-no-similar",
+                    &[("channel", FluentValue::from(login))],
+                );
                 return match notice(show, message, false) {
                     Some(notice) => OfflineDecision::Notify { notice },
                     None => OfflineDecision::Nothing { why: format!("{login} has no category"), ended: true },
@@ -1434,7 +1787,13 @@ async fn decide_offline(
                     return OfflineDecision::Stop {
                         notice: notice(
                             show,
-                            format!("{login} went offline. No other {game_name} streams available."),
+                            t_args(
+                                "rs-watch-session-offline-no-category",
+                                &[
+                                    ("channel", FluentValue::from(login)),
+                                    ("game", FluentValue::from(game_name.as_str())),
+                                ],
+                            ),
                             false,
                         ),
                     }
@@ -1446,20 +1805,40 @@ async fn decide_offline(
                 Some(stream) => stream,
                 None => {
                     return OfflineDecision::Stop {
-                        notice: notice(show, format!("{login} went offline. No other followed streams are live."), false),
+                        notice: notice(
+                            show,
+                            t_args(
+                                "rs-watch-session-offline-no-followed",
+                                &[("channel", FluentValue::from(login))],
+                            ),
+                            false,
+                        ),
                     }
                 }
             },
             Err(e) => {
                 log::error!("[AutoSwitch] Error fetching followed streams: {e}");
                 return OfflineDecision::Stop {
-                    notice: notice(show, format!("{login} went offline. Unable to load followed streams."), true),
+                    notice: notice(
+                        show,
+                        t_args(
+                            "rs-watch-session-offline-followed-error",
+                            &[("channel", FluentValue::from(login))],
+                        ),
+                        true,
+                    ),
                 };
             }
         },
     };
-    let message = format!("{login} went offline. Switching to {}...", candidates.user_name);
-    OfflineDecision::SwitchTo { notice: notice(show, message, false), stream: candidates }
+    let message = t_args(
+        "rs-watch-session-offline-switching",
+        &[
+            ("channel", FluentValue::from(login)),
+            ("target", FluentValue::from(candidates.user_name.as_str())),
+        ],
+    );
+    OfflineDecision::SwitchTo { notice: notice(show, message, false), stream: DiscoverRow::Twitch(candidates) }
 }
 
 // ---- Other platforms: a dropped streamer is waited out ---------------------------
@@ -1488,10 +1867,100 @@ fn youtube_video_of(login: &str) -> Option<String> {
 /// Confirm a Kick / YouTube / TikTok stream really ended. A brief drop on the
 /// streamer's side must keep the viewer on the stream, the way the platform's
 /// own player does, and only an ending leaves it.
-async fn decide_provider_offline(app: &AppHandle, target: &WatchTarget, seq: u64) -> OfflineDecision {
+async fn finish_provider_offline(
+    app: &AppHandle,
+    state: &AppState,
+    target: &WatchTarget,
+    seq: u64,
+    fallback_msg: String,
+) -> OfflineDecision {
+    let queue_armed = !grid_open()
+        && state
+            .settings
+            .lock()
+            .map(|s| s.stream_queue.advance_on_offline && !s.stream_queue.items.is_empty())
+            .unwrap_or(false);
+    if queue_armed {
+        let exclude_keys = target_exclude_keys(target);
+        match crate::services::stream_queue::pop_next_target(
+            app,
+            state,
+            &exclude_keys,
+            None,
+            |s| !grid_open() && current(seq).is_some() && s.stream_queue.advance_on_offline,
+        )
+        .await
+        {
+            crate::services::stream_queue::PopQueueOutcome::Loaded {
+                stream,
+                skipped_offline,
+            } => {
+                let target_name = stream.user_name().to_string();
+                let message = if skipped_offline > 0 {
+                    t_args(
+                        "rs-watch-session-offline-advance-skipped",
+                        &[
+                            ("channel", FluentValue::from(display_name(target))),
+                            ("target", FluentValue::from(target_name.as_str())),
+                            ("count", FluentValue::from(skipped_offline as i64)),
+                        ],
+                    )
+                } else {
+                    t_args(
+                        "rs-watch-session-offline-advance",
+                        &[
+                            ("channel", FluentValue::from(display_name(target))),
+                            ("target", FluentValue::from(target_name.as_str())),
+                        ],
+                    )
+                };
+                return OfflineDecision::SwitchTo {
+                    stream,
+                    notice: Some(Notice { message, error: false }),
+                };
+            }
+            crate::services::stream_queue::PopQueueOutcome::Cancelled => {
+                return OfflineDecision::Nothing {
+                    why: "cancelled before queue pop".into(),
+                    ended: false,
+                };
+            }
+            crate::services::stream_queue::PopQueueOutcome::AllOffline { .. } => {
+                return provider_ended(
+                    target,
+                    t_args(
+                        "rs-watch-session-offline-queue-offline",
+                        &[("channel", FluentValue::from(display_name(target)))],
+                    ),
+                );
+            }
+            crate::services::stream_queue::PopQueueOutcome::Empty => {}
+        }
+    }
+    provider_ended(target, fallback_msg)
+}
+
+async fn decide_provider_offline(
+    app: &AppHandle,
+    state: &AppState,
+    target: &WatchTarget,
+    seq: u64,
+) -> OfflineDecision {
     if target.provider == "youtube" {
         if let Some(video_id) = youtube_video_of(&target.login) {
-            return wait_out_youtube(app, target, &video_id, seq).await;
+            let decision = wait_out_youtube(app, target, &video_id, seq).await;
+            return match decision {
+                OfflineDecision::Stop { notice } => {
+                    let msg = notice.map(|n| n.message).unwrap_or_else(|| {
+                        t_args(
+                            "rs-watch-session-went-offline",
+                            &[("channel", FluentValue::from(display_name(target)))],
+                        )
+                    });
+                    finish_provider_offline(app, state, target, seq, msg).await
+                }
+                other => other,
+            };
         }
     }
     let mut consecutive_offline = 0;
@@ -1512,10 +1981,19 @@ async fn decide_provider_offline(app: &AppHandle, target: &WatchTarget, seq: u64
             Ok(_) => {
                 consecutive_offline += 1;
                 if consecutive_offline >= VERIFY_CONSECUTIVE_OFFLINE {
-                    return provider_ended(target, format!("{} went offline", display_name(target)));
+                    return finish_provider_offline(
+                        app,
+                        state,
+                        target,
+                        seq,
+                        t_args(
+                            "rs-watch-session-went-offline",
+                            &[("channel", FluentValue::from(display_name(target)))],
+                        ),
+                    )
+                    .await;
                 }
             }
-            // A failed check is not evidence the stream ended.
             Err(e) => log::debug!("[WatchSession] {} live check failed: {e}", target.provider),
         }
     }
@@ -1536,7 +2014,13 @@ async fn wait_out_youtube(app: &AppHandle, target: &WatchTarget, video_id: &str,
         }
         match youtube_media::broadcast_state(video_id).await {
             Some(Broadcast::Ended) => {
-                break provider_ended(target, format!("{} went offline", display_name(target)));
+                break provider_ended(
+                    target,
+                    t_args(
+                        "rs-watch-session-went-offline",
+                        &[("channel", FluentValue::from(display_name(target)))],
+                    ),
+                );
             }
             Some(Broadcast::Live { manifest, .. }) if youtube_media::manifest_growing(&manifest).await => {
                 youtube_media::forget_master(video_id);
@@ -1547,7 +2031,13 @@ async fn wait_out_youtube(app: &AppHandle, target: &WatchTarget, video_id: &str,
             _ => {}
         }
         if std::time::Instant::now() >= deadline {
-            break provider_ended(target, format!("{}'s stream did not come back", display_name(target)));
+            break provider_ended(
+                target,
+                t_args(
+                    "rs-watch-session-did-not-return",
+                    &[("channel", FluentValue::from(display_name(target)))],
+                ),
+            );
         }
         if !waiting {
             waiting = true;
@@ -1745,6 +2235,9 @@ mod tests {
                 last_raid_to: None,
                 resolving: false,
                 live_sent: false,
+                category_advancing: false,
+                watching_channel_state: None,
+                watching_hype_train: false,
             })
         });
         assert_eq!(is_current_broadcaster("123", ""), Some(42));
@@ -1909,5 +2402,95 @@ mod tests {
         assert_eq!(serde_json::from_value::<OfflineTrigger>(json!("player")).unwrap(), OfflineTrigger::Player);
         assert_eq!(serde_json::from_value::<OfflineTrigger>(json!("signal")).unwrap(), OfflineTrigger::Signal);
         assert_eq!(OfflineTrigger::default(), OfflineTrigger::Signal);
+    }
+
+    #[test]
+    fn category_change_detection_ignores_blanks_and_compares_ids_or_names() {
+        assert!(!is_real_category_change(None, "", None, "VALORANT"));
+        assert!(!is_real_category_change(Some("1"), "VALORANT", Some("2"), ""));
+        assert!(!is_real_category_change(Some("1"), "VALORANT", Some("1"), "VALORANT"));
+        assert!(!is_real_category_change(None, "Just Chatting", None, "just chatting"));
+        assert!(is_real_category_change(Some("1"), "VALORANT", Some("2"), "VALORANT"));
+        assert!(is_real_category_change(None, "VALORANT", None, "Just Chatting"));
+    }
+
+    #[test]
+    fn category_advance_guards_block_grid_open_offline_room_and_revert() {
+        with_grid(|g| *g = None);
+        with_session(|s| {
+            *s = Some(Session {
+                seq: 77,
+                target: WatchTarget {
+                    game_name: "Just Chatting".into(),
+                    ..watched(false)
+                },
+                tasks: Vec::new(),
+                last_raid_ms: 0,
+                last_raid_to: None,
+                resolving: false,
+                live_sent: false,
+                category_advancing: false,
+                watching_channel_state: None,
+                watching_hype_train: false,
+            })
+        });
+        assert!(session_category_still_changed(77, "VALORANT", 100_000));
+        assert!(!session_category_still_changed(77, "just chatting", 100_000));
+
+        with_grid(|g| *g = Some(Grid::default()));
+        assert!(!session_category_still_changed(77, "VALORANT", 100_000));
+        with_grid(|g| *g = None);
+
+        with_session(|s| s.as_mut().unwrap().target.offline = true);
+        assert!(!session_category_still_changed(77, "VALORANT", 100_000));
+
+        with_session(|s| {
+            let sess = s.as_mut().unwrap();
+            sess.target.offline = false;
+            sess.last_raid_ms = 95_000;
+        });
+        assert!(!session_category_still_changed(77, "VALORANT", 100_000));
+        assert!(session_category_still_changed(77, "VALORANT", 95_000 + RAID_COOLDOWN_MS));
+
+        with_session(|s| *s = None);
+    }
+
+    #[test]
+    fn switch_to_serializes_untagged_for_twitch_and_providers() {
+        let tw = OfflineDecision::SwitchTo {
+            stream: DiscoverRow::Twitch(stream("shroud", 500)),
+            notice: None,
+        };
+        let tw_val = serde_json::to_value(&tw).unwrap();
+        assert_eq!(tw_val["action"], "switch_to");
+        assert_eq!(tw_val["stream"]["user_login"], "shroud");
+
+        let kick_row = crate::models::provider_stream::ProviderStream {
+            provider: "kick".into(),
+            key: "kick:xqc".into(),
+            id: String::new(),
+            user_id: "1".into(),
+            user_login: "xqc".into(),
+            user_name: "xQc".into(),
+            title: "Live".into(),
+            viewer_count: 1000,
+            game_id: String::new(),
+            game_name: "Just Chatting".into(),
+            category_thumbnail: None,
+            thumbnail_url: String::new(),
+            started_at: String::new(),
+            profile_image_url: None,
+            is_live: true,
+            watch_url: "https://kick.com/xqc".into(),
+            tags: None,
+        };
+        let kick = OfflineDecision::SwitchTo {
+            stream: DiscoverRow::Provider(kick_row),
+            notice: None,
+        };
+        let kick_val = serde_json::to_value(&kick).unwrap();
+        assert_eq!(kick_val["action"], "switch_to");
+        assert_eq!(kick_val["stream"]["provider"], "kick");
+        assert_eq!(kick_val["stream"]["user_login"], "xqc");
     }
 }

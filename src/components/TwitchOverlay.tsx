@@ -8,17 +8,12 @@ import { IS_WEBKITGTK } from '../utils/platform';
 import { useAppStore } from '../stores/AppStore';
 import { useFollowsStore } from '../stores/followsStore';
 import { settleOwnSub, subscribePanelLogin } from '../utils/ownSubWatch';
+import { t as translate, useT } from '../i18n';
 
-// In-app Twitch overlay (login, drops sign-in, subscribe). React owns the chrome
-// (the read-only address bar, and for subscribe the centered panel); the Twitch
-// page itself is a single native child webview, because Twitch can't be iframed.
-//
-// Geometry is COMPUTED from the window size and shared constants (the same
-// coordinates the old overlay hardcoded), not measured from the DOM, so the native
-// webview always lands where the chrome expects it. React drives the webview's
-// bounds (on real resizes only) and its visibility (hidden while minimized), so
-// nothing runs in a native window-event callback. That callback resizing layered
-// child webviews across a minimize was the Windows 10 alt-tab freeze.
+// In-app Twitch overlay (login, drops sign-in, subscribe): React owns the chrome, the Twitch
+// page is a single native child webview because Twitch can't be iframed.
+// Geometry is computed from the window size, not measured from the DOM, and React (never a
+// native window-event callback, which caused the Windows 10 alt-tab freeze) drives the bounds.
 
 type OverlayMode = 'fullbody' | 'panel';
 
@@ -40,7 +35,6 @@ interface OverlayOpenRequest {
   profile?: string | null;
 }
 
-/** The overlay an open request draws. */
 const overlayFrom = (req: OverlayOpenRequest): OverlayState => ({
   label: req.label,
   url: req.url,
@@ -104,7 +98,6 @@ function computeLayout(mode: OverlayMode): Layout {
       wvH: Math.max(1, boxH - URL_BAR_HEIGHT - PANEL_BODY_BOTTOM_INSET),
     };
   }
-  // fullbody (login / drops): fills the app body below the title bar.
   return {
     boxLeft: 0,
     boxTop: TITLE_BAR_HEIGHT,
@@ -118,10 +111,10 @@ function computeLayout(mode: OverlayMode): Layout {
 }
 
 export default function TwitchOverlay() {
+  const t = useT();
   const [overlay, setOverlay] = useState<OverlayState | null>(null);
   const [displayUrl, setDisplayUrl] = useState('');
   const switchToAnotherDevice = useAppStore((s) => s.switchTwitchLoginToAnotherDevice);
-  // Bumped on window resize so the layout recomputes and the webview re-syncs.
   const [tick, setTick] = useState(0);
   const mountedLabelRef = useRef<string | null>(null);
   const lastKeyRef = useRef('');
@@ -212,7 +205,6 @@ export default function TwitchOverlay() {
     };
   }, []);
 
-  // Recompute on real window resizes only.
   useEffect(() => {
     const onResize = () => setTick((t) => t + 1);
     window.addEventListener('resize', onResize);
@@ -224,9 +216,17 @@ export default function TwitchOverlay() {
   useEffect(() => {
     const w = getCurrentWindow();
     const uns: Array<() => void> = [];
-    w.onMoved(() => setTick((t) => t + 1)).then((u) => uns.push(u));
-    w.onResized(() => setTick((t) => t + 1)).then((u) => uns.push(u));
-    return () => uns.forEach((u) => u());
+    let closed = false;
+    const keep = (stop: () => void) => {
+      if (closed) stop();
+      else uns.push(stop);
+    };
+    w.onMoved(() => setTick((t) => t + 1)).then(keep);
+    w.onResized(() => setTick((t) => t + 1)).then(keep);
+    return () => {
+      closed = true;
+      uns.forEach((u) => u());
+    };
   }, []);
 
   // Hide the native webview while the window is minimized, show on restore. This is
@@ -259,7 +259,7 @@ export default function TwitchOverlay() {
       try {
         const w = getCurrentWindow();
         const scale = await w.scaleFactor();
-        const inner = await w.innerPosition(); // physical px of client-area top-left
+        const inner = await w.innerPosition();
         originX = inner.x / scale;
         originY = inner.y / scale;
       } catch {
@@ -275,7 +275,7 @@ export default function TwitchOverlay() {
         lastKeyRef.current = key;
         invoke('mount_twitch_overlay', { label: overlay.label, url: overlay.url, profile: overlay.profile ?? null, ...args }).catch((e) => {
           Logger.warn('[TwitchOverlay] open failed:', e);
-          useAppStore.getState().addToast(`The Twitch window couldn't open (${String(e)}). Try again.`, 'error');
+          useAppStore.getState().addToast(translate('twitch-overlay-open-failed', { error: String(e) }), 'error');
           // No page means no way to close it from inside: drop the frame too, or
           // it sits over the app empty (the address bar and nothing else).
           setOverlay((cur) => (cur?.label === overlay.label ? null : cur));
@@ -297,7 +297,6 @@ export default function TwitchOverlay() {
     });
   }, []);
 
-  // Esc dismisses (the Twitch webview itself also handles Esc when it has focus).
   useEffect(() => {
     if (!overlay) return;
     const onKey = (e: KeyboardEvent) => {
@@ -342,14 +341,14 @@ export default function TwitchOverlay() {
             onClick={switchToAnotherDevice}
             className="shrink-0 rounded px-2 py-1 text-[12px] leading-none text-white/60 transition-colors hover:bg-white/10 hover:text-white/90"
           >
-            Sign in on another device
+            {t('twitch-overlay-sign-in-other-device')}
           </button>
         )}
         {withClose && (
           <button
             type="button"
             onClick={close}
-            aria-label="Close"
+            aria-label={t('common-close')}
             className="shrink-0 -mr-1 rounded p-1 text-white/50 transition-colors hover:bg-white/10 hover:text-white/90"
           >
             <X size={15} />
@@ -379,7 +378,6 @@ export default function TwitchOverlay() {
     );
   }
 
-  // fullbody (login / drops): takes over the app body below the title bar.
   return (
     <div
       className="fixed z-[1000] flex flex-col bg-[#0e0e10]"

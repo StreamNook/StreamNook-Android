@@ -36,10 +36,18 @@ pub async fn handle_host_method(
         }
         "set_upstream" => {
             require_method(record, "set_upstream")?;
-            let stream_id = params
+            if host.hand_back.is_stopping(&record.id) {
+                return Err(RpcErr::unknown_stream("a plugin that is stopping"));
+            }
+            let plugin_stream_id = params
                 .get("stream_id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| RpcErr::invalid_params("stream_id is required"))?;
+            let stream_id = host
+                .hand_back
+                .app_side(&record.id, plugin_stream_id)
+                .ok_or_else(|| RpcErr::unknown_stream(plugin_stream_id))?;
+            let stream_id = stream_id.as_str();
             let playlist_url = params
                 .get("playlist_url")
                 .and_then(|v| v.as_str())
@@ -66,16 +74,34 @@ pub async fn handle_host_method(
                 // unknown.
                 #[cfg(desktop)]
                 {
-                    if crate::services::multi_nook_server::MultiNookServer::get_port(stream_id)
-                        .await
-                        .is_some()
-                    {
-                        crate::services::multi_nook_server::MultiNookServer::swap_upstream(
-                            stream_id,
-                            playlist_url.to_string(),
-                        )
-                        .await
-                        .map_err(|e| RpcErr::internal(&e.to_string()))?;
+                    use crate::services::multi_nook_server::MultiNookServer;
+                    if MultiNookServer::get_port(stream_id).await.is_some() {
+                        let next_codecs = params
+                            .get("codecs")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
+                        let was_ll = MultiNookServer::is_low_latency(stream_id).await;
+                        let prev_target = MultiNookServer::promotion_target(stream_id).await;
+                        let prev_codecs = prev_target
+                            .as_ref()
+                            .and_then(|t| t.promotion.codecs.clone());
+                        MultiNookServer::swap_upstream(stream_id, playlist_url.to_string())
+                            .await
+                            .map_err(|e| RpcErr::internal(&e.to_string()))?;
+                        let now_ll = MultiNookServer::is_low_latency(stream_id).await;
+                        let codec_changed = tile_upstream_codec_changed(
+                            prev_codecs.as_deref(),
+                            next_codecs.as_deref(),
+                        );
+                        if let (Some(mut target), Some(codecs)) = (prev_target, next_codecs) {
+                            target.promotion.codecs = Some(codecs);
+                            MultiNookServer::set_promotion(stream_id, target.promotion).await;
+                        }
+                        if now_ll != was_ll || codec_changed {
+                            super::hand_back::ask_tile_restart(host, stream_id);
+                        }
                     } else {
                         return Err(RpcErr::unknown_stream(stream_id));
                     }
@@ -262,6 +288,16 @@ async fn get_credential(
                         .set_credential_consent(&record.id, kind, "always")
                         .await;
                 }
+                Ok(Ok(ConsentDecision::Deny)) => {
+                    let host = host.clone();
+                    let plugin_id = record.id.clone();
+                    let what = super::credential_label(kind);
+                    tokio::spawn(async move {
+                        let power = super::registry::Power::Off(super::registry::OffReason::Permission { what });
+                        let _ = host.switch_power(&plugin_id, power).await;
+                    });
+                    return Err(RpcErr::consent_denied());
+                }
                 _ => return Err(RpcErr::consent_denied()),
             }
         }
@@ -296,17 +332,43 @@ async fn get_credential(
 /// channel object shape.
 pub async fn fetch_followed_live(host: &Arc<HostInner>) -> Result<Vec<Value>, String> {
     let state = host.app.state::<AppState>();
-    let streams = TwitchService::get_followed_streams(&state)
+    let mut streams = TwitchService::get_followed_streams(&state)
         .await
         .map_err(|e| e.to_string())?;
-    // Which of these live channels the user has favorited (hearted). Favorites
-    // are Twitch user ids, the same id as a stream's user_id. The plugin uses
-    // this to offer a favorites mode without shipping the list itself.
-    let favorites: std::collections::HashSet<String> = state
+    // Which of these live channels the user has favorited (hearted), plus any
+    // configured priority streamers the user might not follow (SN-521).
+    let (favorites, priority_logins): (std::collections::HashSet<String>, Vec<String>) = state
         .settings
         .lock()
-        .map(|s| s.favorite_streamers.iter().cloned().collect())
+        .map(|s| {
+            let favs = s.favorite_streamers.iter().cloned().collect();
+            let prios = s
+                .drops
+                .priority_channels
+                .iter()
+                .map(|c| c.channel_login.trim().to_lowercase())
+                .filter(|l| !l.is_empty())
+                .collect();
+            (favs, prios)
+        })
         .unwrap_or_default();
+    let seen_logins: std::collections::HashSet<String> = streams
+        .iter()
+        .map(|s| s.user_login.to_lowercase())
+        .collect();
+    let missing_priority: Vec<String> = priority_logins
+        .into_iter()
+        .filter(|l| !seen_logins.contains(l))
+        .collect();
+    if !missing_priority.is_empty() {
+        if let Ok(extra) = TwitchService::get_live_public(&[], &missing_priority).await {
+            for s in extra {
+                if !streams.iter().any(|cur| cur.user_id == s.user_id) {
+                    streams.push(s);
+                }
+            }
+        }
+    }
     Ok(streams
         .iter()
         .map(|s| {
@@ -397,6 +459,45 @@ fn validate_panel_schema(schema: &Value) -> Result<(), RpcErr> {
 #[cfg(desktop)]
 const DROPS_STATUS_SLOT: &str = "drops.status";
 
+const PLAYBACK_STATUS_SLOT: &str = "playback.status";
+
+/// True when a playback provider's status transitions from paused to active.
+pub(crate) fn playback_unpaused(prev: Option<&Value>, next: &Value) -> bool {
+    prev.and_then(|v| v.get("paused")).and_then(Value::as_bool) == Some(true)
+        && next.get("paused").and_then(Value::as_bool) == Some(false)
+}
+
+/// True when a MultiNook tile's `set_upstream` pivot crosses codec families
+/// (e.g. a 1440p HEVC/AV1 track dropping back to 1080p H.264).
+#[cfg(desktop)]
+pub(crate) fn tile_upstream_codec_changed(prev: Option<&str>, next: Option<&str>) -> bool {
+    match (prev, next) {
+        (Some(p), Some(n)) => !crate::commands::multi_nook::same_codec_family(Some(p), Some(n)),
+        (Some(p), None) => !crate::commands::multi_nook::same_codec_family(Some(p), Some("avc1.64002A")),
+        (None, Some(n)) => !crate::commands::multi_nook::same_codec_family(Some("avc1.64002A"), Some(n)),
+        (None, None) => false,
+    }
+}
+
+/// Sends the plugin's last playback status again, after one of its streams
+/// changed place in the app and before it has anything new to say.
+pub fn resend_playback_status(host: &Arc<HostInner>, plugin_id: &str) {
+    let value = {
+        let Ok(mut all) = host.slot_values.lock() else {
+            return;
+        };
+        let Some(held) = all.get_mut(plugin_id).and_then(|s| s.get_mut(PLAYBACK_STATUS_SLOT)) else {
+            return;
+        };
+        *held = host.hand_back.status_for_app(plugin_id, held.take());
+        held.clone()
+    };
+    let _ = host.app.emit(
+        "plugin://status",
+        json!({ "plugin_id": plugin_id, "slot": PLAYBACK_STATUS_SLOT, "value": value }),
+    );
+}
+
 /// `set_status` notification: the plugin pushes a value into a named status
 /// slot it declared. The host forwards it to the frontend as a `plugin://status`
 /// event for whatever UI region owns that slot. Slots the plugin did not
@@ -408,11 +509,50 @@ pub fn handle_set_status(host: &Arc<HostInner>, record: &InstalledPlugin, params
     if !record.granted.status.iter().any(|s| s == slot) {
         return;
     }
-    let value = params.get("value").cloned().unwrap_or(Value::Null);
+    let mut value = params.get("value").cloned().unwrap_or(Value::Null);
+    if slot == PLAYBACK_STATUS_SLOT {
+        value = host.hand_back.status_for_app(&record.id, value);
+    }
+    let (shown_changed, unpaused) = {
+        let Ok(mut all) = host.slot_values.lock() else {
+            return;
+        };
+        let slots = all.entry(record.id.clone()).or_default();
+        let unpaused = slot == PLAYBACK_STATUS_SLOT
+            && playback_unpaused(slots.get(PLAYBACK_STATUS_SLOT), &value);
+        let before = super::status::summary_and_prompt(record, Some(&*slots));
+        slots.insert(slot.to_string(), value.clone());
+        (before != super::status::summary_and_prompt(record, Some(&*slots)), unpaused)
+    };
     let _ = host.app.emit(
         "plugin://status",
         json!({ "plugin_id": record.id, "slot": slot, "value": value }),
     );
+    if shown_changed {
+        let _ = host.app.emit(
+            "plugin://summary-changed",
+            json!({ "plugin_id": record.id }),
+        );
+    }
+    // When a playback provider transitions from paused -> active ("Block ads again"),
+    // adopt every live Twitch stream on screen through the normal host resolve path
+    // so quality, auth_master, SwapMeta, hand_back.note_served, and tile restarts stay intact.
+    if unpaused {
+        let host = host.clone();
+        let plugin_id = record.id.clone();
+        tauri::async_runtime::spawn(async move {
+            let generation = {
+                let running = host.running.read().await;
+                running
+                    .get(&plugin_id)
+                    .filter(|h| h.provides.contains(crate::commands::streaming::PLAYBACK_RESOLVE_HOOK))
+                    .map(|h| h.generation)
+            };
+            if let Some(generation) = generation {
+                super::hand_back::re_adopt_streams(&host, &plugin_id, generation).await;
+            }
+        });
+    }
     // The tray and the keep-alive rule read the provider's drops status.
     #[cfg(desktop)]
     if slot == DROPS_STATUS_SLOT {
@@ -448,21 +588,13 @@ pub fn append_plugin_log(plugin_id: &str, level: &str, message: &str) {
         log::log!(plugin_log_level(level), "[Plugin:{}] {}", plugin_id, message);
     }
     if let Ok(dir) = registry::plugin_state_dir(plugin_id) {
-        let path = dir.join("plugin.log");
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > PLUGIN_LOG_MAX_BYTES) {
-            let _ = std::fs::rename(&path, dir.join("plugin.log.1"));
-        }
         let line = format!(
             "{} [{}] {}\n",
             chrono::Utc::now().to_rfc3339(),
             level,
             message
         );
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+        registry::append_rotating(&dir.join("plugin.log"), &line, PLUGIN_LOG_MAX_BYTES);
     }
 }
 
@@ -615,5 +747,26 @@ mod plugin_log_tests {
         assert_eq!(plugin_log_level("info"), log::Level::Info);
         assert_eq!(plugin_log_level("debug"), log::Level::Debug);
         assert_eq!(plugin_log_level("something"), log::Level::Info);
+    }
+
+    #[test]
+    fn playback_unpaused_detects_only_paused_to_active_transition() {
+        let paused = json!({ "paused": true });
+        let active = json!({ "paused": false });
+        assert!(playback_unpaused(Some(&paused), &active));
+        assert!(!playback_unpaused(Some(&active), &active));
+        assert!(!playback_unpaused(None, &active));
+        assert!(!playback_unpaused(Some(&paused), &paused));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn tile_upstream_codec_changed_flags_hevc_or_av1_to_h264_pivots() {
+        assert!(tile_upstream_codec_changed(Some("hvc1.1.6.L120.90,mp4a.40.2"), Some("avc1.64002A,mp4a.40.2")));
+        assert!(tile_upstream_codec_changed(Some("av01.0.08M.08,mp4a.40.2"), None));
+        assert!(tile_upstream_codec_changed(None, Some("hvc1.1.6.L120.90,mp4a.40.2")));
+        assert!(!tile_upstream_codec_changed(None, Some("avc1.64002A,mp4a.40.2")));
+        assert!(!tile_upstream_codec_changed(Some("avc1.64002A,mp4a.40.2"), Some("avc1.4D401F,mp4a.40.2")));
+        assert!(!tile_upstream_codec_changed(Some("avc1.64002A,mp4a.40.2"), None));
     }
 }

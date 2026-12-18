@@ -9,6 +9,7 @@ use crate::services::providers::{kick_emotes, youtube, youtube_emotes};
 use crate::services::universal_cache_service::{self, CacheType};
 use crate::services::account_store::AccountStore;
 use crate::services::{cache_service, irc_service};
+use crate::utils::capped::{capped_at, Capped};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -213,7 +214,6 @@ pub struct EmoteMatchResult {
 /// with: a Twitch login and user id, a Kick slug, or a YouTube identifier.
 /// `tier` is the 7TV image size the page renders, for the disk-cache lookup.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn match_emote_tokens(
     provider: Option<String>,
     channel: String,
@@ -244,6 +244,7 @@ pub async fn match_emote_tokens(
     }
     // `typing`: asked as the viewer types (the fill menu), not on Tab; a word
     // under `MIN_PREFIX_CHARS` finds only an exact emote name.
+    let contains = emote_match::contains_for(profile.as_deref(), picker);
     let request = emote_match::Request::resolve(profile.as_deref(), order.as_deref(), limit, typing);
     let (profile, order, limit, typing) = (request.profile, request.order, request.limit, request.typing);
     let tier = render_tier(tier.as_deref());
@@ -262,7 +263,7 @@ pub async fn match_emote_tokens(
             query: &query,
             profile,
             order,
-            contains: emote_match::contains_mode(),
+            contains,
             limit,
         },
         Context {
@@ -297,6 +298,7 @@ pub async fn match_emote_tokens(
                             original_name: e.original_name.clone(),
                             animated: e.animated,
                             width: e.width,
+                            is_unlisted: e.is_unlisted,
                         });
                     }
                 });
@@ -362,6 +364,8 @@ pub async fn match_emote_tokens(
         _ => true,
     };
 
+    collector.offer_unicode_emoji();
+
     let (mut rows, total, counts) = collector.finish_counted();
 
     // Disk-first images for the rows that made the cut.
@@ -399,15 +403,23 @@ pub async fn match_emote_tokens(
 }
 
 /// Display names of subscription emote owners (and of the streamers the `@`
-/// list leads with), kept for the life of the process. An id Helix answered
+/// list leads with), the `OWNER_NAMES_KEPT` used last. An id Helix answered
 /// without is not asked again; its section keeps the "Channel <id>" title. The
 /// third field is when the last lookup failed outright (no token, no network,
 /// a refusal): that is no verdict on any id, and Helix waits a minute.
-type OwnerNames = (HashMap<String, String>, HashSet<String>, Option<std::time::Instant>);
+type OwnerNames = (Capped<String>, Capped<()>, Option<std::time::Instant>);
+
+/// Far past the channels one account can hold emotes from, since one picker
+/// asks for all of them together.
+const OWNER_NAMES_KEPT: usize = 2048;
+
+fn new_owner_names() -> OwnerNames {
+    (capped_at(OWNER_NAMES_KEPT), capped_at(OWNER_NAMES_KEPT), None)
+}
 
 fn owner_names() -> &'static std::sync::Mutex<OwnerNames> {
     static NAMES: std::sync::OnceLock<std::sync::Mutex<OwnerNames>> = std::sync::OnceLock::new();
-    NAMES.get_or_init(Default::default)
+    NAMES.get_or_init(|| std::sync::Mutex::new(new_owner_names()))
 }
 
 /// How long a failed owner-name lookup keeps Helix from being asked again.
@@ -425,6 +437,19 @@ mod owner_lookup_tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn owner_names_are_bounded_and_one_picker_fits_whole() {
+        let (mut names, mut unknown, _) = new_owner_names();
+        for i in 0..OWNER_NAMES_KEPT + 100 {
+            names.put(i.to_string(), "name".to_string());
+            unknown.put(i.to_string(), ());
+        }
+        assert_eq!((names.len(), unknown.len()), (OWNER_NAMES_KEPT, OWNER_NAMES_KEPT));
+        assert!(names.contains((OWNER_NAMES_KEPT + 99).to_string().as_str()));
+        assert!(!names.contains("0"));
+        assert!((100..OWNER_NAMES_KEPT + 100).all(|i| names.contains(i.to_string().as_str())));
+    }
+
+    #[test]
     fn a_failed_lookup_waits_a_minute() {
         let now = Instant::now();
         assert!(lookup_due(None, now), "never failed: ask");
@@ -438,7 +463,7 @@ async fn resolve_owner_names(ids: Vec<String>) -> HashMap<String, String> {
     let missing: Vec<String> = {
         let guard = owner_names().lock().unwrap_or_else(|e| e.into_inner());
         if lookup_due(guard.2, std::time::Instant::now()) {
-            ids.iter().filter(|id| !guard.0.contains_key(*id) && !guard.1.contains(*id)).cloned().collect()
+            ids.iter().filter(|id| !guard.0.contains(*id) && !guard.1.contains(*id)).cloned().collect()
         } else {
             Vec::new()
         }
@@ -451,10 +476,10 @@ async fn resolve_owner_names(ids: Vec<String>) -> HashMap<String, String> {
                 for id in missing {
                     match found.get(&id) {
                         Some((_, display, _)) => {
-                            guard.0.insert(id, display.clone());
+                            guard.0.put(id, display.clone());
                         }
                         None => {
-                            guard.1.insert(id);
+                            guard.1.put(id, ());
                         }
                     }
                 }
@@ -466,7 +491,7 @@ async fn resolve_owner_names(ids: Vec<String>) -> HashMap<String, String> {
             }
         }
     }
-    let guard = owner_names().lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = owner_names().lock().unwrap_or_else(|e| e.into_inner());
     ids.into_iter().filter_map(|id| guard.0.get(&id).map(|n| (id, n.clone()))).collect()
 }
 
@@ -475,7 +500,7 @@ async fn resolve_owner_names(ids: Vec<String>) -> HashMap<String, String> {
 /// unless the last lookup failed under a minute ago.
 fn owner_name_now(id: &str) -> Option<String> {
     {
-        let guard = owner_names().lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = owner_names().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(name) = guard.0.get(id) {
             return Some(name.clone());
         }
@@ -586,6 +611,14 @@ fn favorite_id_list() -> Vec<String> {
 /// its flags and its disk-cache file at `tier`. Reads the sets already in
 /// memory, like `match_emote_tokens`; `ready` is false until the room's set
 /// has been fetched (`fetch_channel_emotes`).
+fn should_note_picker_open(room: picker::Room, opening: Option<bool>, channel_id: Option<&str>) -> Option<&str> {
+    if opening.unwrap_or(false) && room == picker::Room::Twitch {
+        channel_id
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 pub async fn emote_picker(
     provider: Option<String>,
@@ -594,12 +627,16 @@ pub async fn emote_picker(
     tab: Option<String>,
     query: Option<String>,
     tier: Option<String>,
+    opening: Option<bool>,
     state: State<'_, EmoteServiceState>,
 ) -> Result<picker::PickerAnswer, String> {
     use picker::{Room, Tab};
     let (provider, channel, channel_id) = whisper_room(provider, channel, channel_id);
     let room = Room::parse(provider.as_deref());
     let channel_id = channel_id.filter(|id| !id.is_empty());
+    if let Some(id) = should_note_picker_open(room, opening, channel_id.as_deref()) {
+        crate::services::legendary_season::note_picker_opened(id);
+    }
     let tab = tab.as_deref().and_then(Tab::parse);
     let query = query.unwrap_or_default();
     let tier = render_tier(tier.as_deref());
@@ -610,7 +647,7 @@ pub async fn emote_picker(
         _ => None,
     };
     let favorites = favorite_id_list();
-    let recent = crate::services::recent_emotes::ids();
+    let (recent, most_used) = crate::services::recent_emotes::picker_lists(picker::MOST_USED_MIN_COUNT);
     let ffz_subwoofer = crate::commands::ffz::cached_is_subwoofer().await;
 
     // The joined chat's set first (it takes live 7TV changes), else the one
@@ -632,6 +669,7 @@ pub async fn emote_picker(
         channel_id: channel_id.as_deref(),
         favorites: &favorites,
         recent: &recent,
+        most_used: &most_used,
         ffz_subwoofer,
         owner_names: &names,
         personal: personal.as_ref(),
@@ -669,6 +707,8 @@ pub struct PersonalOverride {
     /// The personal emote that shows instead.
     pub id: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_unlisted: bool,
 }
 
 /// Names in a Twitch channel's third-party sets (7TV, BTTV, FFZ) that the
@@ -714,7 +754,12 @@ fn overrides_in(set: &EmoteSet, personal: &HashMap<String, Emote>) -> Vec<Person
             if mine.id == e.id || !seen.insert(e.name.clone()) {
                 return None;
             }
-            Some(PersonalOverride { name: e.name.clone(), id: mine.id.clone(), url: mine.url.clone() })
+            Some(PersonalOverride {
+                name: e.name.clone(),
+                id: mine.id.clone(),
+                url: mine.url.clone(),
+                is_unlisted: mine.is_unlisted,
+            })
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -738,6 +783,7 @@ fn offer_seventv_map<E: SeventvMapEntry>(collector: &mut Collector<'_>, map: &Ha
             width: None,
             global,
             own: !global,
+            is_unlisted: e.is_unlisted(),
         });
     }
 }
@@ -748,6 +794,7 @@ trait SeventvMapEntry {
     fn zero_width(&self) -> bool;
     fn owner_name(&self) -> Option<&str>;
     fn original_name(&self) -> Option<&str>;
+    fn is_unlisted(&self) -> bool;
 }
 
 impl SeventvMapEntry for kick_emotes::KickEmote {
@@ -766,6 +813,9 @@ impl SeventvMapEntry for kick_emotes::KickEmote {
     fn original_name(&self) -> Option<&str> {
         self.original_name.as_deref()
     }
+    fn is_unlisted(&self) -> bool {
+        self.is_unlisted
+    }
 }
 
 impl SeventvMapEntry for youtube_emotes::YouTubeEmote {
@@ -783,6 +833,9 @@ impl SeventvMapEntry for youtube_emotes::YouTubeEmote {
     }
     fn original_name(&self) -> Option<&str> {
         self.original_name.as_deref()
+    }
+    fn is_unlisted(&self) -> bool {
+        self.is_unlisted
     }
 }
 
@@ -883,6 +936,7 @@ mod tests {
             modifier_flags: None,
             ffz_sub_only: None,
             animated: None,
+            is_unlisted: false,
         }
     }
 
@@ -903,7 +957,26 @@ mod tests {
         // One entry per name; the identical glorp and Twitch's own Kappa are not overrides.
         assert_eq!(
             found,
-            vec![PersonalOverride { name: "buh".into(), id: "mine".into(), url: "https://example.invalid/mine".into() }]
+            vec![PersonalOverride {
+                name: "buh".into(),
+                id: "mine".into(),
+                url: "https://example.invalid/mine".into(),
+                is_unlisted: false,
+            }]
+        );
+
+        let mut unlisted_mine = emote(EmoteProvider::SevenTV, "mine-unlisted", "buh");
+        unlisted_mine.is_unlisted = true;
+        let unlisted_personal: HashMap<String, Emote> = [("buh".to_string(), unlisted_mine)].into_iter().collect();
+        let unlisted_found = overrides_in(&set, &unlisted_personal);
+        assert_eq!(
+            unlisted_found,
+            vec![PersonalOverride {
+                name: "buh".into(),
+                id: "mine-unlisted".into(),
+                url: "https://example.invalid/mine-unlisted".into(),
+                is_unlisted: true,
+            }]
         );
     }
 
@@ -916,6 +989,7 @@ mod tests {
             modifier_flags: None,
             is_personal: None,
             local_path: None,
+            is_unlisted: false,
         }
     }
 
@@ -1003,5 +1077,13 @@ mod tests {
         let parent = rows[0].metadata.reply_info.as_ref().and_then(|r| r.parent_segments.as_ref()).unwrap();
         assert_eq!(stamped(&parent[0]).as_deref(), Some("C:/cache/par@2x.webp"));
         assert_eq!(stamped(&rows[1].segments[0]), None, "not on disk");
+    }
+
+    #[test]
+    fn picker_open_trigger_fires_only_when_opening_a_twitch_room() {
+        assert_eq!(should_note_picker_open(picker::Room::Twitch, Some(true), Some("42")), Some("42"));
+        assert_eq!(should_note_picker_open(picker::Room::Twitch, Some(false), Some("42")), None);
+        assert_eq!(should_note_picker_open(picker::Room::Twitch, None, Some("42")), None);
+        assert_eq!(should_note_picker_open(picker::Room::Kick, Some(true), Some("42")), None);
     }
 }

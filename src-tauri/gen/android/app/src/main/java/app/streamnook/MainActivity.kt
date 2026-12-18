@@ -48,6 +48,13 @@ class MainActivity : TauriActivity() {
   // The landscape player's chat pull (SN-30): the side edge claimed from the
   // Back gesture, or null, and the gesture strips' widths in device px.
   private var backExclusionSide: String? = null
+  private data class ChatSwipeExclusion(
+    val leftTopCss: Float,
+    val leftBottomCss: Float,
+    val rightTopCss: Float,
+    val rightBottomCss: Float,
+  )
+  private var chatSwipeExclusion: ChatSwipeExclusion? = null
   private var gestureLeftPx = 0
   private var gestureRightPx = 0
 
@@ -55,6 +62,8 @@ class MainActivity : TauriActivity() {
   // `SNInsets` bridge (covers boot and page reloads, when the pushed CSS vars
   // have not been applied to the fresh document yet).
   @Volatile private var insetsJson: String = "{}"
+  private var lastPushedInsetsJson: String = ""
+  private var lastExclusionRects: List<Rect>? = null
   private var displayListener: DisplayManager.DisplayListener? = null
   private var screenReceiver: BroadcastReceiver? = null
   private var powerSaveReceiver: BroadcastReceiver? = null
@@ -183,7 +192,7 @@ class MainActivity : TauriActivity() {
     // Web content cannot draw usable controls inside a PiP window: taps there go
     // to the OS chrome. Close and expand are OS-provided; mute has to be ours.
     val iconRes = if (pipMuted) R.drawable.ic_pip_unmute else R.drawable.ic_pip_mute
-    val label = if (pipMuted) "Unmute" else "Mute"
+    val label = AppLocale.getString(this, if (pipMuted) R.string.sn_pip_unmute else R.string.sn_pip_mute)
     val pending = PendingIntent.getBroadcast(
       this,
       0,
@@ -407,6 +416,30 @@ class MainActivity : TauriActivity() {
     fun setBackExclusion(side: String) {
       runOnUiThread {
         backExclusionSide = side.takeIf { it == "left" || it == "right" }
+        applyBackExclusion()
+      }
+    }
+
+    @JavascriptInterface
+    fun setChatSwipeExclusion(
+      leftTopCss: Float,
+      leftBottomCss: Float,
+      rightTopCss: Float,
+      rightBottomCss: Float,
+    ) {
+      runOnUiThread {
+        val validLeft = leftTopCss.isFinite() && leftBottomCss.isFinite() && leftBottomCss > leftTopCss && leftBottomCss > 0f
+        val validRight = rightTopCss.isFinite() && rightBottomCss.isFinite() && rightBottomCss > rightTopCss && rightBottomCss > 0f
+        chatSwipeExclusion = if (validLeft || validRight) {
+          ChatSwipeExclusion(
+            if (validLeft) leftTopCss else 0f,
+            if (validLeft) leftBottomCss else 0f,
+            if (validRight) rightTopCss else 0f,
+            if (validRight) rightBottomCss else 0f,
+          )
+        } else {
+          null
+        }
         applyBackExclusion()
       }
     }
@@ -805,6 +838,12 @@ class MainActivity : TauriActivity() {
       NotifyScheduler.runOnce(this@MainActivity)
     }
 
+    /** Triggers an asynchronous Home Screen widget snapshot & art refresh. */
+    @JavascriptInterface
+    fun refreshWidgets() {
+      app.streamnook.widgets.WidgetRefreshWorker.enqueueImmediate(this@MainActivity)
+    }
+
     /**
      * Channel login from a tapped notification, or "" if there is none.
      *
@@ -932,6 +971,56 @@ class MainActivity : TauriActivity() {
       intent.data != null
 
   /**
+   * Non-channel twitch.tv URLs (clips, VODs, directory, drops) or phone-unsupported
+   * streamnook.app/w/youtube|tiktok links cannot be watched in the Android app.
+   * Hand them directly to an external browser (excluding StreamNook to prevent a
+   * loop) instead of silently opening Home (SN-872).
+   */
+  private fun isUnsupportedWebLink(uri: Uri?): Boolean {
+    if (uri == null) return false
+    val scheme = uri.scheme?.lowercase() ?: return false
+    if (scheme != "http" && scheme != "https") return false
+    val host = uri.host?.lowercase() ?: return false
+    val segments = uri.pathSegments?.filter { it.isNotBlank() } ?: emptyList()
+    if (host == "twitch.tv" || host == "www.twitch.tv" || host == "m.twitch.tv") {
+      if (segments.size != 1) return true
+      val seg = segments[0].lowercase()
+      return seg in setOf(
+        "directory", "videos", "clips", "settings", "downloads", "login", "signup",
+        "subscriptions", "drops", "inventory", "u", "popout", "search", "following",
+        "jobs", "p", "turbo", "prime", "wallet", "team", "store", "friends",
+        "messages", "moderator", "broadcast", "embed", "activate", "products",
+        "bits", "subs",
+      )
+    }
+    if (host == "streamnook.app" || host == "www.streamnook.app") {
+      if (segments.size >= 2 && segments[0].equals("w", ignoreCase = true)) {
+        val provider = segments[1].lowercase()
+        if (provider == "youtube" || provider == "tiktok") return true
+      }
+    }
+    return false
+  }
+
+  private fun bounceToExternalBrowser(uri: Uri): Boolean {
+    try {
+      val probe = Intent(Intent.ACTION_VIEW, uri).apply { addCategory(Intent.CATEGORY_BROWSABLE) }
+      val candidates = packageManager.queryIntentActivities(probe, 0)
+        .filter { it.activityInfo?.packageName != packageName }
+      val target = candidates.firstOrNull()?.activityInfo ?: return false
+      val out = Intent(Intent.ACTION_VIEW, uri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        setClassName(target.packageName, target.name)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      startActivity(out)
+      return true
+    } catch (_: Throwable) {
+      return false
+    }
+  }
+
+  /**
    * A copy of a link intent whose URL carries the moment Android delivered it,
    * as a `#sn-at=<ms on the boot clock>` fragment. The deep-link plugin forwards
    * the URL it is handed, and Rust reads the time off and strips it before
@@ -960,6 +1049,10 @@ class MainActivity : TauriActivity() {
    */
   override fun onNewIntent(intent: Intent) {
     if (isForwardedLink(intent)) {
+      val data = intent.data
+      if (isUnsupportedWebLink(data) && data != null && bounceToExternalBrowser(data)) {
+        return
+      }
       val stamped = stampedLink(intent)
       setIntent(stamped)
       super.onNewIntent(stamped)
@@ -1046,8 +1139,14 @@ class MainActivity : TauriActivity() {
     if (restored) {
       setIntent(Intent(intent).apply { data = null; removeExtra(NotifyWorker.EXTRA_CHANNEL); removeExtra(MentionNotifier.EXTRA_MENTION); removeExtra(WhisperNotifier.EXTRA_WHISPER) })
     } else if (isForwardedLink(intent)) {
-      val stamped = stampedLink(intent)
-      setIntent(stamped)
+      val data = intent?.data
+      if (isUnsupportedWebLink(data) && data != null && bounceToExternalBrowser(data)) {
+        setIntent(Intent(intent).apply { setData(null) })
+        if (isTaskRoot) finish()
+      } else {
+        val stamped = stampedLink(intent)
+        setIntent(stamped)
+      }
     }
     super.onCreate(savedInstanceState)
 
@@ -1143,6 +1242,11 @@ class MainActivity : TauriActivity() {
    * ordered against each other across OEMs and API levels, so both sites do it;
    * `WebView.onResume()` is idempotent.
    */
+  override fun onResume() {
+    super.onResume()
+    LauncherActivity.syncRecentsVisibility(this, isInPictureInPictureMode)
+  }
+
   override fun onPause() {
     super.onPause()
     if (isInPictureInPictureMode) webView?.onResume()
@@ -1152,7 +1256,10 @@ class MainActivity : TauriActivity() {
     // is foregrounded we undo it, so the <video> keeps decoding audio with the
     // screen off. `WebView.onResume()` is idempotent, so overlapping with the
     // PiP case above is harmless.
-    if (MediaPlaybackService.isRunning) webView?.onResume()
+    // Check both isRunning and wanted: startForegroundService is asynchronous,
+    // so locking the phone right after playback starts can hit onPause before
+    // MediaPlaybackService.onStartCommand sets isRunning = true (SN-853).
+    if (MediaPlaybackService.isRunning || MediaPlaybackService.wanted) webView?.onResume()
   }
 
   override fun onPictureInPictureModeChanged(
@@ -1206,6 +1313,8 @@ class MainActivity : TauriActivity() {
         null,
       )
     }
+
+    LauncherActivity.syncRecentsVisibility(this, isInPictureInPictureMode)
   }
 
   /**
@@ -1220,6 +1329,7 @@ class MainActivity : TauriActivity() {
   override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
     super.onConfigurationChanged(newConfig)
     applyBarAppearance()
+    if (pipEligible) refreshPipParams()
   }
 
   /**
@@ -1329,29 +1439,41 @@ class MainActivity : TauriActivity() {
       applyBackExclusion()
       fun px(v: Int): Int = (v / density).toInt()
       val kb = maxOf(0, px(ime.bottom) - px(bars.bottom))
-      insetsJson = JSONObject()
-        .put("top", px(bars.top))
-        .put("right", px(bars.right))
-        .put("bottom", px(bars.bottom))
-        .put("left", px(bars.left))
+      val topInset = px(bars.top)
+      val rightInset = px(bars.right)
+      val bottomInset = px(bars.bottom)
+      val leftInset = px(bars.left)
+      val gestLeft = px(gest.left)
+      val gestRight = px(gest.right)
+      val mandTop = px(mand.top)
+      val mandBottom = px(mand.bottom)
+      val nextJson = JSONObject()
+        .put("top", topInset)
+        .put("right", rightInset)
+        .put("bottom", bottomInset)
+        .put("left", leftInset)
         .put("kb", kb)
-        .put("gestureLeft", px(gest.left))
-        .put("gestureRight", px(gest.right))
-        .put("gestureTop", px(mand.top))
-        .put("gestureBottom", px(mand.bottom))
+        .put("gestureLeft", gestLeft)
+        .put("gestureRight", gestRight)
+        .put("gestureTop", mandTop)
+        .put("gestureBottom", mandBottom)
         .toString()
-      val js = "(function(){var d=document.documentElement,s=d.style;" +
-        "s.setProperty('--sn-inset-t','${px(bars.top)}px');" +
-        "s.setProperty('--sn-inset-r','${px(bars.right)}px');" +
-        "s.setProperty('--sn-inset-b','${px(bars.bottom)}px');" +
-        "s.setProperty('--sn-kb','${kb}px');" +
-        "s.setProperty('--sn-inset-l','${px(bars.left)}px');" +
-        "s.setProperty('--sn-gesture-l','${px(gest.left)}px');" +
-        "s.setProperty('--sn-gesture-r','${px(gest.right)}px');" +
-        "s.setProperty('--sn-gesture-t','${px(mand.top)}px');" +
-        "s.setProperty('--sn-gesture-b','${px(mand.bottom)}px');" +
-        "d.dataset.snNativeInsets='true';})()"
-      view.post { (view as WebView).evaluateJavascript(js, null) }
+      insetsJson = nextJson
+      if (nextJson != lastPushedInsetsJson) {
+        lastPushedInsetsJson = nextJson
+        val js = "(function(){var d=document.documentElement,s=d.style;" +
+          "s.setProperty('--sn-inset-t','${topInset}px');" +
+          "s.setProperty('--sn-inset-r','${rightInset}px');" +
+          "s.setProperty('--sn-inset-b','${bottomInset}px');" +
+          "s.setProperty('--sn-kb','${kb}px');" +
+          "s.setProperty('--sn-inset-l','${leftInset}px');" +
+          "s.setProperty('--sn-gesture-l','${gestLeft}px');" +
+          "s.setProperty('--sn-gesture-r','${gestRight}px');" +
+          "s.setProperty('--sn-gesture-t','${mandTop}px');" +
+          "s.setProperty('--sn-gesture-b','${mandBottom}px');" +
+          "d.dataset.snNativeInsets='true';})()"
+        view.post { (view as WebView).evaluateJavascript(js, null) }
+      }
       insets
     }
     ViewCompat.requestApplyInsets(webView)
@@ -1365,15 +1487,44 @@ class MainActivity : TauriActivity() {
    *  swipe, which is the landscape player's state. */
   private fun applyBackExclusion() {
     val view = webView ?: return
-    val side = backExclusionSide
-    if (side == null || view.width == 0 || view.height == 0) {
-      ViewCompat.setSystemGestureExclusionRects(view, emptyList())
+    if (view.width == 0 || view.height == 0) {
+      if (lastExclusionRects?.isNotEmpty() == true) {
+        lastExclusionRects = emptyList()
+        ViewCompat.setSystemGestureExclusionRects(view, emptyList())
+      }
       return
     }
-    val wide = maxOf(if (side == "left") gestureLeftPx else gestureRightPx, (24 * resources.displayMetrics.density).toInt())
-    val rect =
-      if (side == "left") Rect(0, 0, wide, view.height) else Rect(view.width - wide, 0, view.width, view.height)
-    ViewCompat.setSystemGestureExclusionRects(view, listOf(rect))
+    val density = resources.displayMetrics.density
+    val minWide = (24 * density).toInt()
+    val rects = mutableListOf<Rect>()
+    val side = backExclusionSide
+    if (side == "left") {
+      val wide = maxOf(gestureLeftPx, minWide)
+      rects.add(Rect(0, 0, wide, view.height))
+    } else if (side == "right") {
+      val wide = maxOf(gestureRightPx, minWide)
+      rects.add(Rect(view.width - wide, 0, view.width, view.height))
+    }
+    val chat = chatSwipeExclusion
+    if (chat != null) {
+      val maxBandPx = (200 * density).toInt()
+      fun addChatSide(left: Boolean, topCss: Float, bottomCss: Float) {
+        if (left && side == "left") return
+        if (!left && side == "right") return
+        if (!topCss.isFinite() || !bottomCss.isFinite() || bottomCss <= topCss) return
+        val rawTop = (topCss * density).toInt().coerceIn(0, view.height)
+        val rawBottom = (bottomCss * density).toInt().coerceIn(0, view.height)
+        if (rawBottom <= rawTop) return
+        val top = maxOf(rawTop, rawBottom - maxBandPx)
+        val wide = maxOf(if (left) gestureLeftPx else gestureRightPx, minWide)
+        rects.add(if (left) Rect(0, top, wide, rawBottom) else Rect(view.width - wide, top, view.width, rawBottom))
+      }
+      addChatSide(true, chat.leftTopCss, chat.leftBottomCss)
+      addChatSide(false, chat.rightTopCss, chat.rightBottomCss)
+    }
+    if (rects == lastExclusionRects) return
+    lastExclusionRects = rects.toList()
+    ViewCompat.setSystemGestureExclusionRects(view, rects)
   }
 
   /**
@@ -1490,6 +1641,11 @@ class MainActivity : TauriActivity() {
     dm.registerDisplayListener(displayListener, null)
   }
 
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    MemoryBridge.trim(level)
+  }
+
   override fun onDestroy() {
     // A finished activity's taps go with it; a configuration recreate keeps
     // them for the new instance, which takes ownership in onCreate.
@@ -1573,6 +1729,7 @@ class MainActivity : TauriActivity() {
     //    pipeline rather than leaving it to the collector. The platform asks
     //    for the view to be out of the tree first.
     if (isFinishing) {
+      LauncherActivity.finishAnchor(this)
       webView?.let { wv ->
         try {
           (wv.parent as? android.view.ViewGroup)?.removeView(wv)
@@ -1621,6 +1778,40 @@ class MainActivity : TauriActivity() {
     // finishes, so an older instance finishing late cannot wipe a newer one's
     // taps.
     private var owner: MainActivity? = null
+
+    /** True while an active, non-finishing [MainActivity] instance is alive. */
+    fun hasLiveOwner(): Boolean = synchronized(tapLock) {
+      val act = owner
+      act != null && !act.isFinishing && !act.isDestroyed
+    }
+
+    /**
+     * When [MainActivity] was split into a separate PiP task (`act.taskId != callerTaskId`),
+     * move its existing task to front so Android expands PiP instead of spawning a second
+     * WebView instance (SN-540).
+     */
+    fun bringExistingToFront(context: Context, callerTaskId: Int): Boolean {
+      val targetTaskId = synchronized(tapLock) {
+        val act = owner
+        if (act == null || act.isFinishing || act.isDestroyed) return false
+        if (act.taskId == callerTaskId) return false
+        act.taskId
+      }
+      val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        ?: return false
+      for (task in am.appTasks) {
+        val id = LauncherActivity.taskIdOf(task)
+        if (id == targetTaskId) {
+          try {
+            task.moveToFront()
+            return true
+          } catch (_: Exception) {
+            return false
+          }
+        }
+      }
+      return false
+    }
 
     /** Forget every stashed tap. The caller holds the tap lock. */
     private fun clearTapsLocked() {

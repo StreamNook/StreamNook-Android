@@ -16,6 +16,7 @@ export const NOTICE_IDS = [
   'quality_changed',
   'stream_restarted',
   'vod_resumed',
+  'legendary_chests',
 ] as const;
 export type NoticeId = (typeof NOTICE_IDS)[number];
 
@@ -28,7 +29,6 @@ export interface NoticeType {
   setting: string;
 }
 
-/** The `live_notifications` key a notice's switch writes. */
 export const noticeKey = (id: NoticeId): keyof LiveNotificationSettings =>
   `notice_${id}` as keyof LiveNotificationSettings;
 

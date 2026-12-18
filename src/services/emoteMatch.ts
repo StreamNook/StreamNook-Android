@@ -8,8 +8,9 @@ import { cacheFileUrl } from '../utils/cacheFileUrl';
 import { inlineEmoteTier } from './emoteService';
 import type { ProviderId } from '../types/providers';
 import type { EmoteTabCandidate } from '../utils/chatInputWord';
+import type { LegendaryMark } from '../utils/legendaryName';
 
-export type EmoteMatchProfile = 'cycle' | 'search' | 'fill';
+export type EmoteMatchProfile = 'cycle' | 'search' | 'fill' | 'suggest';
 
 export interface EmoteMatchRow {
   id: string;
@@ -44,6 +45,9 @@ export interface EmoteMatchRow {
   favorite?: boolean;
   /** An FFZ subscriber effect this account cannot use (picker mode only). */
   locked?: boolean;
+  isUnlisted?: boolean;
+  /** A Legendary emote's rarity and family; absent on every other row. */
+  legendary?: LegendaryMark;
 }
 
 export interface EmoteMatchResult {
@@ -85,7 +89,9 @@ interface WireRow {
   width?: number;
   favorite?: boolean;
   locked?: boolean;
+  is_unlisted?: boolean;
   login?: string;
+  legendary?: LegendaryMark;
 }
 
 const EMPTY: EmoteMatchResult = { rows: [], total: 0, ready: false, counts: {} };
@@ -138,6 +144,8 @@ export async function matchEmotes(
         width: r.width,
         favorite: r.favorite,
         locked: r.locked,
+        isUnlisted: Boolean(r.is_unlisted),
+        legendary: r.legendary,
         chatterLogin: r.provider === 'user' ? (r.login ?? r.name.replace(/^@/, '')) : undefined,
       })),
     };
@@ -163,6 +171,7 @@ export interface PersonalOverride {
   name: string;
   id: string;
   url: string;
+  is_unlisted?: boolean;
 }
 
 /** Channel emote names the viewer's personal set replaces, keyed by name.
@@ -208,6 +217,8 @@ export function rowsToTabCandidates(rows: EmoteMatchRow[]): EmoteTabCandidate[] 
         provider: r.provider,
         isZeroWidth: r.isZeroWidth,
         modifierFlags: r.modifierFlags,
+        isUnlisted: r.isUnlisted,
+        legendary: r.legendary,
       },
       sourceLabel: r.sourceLabel,
       sourceDetail: r.sourceDetail,

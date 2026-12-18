@@ -38,6 +38,33 @@ pub enum InboundLink {
         provider: String,
         id: String,
     },
+    /// A Rewards section: `drops`, `badges` or `emotes` (an Emote drops alert's tap).
+    Rewards {
+        segment: String,
+    },
+}
+
+const REWARDS_SEGMENTS: [&str; 3] = ["drops", "badges", "emotes"];
+
+/// `streamnook://rewards/emotes` or `streamnook:///rewards/emotes`; only a
+/// known section.
+fn rewards_link(url: &url::Url) -> Option<String> {
+    if url.scheme() != "streamnook" {
+        return None;
+    }
+    let mut segments: Vec<String> = url
+        .path_segments()
+        .map(|s| s.filter(|p| !p.is_empty()).map(str::to_ascii_lowercase).collect())
+        .unwrap_or_default();
+    match url.host_str().unwrap_or("") {
+        "" if segments.first().map(String::as_str) == Some("rewards") => {
+            segments.remove(0);
+        }
+        host if host.eq_ignore_ascii_case("rewards") => {}
+        _ => return None,
+    }
+    let segment = segments.first()?;
+    (segments.len() == 1 && REWARDS_SEGMENTS.contains(&segment.as_str())).then(|| segment.clone())
 }
 
 /// A link taken from the slot. `at` is when it was stored, in milliseconds on
@@ -183,7 +210,9 @@ impl PendingLink {
 fn names_a_refused_segment(url: &url::Url) -> bool {
     url.scheme() == "streamnook"
         && url.host_str().is_some_and(|host| {
-            host.eq_ignore_ascii_case("category") || host.eq_ignore_ascii_case("badge")
+            host.eq_ignore_ascii_case("category")
+                || host.eq_ignore_ascii_case("badge")
+                || host.eq_ignore_ascii_case("rewards")
         })
         && url
             .path_segments()
@@ -205,6 +234,9 @@ pub fn route(url: &url::Url) -> Option<InboundLink> {
             provider: category.provider.to_string(),
             id: category.id,
         });
+    }
+    if let Some(segment) = rewards_link(url) {
+        return Some(InboundLink::Rewards { segment });
     }
     if names_a_refused_segment(url) {
         return None;
@@ -418,8 +450,12 @@ mod tests {
             serde_json::to_value(category("509658")).unwrap(),
             links["category"]
         );
+        assert_eq!(
+            serde_json::to_value(InboundLink::Rewards { segment: "emotes".into() }).unwrap(),
+            links["rewards"]
+        );
         let cases = links.as_object().expect("inboundLink is an object");
-        assert_eq!(cases.len(), 4);
+        assert_eq!(cases.len(), 5);
         for (name, case) in cases {
             let read: InboundLink =
                 serde_json::from_value(case.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -713,26 +749,15 @@ mod tests {
     }
 
     #[test]
-    fn libc_is_only_an_android_and_linux_dependency() {
-        // Fails if `libc` is missing from the Android table or listed for every target.
-        // The Linux table carries it too, for linux_graphics.rs's user-namespace probe.
+    fn libc_is_one_unix_dependency() {
+        // Fails if `libc` is missing from the unix table, or listed in any other table.
         let toml = include_str!("../../Cargo.toml").replace("\r\n", "\n");
-        let tables = [
-            "[target.'cfg(target_os = \"android\")'.dependencies]\n",
-            "[target.'cfg(target_os = \"linux\")'.dependencies]\n",
-        ];
-        for header in tables {
-            assert_eq!(toml.matches(header).count(), 1, "one {header}");
-        }
-        let in_table = |header: &str| {
-            let start = toml.find(header).expect("the table") + header.len();
-            let table = toml[start..].split("\n[").next().expect("the table body");
-            table.lines().any(|line| line.trim() == "libc = \"0.2\"")
-        };
-        assert!(in_table(tables[0]), "libc sits in the Android table");
-        let listed = toml.matches("\nlibc = ").count();
-        let in_linux = usize::from(in_table(tables[1]));
-        assert_eq!(listed, 1 + in_linux, "and in no table but Android and Linux");
+        let header = "[target.'cfg(unix)'.dependencies]\n";
+        assert_eq!(toml.matches(header).count(), 1, "one {header}");
+        let start = toml.find(header).expect("the table") + header.len();
+        let table = toml[start..].split("\n[").next().expect("the table body");
+        assert!(table.lines().any(|line| line.trim() == "libc = \"0.2\""), "libc sits in the unix table");
+        assert_eq!(toml.matches("\nlibc = ").count(), 1, "and in no other table");
     }
 
     // sender text

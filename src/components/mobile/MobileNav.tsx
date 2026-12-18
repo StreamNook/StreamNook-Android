@@ -1,15 +1,13 @@
 import { Heart, Compass, Gift, Settings as SettingsIcon, Tv } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../stores/AppStore';
+import { useT } from '../../i18n';
 
 /**
- * Bottom tab bar. Replaces the desktop Sidebar, which is built around edge-hover
- * reveal and drag-to-resize and so has no touch equivalent.
- *
- * Deliberately drives the EXISTING store fields rather than introducing routing:
- * `navigateToHomeTab` already sets isHomeActive + homeActiveTab together, and
- * `isHomeActive` is what swaps Home for the watch view. That means no store
- * changes, and the desktop keeps working untouched.
+ * Bottom tab bar, standing in for the desktop Sidebar (edge-hover, drag-to-resize).
+ * Deliberately drives the existing store fields rather than adding routing:
+ * `navigateToHomeTab` sets isHomeActive + homeActiveTab together, and
+ * `isHomeActive` swaps Home for the watch view.
  */
 
 type Tab = {
@@ -21,6 +19,7 @@ type Tab = {
 };
 
 export default function MobileNav() {
+  const t = useT();
   const { isHomeActive, homeActiveTab, showDropsOverlay, streamUrl } = useAppStore(
     useShallow((s) => ({
       isHomeActive: s.isHomeActive,
@@ -36,7 +35,7 @@ export default function MobileNav() {
   const tabs: Tab[] = [
     {
       key: 'following',
-      label: 'Following',
+      label: t('mobile-nav-following'),
       Icon: Heart,
       isActive: (s) => s.isHomeActive && s.homeActiveTab === 'following' && !s.showDropsOverlay,
       onPress: () => {
@@ -46,7 +45,7 @@ export default function MobileNav() {
     },
     {
       key: 'browse',
-      label: 'Browse',
+      label: t('mobile-nav-browse'),
       Icon: Compass,
       isActive: (s) =>
         s.isHomeActive &&
@@ -57,13 +56,11 @@ export default function MobileNav() {
         navigateToHomeTab('browse');
       },
     },
-    // Only offered once something is actually playing, so the tab can never be a
-    // dead end that drops you on a blank player.
     ...(streamUrl
       ? [
           {
             key: 'watch',
-            label: 'Watch',
+            label: t('common-watch'),
             Icon: Tv,
             isActive: (s: { isHomeActive: boolean; showDropsOverlay: boolean }) =>
               !s.isHomeActive && !s.showDropsOverlay,
@@ -78,14 +75,14 @@ export default function MobileNav() {
       : []),
     {
       key: 'drops',
-      label: 'Drops',
+      label: t('mobile-nav-drops'),
       Icon: Gift,
       isActive: (s) => s.showDropsOverlay,
       onPress: () => setShowDropsOverlay(true),
     },
     {
       key: 'settings',
-      label: 'Settings',
+      label: t('common-settings'),
       Icon: SettingsIcon,
       isActive: () => false,
       onPress: () => openSettings(),

@@ -1,5 +1,6 @@
 import { X, ExternalLink, ChevronDown, Github, Heart, Check, Download, AlertCircle, RefreshCw, Sparkles, Bug } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { ACCENT_BUTTON, ACCENT_FILL, GLAZE_PILL } from './ui/glazeButtons';
 import { invoke } from '@tauri-apps/api/core';
 import type { Changelog, ChangelogRelease } from '../types';
@@ -9,18 +10,19 @@ import { useUpdateCheck } from './changelog/useUpdateCheck';
 import { releaseStats } from './changelog/releaseStats';
 import { Logger } from '../utils/logger';
 import { followAppLink } from '../utils/appLinks';
-import { useT } from '../i18n';
+import { useT, t as translate } from '../i18n';
+import { Rich } from '../i18n/Rich';
+import { useFormat, type AppFormatter } from '../i18n/format';
 
-// Compare versions ignoring a leading "v" (tags and props mix both forms).
 const normalizeTag = (t: string) => t.replace(/^v/i, '').trim();
 
-const formatShortDate = (iso: string | null): string => {
+const formatShortDate = (iso: string | null, fmt: AppFormatter): string => {
   if (!iso) return '';
   try {
     // A bare date (the offline fallback reads it off CHANGELOG.md) is a
     // calendar day, not UTC midnight, or it shows as the day before in the Americas.
     const d = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00`) : new Date(iso);
-    return d.toLocaleDateString('en-US', {
+    return fmt.date(d, {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
@@ -39,8 +41,7 @@ const CHANGELOG_URL = 'https://github.com/StreamNook/StreamNook/blob/main/CHANGE
 const GITHUB_ISSUE_URL = 'https://github.com/StreamNook/StreamNook/issues/new';
 const COMMUNITY_DISCORD_INVITE = 'https://discord.gg/2xvuF9TES7';
 
-// Opens an external URL in the OS browser via Tauri's shell plugin (not the
-// in-app WebView). Falls back to window.open if the plugin import fails.
+// Opens in the OS browser, not the in-app WebView.
 const openExternal = async (url: string) => {
   try {
     const { open } = await import('@tauri-apps/plugin-shell');
@@ -51,13 +52,11 @@ const openExternal = async (url: string) => {
   }
 };
 
-// Official Discord brand mark, sized to match the lucide icons around it.
 const DiscordIcon = ({ size = 14 }: { size?: number }) => (
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true">
     <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
   </svg>
 );
-
 
 // Sign-off + community links. Closes the notes as their last word, where
 // someone who just read about a change is most likely to have something to say.
@@ -89,10 +88,9 @@ const SignOff = () => {
 };
 
 const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
+  useEscapeToClose(true, onClose, { depth: 1 });
   const t = useT();
-  // Rust fetches, caches and parses every recent release (falling back to the
-  // cache, then to this version's CHANGELOG.md section), so switching versions
-  // is instant and nothing here parses anything.
+  const fmt = useFormat();
   const [releases, setReleases] = useState<ChangelogRelease[] | null>(null);
   const [selectedTag, setSelectedTag] = useState<string>(() => normalizeTag(version));
   const [isLoading, setIsLoading] = useState(true);
@@ -112,7 +110,7 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
       })
       .catch((err) => {
         Logger.error('Failed to load the changelog:', err);
-        if (!cancelled) setError('Failed to load release notes');
+        if (!cancelled) setError(translate('changelog-overlay-load-failed'));
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -122,12 +120,8 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
     };
   }, [version]);
 
-  // Default the open changelog to what you just updated to (the `version` prop is
-  // the installed version, i.e. the most recent release). If that exact tag isn't
-  // in the fetched list, fall back to the newest release available. Re-evaluates
-  // whenever the list changes — crucially when the fresh fetch replaces a stale
-  // cache — so a stale cache can't pin the popup to an older release. Skips once
-  // the user has manually picked a version from the switcher.
+  // Re-evaluates whenever the list changes, so a fresh fetch replacing a stale
+  // cache can't pin the popup to an older release.
   useEffect(() => {
     if (userPickedRef.current || !releases || !releases.length) return;
     const wanted = normalizeTag(version);
@@ -141,7 +135,6 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
     bodyRef.current?.scrollTo({ top: 0 });
   }, [selectedTag]);
 
-  // Close the version menu on an outside click.
   useEffect(() => {
     if (!menuOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -158,7 +151,7 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
   const displayVersion = currentRelease?.version ?? normalizeTag(version);
   const hasSwitcher = !!releases && releases.length > 1;
 
-  const publishedAt = formatShortDate(currentRelease?.published_at ?? null);
+  const publishedAt = formatShortDate(currentRelease?.published_at ?? null, fmt);
   const stats = releaseStats(notes);
   const update = useUpdateCheck();
   // An offer of the version already running (a copy left from the old 7z
@@ -177,9 +170,8 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.18 }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55"
     >
-      {/* Background overlay - click to close */}
       <div className="absolute inset-0" onClick={onClose} />
 
       <motion.div
@@ -192,7 +184,7 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
         <button
           onClick={onClose}
           aria-label={t('common-close')}
-          className="absolute top-3.5 right-3.5 z-10 p-1.5 text-textMuted hover:text-textPrimary hover:bg-white/[0.06] rounded-full transition-colors duration-150"
+          className="absolute top-9 right-3.5 z-10 p-1.5 text-textMuted hover:text-textPrimary hover:bg-white/[0.06] rounded-full transition-colors duration-150"
         >
           <X size={16} />
         </button>
@@ -252,7 +244,7 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
                             </span>
                             <span className="flex-1 text-[13px] font-medium">{tag}</span>
                             <span className="text-[11px] text-textMuted">
-                              {formatShortDate(r.published_at)}
+                              {formatShortDate(r.published_at, fmt)}
                             </span>
                           </button>
                         );
@@ -268,14 +260,17 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
               {publishedAt && <span> · {publishedAt}</span>}
             </div>
           )}
-          {/* The release at a glance: each count wears its section's glyph. */}
           {(stats.added > 0 || stats.fixed > 0) && (
             <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[12.5px] text-textSecondary">
               {stats.added > 0 && (
                 <span className="inline-flex items-center gap-1.5">
                   <Sparkles size={13} className="text-accent" />
                   <span>
-                    <span className="font-semibold tabular-nums text-textPrimary">{stats.added}</span> new
+                    <Rich
+                      id="changelog-overlay-stat-new"
+                      args={{ count: stats.added }}
+                      tags={{ num: (n) => <span className="font-semibold tabular-nums text-textPrimary">{n}</span> }}
+                    />
                   </span>
                 </span>
               )}
@@ -283,8 +278,11 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
                 <span className="inline-flex items-center gap-1.5">
                   <Bug size={13} className="text-emerald-400" />
                   <span>
-                    <span className="font-semibold tabular-nums text-textPrimary">{stats.fixed}</span>{' '}
-                    {stats.fixed === 1 ? 'fix' : 'fixes'}
+                    <Rich
+                      id="changelog-overlay-stat-fixed"
+                      args={{ count: stats.fixed }}
+                      tags={{ num: (n) => <span className="font-semibold tabular-nums text-textPrimary">{n}</span> }}
+                    />
                   </span>
                 </span>
               )}
@@ -292,7 +290,11 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
                 <span className="inline-flex items-center gap-1.5">
                   <Heart size={12} className="text-rose-400" fill="currentColor" />
                   <span>
-                    shaped by <span className="font-semibold tabular-nums text-textPrimary">{stats.people}</span> of you
+                    <Rich
+                      id="changelog-overlay-stat-people"
+                      args={{ count: stats.people }}
+                      tags={{ num: (n) => <span className="font-semibold tabular-nums text-textPrimary">{n}</span> }}
+                    />
                   </span>
                 </span>
               )}
@@ -310,13 +312,13 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
                 <Download size={18} className="text-accent shrink-0" />
                 <div className="min-w-0 flex-1">
                   <div className="text-[14px] font-semibold text-textPrimary leading-snug">
-                    StreamNook {normalizeTag(pending.latest)} is ready
+                    {t('changelog-overlay-update-ready', { version: normalizeTag(pending.latest) })}
                   </div>
                   <div className="mt-0.5 text-[12.5px] text-textMuted leading-snug">
-                    You're on {normalizeTag(pending.current)}
+                    {t('changelog-overlay-current-version', { version: normalizeTag(pending.current) })}
                     {pending.size && <> · {pending.size}</>}
                     {pending.behind && pending.behind > 1 && (
-                      <> · at least {pending.behind} releases behind</>
+                      <> · {t('changelog-overlay-behind', { count: pending.behind })}</>
                     )}
                     {pendingInList && selectedTag !== normalizeTag(pending.latest) && (
                       <>
@@ -329,7 +331,7 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
                           }}
                           className="text-textSecondary underline-offset-2 hover:text-textPrimary hover:underline"
                         >
-                          See what's in it
+                          {t('changelog-overlay-see-whats-in-it')}
                         </button>
                       </>
                     )}
@@ -342,7 +344,7 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
                   className={`${ACCENT_BUTTON} shrink-0 px-5 py-1.5`}
                   style={ACCENT_FILL}
                 >
-                  {update.starting ? 'Starting…' : 'Install'}
+                  {update.starting ? t('changelog-overlay-starting') : t('changelog-overlay-install')}
                 </button>
               </div>
             ) : (
@@ -357,14 +359,13 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
                   disabled={update.checking}
                   className={`${GLAZE_PILL} shrink-0 px-3 py-1.5 text-[12.5px]`}
                 >
-                  {update.checking ? 'Checking…' : 'Try again'}
+                  {update.checking ? t('changelog-overlay-checking') : t('common-try-again')}
                 </button>
               </div>
             )}
           </div>
         )}
 
-        {/* Body */}
         <div
           ref={bodyRef}
           className="flex-1 overflow-y-auto custom-scrollbar px-7 pt-3 pb-8"
@@ -393,7 +394,7 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
             />
           ) : (
             <div className="text-center py-10">
-              <p className="text-sm text-textSecondary">No release notes available</p>
+              <p className="text-sm text-textSecondary">{t('changelog-overlay-no-notes')}</p>
             </div>
           )}
 
@@ -402,7 +403,6 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
           </div>
         </div>
 
-        {/* Footer */}
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-t border-white/[0.06]">
           <div className="flex items-center gap-4">
             <button
@@ -411,7 +411,7 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
               className="inline-flex items-center gap-1.5 text-[12.5px] text-textMuted hover:text-textPrimary transition-colors"
             >
               <ExternalLink size={13} />
-              Full changelog
+              {t('changelog-overlay-full')}
             </button>
             {/* Once an update is known, Install above is the action; a second
                 check here would only repeat it. */}
@@ -425,19 +425,19 @@ const ChangelogOverlay = ({ version, onClose }: ChangelogOverlayProps) => {
                 {update.upToDate && !update.checking ? (
                   <>
                     <Check size={13} className="text-emerald-400" />
-                    Up to date
+                    {t('changelog-overlay-up-to-date')}
                   </>
                 ) : (
                   <>
                     <RefreshCw size={13} className={update.checking ? 'animate-spin' : ''} />
-                    {update.checking ? 'Checking…' : 'Check for updates'}
+                    {update.checking ? t('changelog-overlay-checking') : t('changelog-overlay-check')}
                   </>
                 )}
               </button>
             )}
           </div>
           <button onClick={onClose} className={`${ACCENT_BUTTON} px-7 py-2`} style={ACCENT_FILL}>
-            Continue
+            {t('setup-cta-continue')}
           </button>
         </div>
       </motion.div>

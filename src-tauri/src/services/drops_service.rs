@@ -6,6 +6,7 @@ use log::{debug, error, info, warn};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use crate::rt::AppHandle;
@@ -13,6 +14,271 @@ use tauri::Emitter;
 use tokio::sync::RwLock;
 use tokio::time::Duration;
 use uuid::Uuid;
+
+pub(crate) fn is_earnable_drop(d: &TimeBasedDrop) -> bool {
+    let has_progress = d.progress.as_ref().is_some_and(|p| {
+        p.is_claimed || p.current_minutes_watched > 0 || p.twitch_progress.is_some()
+    });
+    !d.obtains_container && (d.required_minutes_watched > 0 || d.required_subs > 0 || has_progress)
+}
+
+const INVENTORY_CACHE_FILE: &str = "drops_inventory_cache.json";
+const INVENTORY_CACHE_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
+
+struct CachedInventoryRam {
+    epoch: u64,
+    account_key: String,
+    fetched_at_ms: i64,
+    inventory: InventoryResponse,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct CachedInventoryDisk {
+    account_key: String,
+    fetched_at_ms: i64,
+    inventory: InventoryResponse,
+}
+
+static INVENTORY_CACHE: std::sync::Mutex<Option<CachedInventoryRam>> = std::sync::Mutex::new(None);
+
+pub(crate) fn inventory_account_key(token: &str) -> String {
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn inventory_cache_path() -> Option<std::path::PathBuf> {
+    crate::services::cache_service::get_cache_dir()
+        .ok()
+        .map(|dir| dir.join(INVENTORY_CACHE_FILE))
+}
+
+fn save_cached_inventory_to(
+    path: &std::path::Path,
+    account_key: &str,
+    fetched_at_ms: i64,
+    inventory: &InventoryResponse,
+) {
+    let payload = CachedInventoryDisk {
+        account_key: account_key.to_string(),
+        fetched_at_ms,
+        inventory: inventory.clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = crate::services::token_vault::write_file_atomic(path, &bytes);
+    }
+}
+
+fn load_cached_inventory_from(
+    path: &std::path::Path,
+    account_key: &str,
+    now_ms: i64,
+) -> Option<(InventoryResponse, DateTime<Utc>)> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    let disk: CachedInventoryDisk = serde_json::from_str(&contents).ok()?;
+    if disk.account_key != account_key {
+        return None;
+    }
+    if now_ms.saturating_sub(disk.fetched_at_ms) > INVENTORY_CACHE_MAX_AGE_MS {
+        return None;
+    }
+    let fetched_at = DateTime::<Utc>::from_timestamp_millis(disk.fetched_at_ms)?;
+    Some((disk.inventory, fetched_at))
+}
+
+fn store_inventory_cache(
+    epoch: u64,
+    account_key: &str,
+    fetched_at_ms: i64,
+    inventory: &InventoryResponse,
+) {
+    {
+        let mut guard = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if DropsAuthService::token_epoch() != epoch {
+            return;
+        }
+        *guard = Some(CachedInventoryRam {
+            epoch,
+            account_key: account_key.to_string(),
+            fetched_at_ms,
+            inventory: inventory.clone(),
+        });
+    }
+    if DropsAuthService::token_epoch() == epoch {
+        if let Some(path) = inventory_cache_path() {
+            save_cached_inventory_to(&path, account_key, fetched_at_ms, inventory);
+        }
+    }
+}
+
+/// The Drops campaign cache every writer stores through `store_campaigns`.
+pub(crate) type CampaignCache = Arc<RwLock<Option<(Vec<DropCampaign>, DateTime<Utc>)>>>;
+
+static DROPS_USER: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
+
+/// The Twitch user id the Drops sign-in belongs to, as the last campaign read
+/// for this sign-in reported it.
+pub fn drops_user_id() -> Option<String> {
+    let epoch = DropsAuthService::token_epoch();
+    DROPS_USER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(at, _)| *at == epoch)
+        .map(|(_, id)| id.clone())
+}
+
+fn note_drops_user(epoch: u64, user_id: &str) {
+    if user_id.is_empty() || DropsAuthService::token_epoch() != epoch {
+        return;
+    }
+    *DROPS_USER.lock().unwrap_or_else(|e| e.into_inner()) = Some((epoch, user_id.to_string()));
+}
+
+static CAMPAIGNS_SNAPSHOT: std::sync::Mutex<Option<Vec<DropCampaign>>> =
+    std::sync::Mutex::new(None);
+
+pub fn cached_campaigns_snapshot() -> Vec<DropCampaign> {
+    CAMPAIGNS_SNAPSHOT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+pub fn cached_inventory_for_user(user_id: &str) -> Option<InventoryResponse> {
+    if drops_user_id().as_deref() != Some(user_id) {
+        return None;
+    }
+    let epoch = DropsAuthService::token_epoch();
+    let now_ms = Utc::now().timestamp_millis();
+    let guard = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let ram = guard.as_ref()?;
+    if ram.epoch == epoch && now_ms.saturating_sub(ram.fetched_at_ms) <= INVENTORY_CACHE_MAX_AGE_MS {
+        Some(ram.inventory.clone())
+    } else {
+        None
+    }
+}
+
+/// The one place the campaign cache is written. Returns whether a campaign
+/// opened since the last list (the drops lip wakes for it).
+pub(crate) async fn store_campaigns(cache: &CampaignCache, campaigns: &[DropCampaign]) -> bool {
+    let opened = {
+        let mut slot = cache.write().await;
+        let opened = slot
+            .as_ref()
+            .is_some_and(|(old, _)| campaigns.iter().any(|c| !old.iter().any(|o| o.id == c.id)));
+        *slot = Some((campaigns.to_vec(), Utc::now()));
+        opened
+    };
+    crate::services::emote_standing::campaigns_changed(campaigns, true);
+    {
+        let mut snap = CAMPAIGNS_SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner());
+        *snap = Some(campaigns.to_vec());
+    }
+    let badge_only: Vec<DropCampaign> = campaigns
+        .iter()
+        .filter(|c| {
+            c.time_based_drops.iter().any(|d| {
+                d.benefit_edges.iter().any(|b| {
+                    b.distribution_type.is_none()
+                        || b.distribution_type
+                            .as_deref()
+                            .is_some_and(|t| t.eq_ignore_ascii_case("BADGE"))
+                })
+            })
+        })
+        .cloned()
+        .collect();
+    let drops_uid = drops_user_id();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::services::badge_reminders::write_campaigns_copy(&badge_only, drops_uid);
+    });
+    opened
+}
+
+pub fn cached_inventory_snapshot_for(
+    epoch: u64,
+    account_key: &str,
+) -> Option<(InventoryResponse, DateTime<Utc>)> {
+    if DropsAuthService::token_epoch() != epoch {
+        return None;
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    let now = Utc::now();
+    {
+        let mut guard = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ram) = guard.as_ref() {
+            if ram.epoch == epoch && ram.account_key == account_key {
+                if now_ms.saturating_sub(ram.fetched_at_ms) <= INVENTORY_CACHE_MAX_AGE_MS {
+                    if let Some(dt) = DateTime::<Utc>::from_timestamp_millis(ram.fetched_at_ms) {
+                        let mut inv = ram.inventory.clone();
+                        refresh_inventory_statuses(&mut inv, now);
+                        return Some((inv, dt));
+                    }
+                } else {
+                    *guard = None;
+                    return None;
+                }
+            }
+        }
+    }
+    let path = inventory_cache_path()?;
+    let (mut inv, fetched_at) = load_cached_inventory_from(&path, account_key, now_ms)?;
+    refresh_inventory_statuses(&mut inv, now);
+    {
+        let mut guard = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if DropsAuthService::token_epoch() != epoch {
+            return None;
+        }
+        if guard.is_none() {
+            *guard = Some(CachedInventoryRam {
+                epoch,
+                account_key: account_key.to_string(),
+                fetched_at_ms: fetched_at.timestamp_millis(),
+                inventory: inv.clone(),
+            });
+        }
+    }
+    Some((inv, fetched_at))
+}
+
+pub fn clear_inventory_cache() {
+    {
+        let mut guard = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+    {
+        let mut snap = CAMPAIGNS_SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner());
+        *snap = None;
+    }
+    if let Some(path) = inventory_cache_path() {
+        let _ = std::fs::remove_file(path);
+    }
+    crate::services::rewards_drops::clear_cache();
+    crate::services::reward_drops::clear_cache();
+    crate::services::evolution::clear_cache();
+}
+
+fn fallback_inventory_on_error(
+    result: Result<InventoryResponse>,
+    epoch: u64,
+    account_key: &str,
+) -> Result<(InventoryResponse, bool)> {
+    match result {
+        Ok(inv) => Ok((inv, false)),
+        Err(err) => {
+            if let Some((inv, _fetched_at)) = cached_inventory_snapshot_for(epoch, account_key) {
+                warn!("[Drops] inventory fetch failed ({err}); serving cached snapshot");
+                Ok((inv, true))
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
 
 /// Channels per `campaign_eligible_channels` request: one alias each.
 pub(crate) const ELIGIBILITY_BATCH: usize = crate::services::twitch_limits::GQL_MAX_ALIASES;
@@ -69,6 +335,80 @@ pub(crate) enum ClaimOutcome {
     AlreadyClaimed,
 }
 
+pub(crate) fn campaign_status(
+    twitch_status: Option<&str>,
+    start_at: DateTime<Utc>,
+    end_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> CampaignStatus {
+    let ended_by_status = twitch_status
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|s| {
+            !s.eq_ignore_ascii_case("ACTIVE") && !s.eq_ignore_ascii_case("UPCOMING")
+        });
+    if ended_by_status || end_at < now {
+        CampaignStatus::Expired
+    } else if start_at > now {
+        CampaignStatus::Upcoming
+    } else {
+        CampaignStatus::Active
+    }
+}
+
+/// Parse a campaign's `endAt` timestamp without synthesizing a +365-day window
+/// for campaigns that lack both an end timestamp and an explicit ACTIVE/UPCOMING
+/// status from Twitch (SN-725).
+fn parse_campaign_end_at(
+    raw: Option<&str>,
+    twitch_status: Option<&str>,
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
+    if let Some(dt) = raw
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+    {
+        return dt;
+    }
+    let explicitly_live = twitch_status
+        .map(str::trim)
+        .is_some_and(|s| s.eq_ignore_ascii_case("ACTIVE") || s.eq_ignore_ascii_case("UPCOMING"));
+    if explicitly_live {
+        now + chrono::Duration::days(1)
+    } else {
+        now - chrono::Duration::seconds(1)
+    }
+}
+
+/// Re-evaluate cached inventory item statuses against `now` so a campaign whose
+/// end time passed while cached never continues reading as Active (SN-725).
+pub(crate) fn refresh_inventory_statuses(inv: &mut InventoryResponse, now: DateTime<Utc>) {
+    if inv.items.is_empty() {
+        return;
+    }
+    let mut active = 0;
+    let mut upcoming = 0;
+    let mut expired = 0;
+    for item in &mut inv.items {
+        if item.status != CampaignStatus::Expired && item.campaign.end_at < now {
+            item.status = CampaignStatus::Expired;
+        }
+        match item.status {
+            CampaignStatus::Active => active += 1,
+            CampaignStatus::Upcoming => upcoming += 1,
+            CampaignStatus::Expired => expired += 1,
+        }
+    }
+    inv.active_campaigns = active;
+    inv.upcoming_campaigns = upcoming;
+    inv.expired_campaigns = expired;
+    inv.total_campaigns = inv.items.len() as i32;
+}
+
+pub(crate) fn filter_still_active(campaigns: Vec<DropCampaign>, now: DateTime<Utc>) -> Vec<DropCampaign> {
+    campaigns.into_iter().filter(|c| c.end_at >= now).collect()
+}
+
 /// Map `data.claimDropRewards.status` onto an outcome.
 ///
 /// `None` means the claim did not take: either the payload carried no status
@@ -104,6 +444,18 @@ fn drop_earned(p: &DropProgress) -> bool {
     }
 }
 
+/// Whether the cached campaign list marks `drop_id` as waiting on a game
+/// account link (`needs_link`), so auto-claim skips it cleanly.
+fn is_drop_blocked_by_link(
+    campaigns: &Option<(Vec<DropCampaign>, DateTime<Utc>)>,
+    drop_id: &str,
+) -> bool {
+    campaigns.as_ref().is_some_and(|(list, _)| {
+        list.iter()
+            .any(|c| c.time_based_drops.iter().any(|d| d.id == drop_id && d.needs_link))
+    })
+}
+
 /// Whether Twitch really granted a drop it answered `ELIGIBLE_FOR_ALL` for,
 /// judged from progress refreshed after the claim.
 ///
@@ -130,16 +482,33 @@ pub(crate) fn remember_account_link(campaign_id: &str, link: &str) {
 }
 
 /// Gives each unlinked inventory campaign its connect link, when a campaign
-/// list read has seen one. A connected campaign, or one Twitch names no link
-/// for (badge campaigns report not connected too), is left as it is.
+/// list read has seen one, then stamps what needs that link. A connected
+/// campaign, or one Twitch names no link for (badge campaigns report not
+/// connected too), keeps its link as it is.
 pub(crate) fn fill_account_links(items: &mut [InventoryItem]) {
-    let Ok(links) = ACCOUNT_LINKS.lock() else { return };
-    for item in items.iter_mut() {
-        let c = &mut item.campaign;
-        if !c.is_account_connected && c.account_link.as_deref().is_none_or(str::is_empty) {
-            c.account_link = links.get(&c.id).cloned();
+    if let Ok(links) = ACCOUNT_LINKS.lock() {
+        for item in items.iter_mut() {
+            let c = &mut item.campaign;
+            if !c.is_account_connected && c.account_link.as_deref().is_none_or(str::is_empty) {
+                c.account_link = links.get(&c.id).cloned();
+            }
         }
     }
+    for item in items.iter_mut() {
+        stamp_link_needs(&mut item.campaign);
+    }
+}
+
+/// Marks each reward Twitch grants only to a linked game account, and the
+/// campaign holding one, while the account is not linked and Twitch names a
+/// page to link it; the campaign gets the line shown beside Connect.
+pub(crate) fn stamp_link_needs(c: &mut DropCampaign) {
+    let unlinked = !c.is_account_connected && c.account_link.as_deref().is_some_and(|u| !u.is_empty());
+    for d in c.time_based_drops.iter_mut() {
+        d.needs_link = unlinked && crate::services::watch_drops::needs_linked_account(d);
+    }
+    c.needs_link = c.time_based_drops.iter().any(|d| d.needs_link);
+    c.link_prompt = c.needs_link.then(|| crate::services::watch_drops::link_prompt(&c.game_name));
 }
 
 fn claim_confirmed(after: Option<&DropProgress>) -> bool {
@@ -258,6 +627,8 @@ struct GraphQLDropCampaign {
     start_at: String,
     #[serde(rename = "endAt")]
     end_at: String,
+    #[serde(default)]
+    status: Option<String>,
     #[serde(rename = "timeBasedDrops")]
     time_based_drops: Vec<GraphQLTimeBasedDrop>,
 }
@@ -564,6 +935,15 @@ fn load_lifetime_points_collected() -> i64 {
     }
 }
 
+/// Points claims kept this session; the lifetime total counts every one.
+const POINTS_HISTORY_MAX: usize = 500;
+
+fn push_points_claim(history: &mut Vec<ChannelPointsClaim>, claim: ChannelPointsClaim) {
+    history.push(claim);
+    let over = history.len().saturating_sub(POINTS_HISTORY_MAX);
+    history.drain(..over);
+}
+
 /// Persist the cumulative auto-claimed channel points. Best-effort; IO errors are ignored.
 fn save_lifetime_points_collected(points: i64) {
     if let Some(path) = lifetime_stats_path() {
@@ -655,6 +1035,13 @@ impl DropsService {
         .0)
     }
 
+    pub async fn fetch_inventory_with_fallback(&self) -> Result<(InventoryResponse, bool)> {
+        let token = DropsAuthService::get_token().await?;
+        let epoch = DropsAuthService::token_epoch();
+        let account_key = inventory_account_key(&token);
+        fallback_inventory_on_error(self.fetch_inventory().await, epoch, &account_key)
+    }
+
     /// `fetch_inventory` from owned values, for `services::watch_drops` (the
     /// app's one inventory reader), with the per-drop progress overlay the
     /// monitoring loop's auto-claim reads, parsed from the same answer.
@@ -676,6 +1063,8 @@ impl DropsService {
                 return Err(e);
             }
         };
+        let epoch = DropsAuthService::token_epoch();
+        let account_key = inventory_account_key(&token);
 
         // Use the exact same GQL operation as the Twitch web client
         let response = client
@@ -771,23 +1160,15 @@ impl DropsService {
                 .map(|dt| dt.with_timezone(&Utc))
                 .unwrap_or_else(|| Utc::now());
 
-            let end_at = campaign_json["endAt"]
-                .as_str()
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|| Utc::now() + chrono::Duration::days(365));
+            let twitch_status = campaign_json["status"].as_str();
+            let end_at = parse_campaign_end_at(campaign_json["endAt"].as_str(), twitch_status, now);
 
-            // Determine status
-            let status = if start_at > now {
-                upcoming_count += 1;
-                CampaignStatus::Upcoming
-            } else if end_at < now {
-                expired_count += 1;
-                CampaignStatus::Expired
-            } else {
-                active_count += 1;
-                CampaignStatus::Active
-            };
+            let status = campaign_status(twitch_status, start_at, end_at, now);
+            match status {
+                CampaignStatus::Upcoming => upcoming_count += 1,
+                CampaignStatus::Expired => expired_count += 1,
+                CampaignStatus::Active => active_count += 1,
+            }
 
             // Parse allowed channels (ACL)
             // A non-empty `allow.channels` list is an enforced allowlist unless
@@ -858,7 +1239,9 @@ impl DropsService {
 
                 for drop_json in drops {
                     let drop_id = drop_json["id"].as_str().unwrap_or("").to_string();
-                    let drop_name = drop_json["name"].as_str().unwrap_or("").to_string();
+                    let drop_name = crate::services::badge_window::decode_html_entities(
+                        drop_json["name"].as_str().unwrap_or(""),
+                    );
                     let required_minutes =
                         drop_json["requiredMinutesWatched"].as_i64().unwrap_or(0) as i32;
 
@@ -869,7 +1252,9 @@ impl DropsService {
                             if let Some(benefit) = edge.get("benefit") {
                                 benefit_edges.push(DropBenefit {
                                     id: benefit["id"].as_str().unwrap_or("").to_string(),
-                                    name: benefit["name"].as_str().unwrap_or("").to_string(),
+                                    name: crate::services::badge_window::decode_html_entities(
+                                        benefit["name"].as_str().unwrap_or(""),
+                                    ),
                                     image_url: benefit["imageAssetURL"]
                                         .as_str()
                                         .unwrap_or("")
@@ -953,6 +1338,7 @@ impl DropsService {
                         obtains_container: false,
                         precondition_drops: precondition_ids(drop_json),
                         holds_container: false,
+                        needs_link: false,
                     });
                 }
             }
@@ -973,13 +1359,14 @@ impl DropsService {
 
             let campaign = DropCampaign {
                 id: campaign_json["id"].as_str().unwrap_or("").to_string(),
-                name: campaign_json["name"].as_str().unwrap_or("").to_string(),
+                name: crate::services::badge_window::decode_html_entities(
+                    campaign_json["name"].as_str().unwrap_or(""),
+                ),
                 game_id,
                 game_name,
-                description: campaign_json["description"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string(),
+                description: crate::services::badge_window::decode_html_entities(
+                    campaign_json["description"].as_str().unwrap_or(""),
+                ),
                 image_url,
                 start_at,
                 end_at,
@@ -992,6 +1379,8 @@ impl DropsService {
                 separate_progress: false,
                 has_category,
                 category_ids: Vec::new(),
+                needs_link: false,
+                link_prompt: None,
             };
 
             items.push(InventoryItem {
@@ -1026,9 +1415,13 @@ impl DropsService {
         };
         let known: std::collections::HashSet<String> =
             items.iter().map(|i| i.campaign.id.clone()).collect();
-        for item in crate::services::reward_drops::inventory_items(&second_list) {
+        for item in crate::services::reward_drops::inventory_items_at(&second_list, now) {
             if !known.contains(&item.campaign.id) {
-                active_count += 1;
+                match item.status {
+                    CampaignStatus::Active => active_count += 1,
+                    CampaignStatus::Upcoming => upcoming_count += 1,
+                    CampaignStatus::Expired => expired_count += 1,
+                }
                 items.push(item);
             }
         }
@@ -1052,9 +1445,11 @@ impl DropsService {
                 if let Ok(dt) = DateTime::parse_from_rfc3339(last_awarded) {
                     completed_drops.push(CompletedDrop {
                         id: id.to_string(),
-                        name: name.to_string(),
+                        name: crate::services::badge_window::decode_html_entities(name),
                         image_url: image_url.to_string(),
-                        game_name: event["game"]["name"].as_str().map(|s| s.to_string()),
+                        game_name: event["game"]["name"]
+                            .as_str()
+                            .map(crate::services::badge_window::decode_html_entities),
                         is_connected: event["isConnected"].as_bool().unwrap_or(false),
                         required_account_link: event["requiredAccountLink"]
                             .as_str()
@@ -1074,23 +1469,35 @@ impl DropsService {
             completed_drops.len()
         );
 
-        Ok((
-            InventoryResponse {
-                items,
-                total_campaigns,
-                active_campaigns: active_count,
-                upcoming_campaigns: upcoming_count,
-                expired_campaigns: expired_count,
-                completed_drops,
-            },
-            progress_overlay,
-        ))
+        let inventory_response = InventoryResponse {
+            items,
+            total_campaigns,
+            active_campaigns: active_count,
+            upcoming_campaigns: upcoming_count,
+            expired_campaigns: expired_count,
+            completed_drops,
+        };
+        store_inventory_cache(
+            epoch,
+            &account_key,
+            Utc::now().timestamp_millis(),
+            &inventory_response,
+        );
+
+        Ok((inventory_response, progress_overlay))
     }
 
     /// Get all active campaigns with smart caching (for UI display)
     /// Uses cached campaigns if available and not stale (5 minute TTL)
     /// Only fetches from API if cache is empty or expired
     pub async fn get_all_active_campaigns_cached(&self) -> Result<Vec<DropCampaign>> {
+        self.get_all_active_campaigns_cached_with_ts().await.map(|(c, _)| c)
+    }
+
+    /// Same as `get_all_active_campaigns_cached`, also returning when the
+    /// returned campaign snapshot was fetched from Twitch so callers can avoid
+    /// demoting inventory campaigns that launched after that fetch (SN-725).
+    pub async fn get_all_active_campaigns_cached_with_ts(&self) -> Result<(Vec<DropCampaign>, DateTime<Utc>)> {
         const CACHE_TTL_SECONDS: i64 = 300; // 5 minutes
 
         // Check if we have valid cached data
@@ -1100,7 +1507,7 @@ impl DropsService {
                 let age = Utc::now().signed_duration_since(*cached_at);
                 if age.num_seconds() < CACHE_TTL_SECONDS {
                     debug!("Using cached campaigns ({} seconds old)", age.num_seconds());
-                    return Ok(campaigns.clone());
+                    return Ok((filter_still_active(campaigns.clone(), Utc::now()), *cached_at));
                 } else {
                     debug!("Campaign cache expired ({} seconds old)", age.num_seconds());
                 }
@@ -1109,6 +1516,7 @@ impl DropsService {
 
         // Cache miss or expired - fetch from API
         debug!("Fetching fresh campaigns from API");
+        let fetched_at = Utc::now();
         let campaigns = self.fetch_all_active_campaigns_from_api().await?;
 
         // IMPORTANT:
@@ -1118,7 +1526,7 @@ impl DropsService {
         // watched for every campaign until a automation websocket event happens.
         self.update_campaigns_and_progress(&campaigns).await;
 
-        Ok(campaigns)
+        Ok((campaigns, fetched_at))
     }
 
     /// Internal method to fetch campaigns from API (no caching)
@@ -1162,15 +1570,14 @@ impl DropsService {
             .read()
             .await
             .as_ref()
-            .map(|(campaigns, _)| campaigns.clone())
+            .map(|(campaigns, _)| filter_still_active(campaigns.clone(), Utc::now()))
     }
 
     /// Overwrite the active-campaign cache without touching the live progress map. Used by the
     /// connection-status refresh, which must not disturb in-flight automation progress the way a
     /// full `update_campaigns_and_progress` would.
     pub async fn prime_campaign_cache(&self, campaigns: &[DropCampaign]) {
-        let mut cache = self.cached_campaigns.write().await;
-        *cache = Some((campaigns.to_vec(), Utc::now()));
+        store_campaigns(&self.cached_campaigns, campaigns).await;
     }
 
     /// What `services::watch_drops` reads with, captured once: the shared
@@ -1198,6 +1605,7 @@ impl DropsService {
     ) -> Result<Vec<DropCampaign>> {
         debug!("[fetch_all_active_campaigns_from_api] Starting (no filters)...");
 
+        let epoch = DropsAuthService::token_epoch();
         let token = match DropsAuthService::get_token().await {
             Ok(t) => {
                 t
@@ -1331,6 +1739,10 @@ impl DropsService {
             ));
         }
 
+        if let Some(user_id) = response_json["data"]["currentUser"]["id"].as_str() {
+            note_drops_user(epoch, user_id);
+        }
+
         let mut result = Vec::new();
 
         // Parse campaigns from DropCampaignDetails response
@@ -1347,11 +1759,12 @@ impl DropsService {
 
         if !campaigns_array.is_empty() {
             for campaign_json in &campaigns_array {
-                // Check campaign status - accept ACTIVE and UPCOMING campaigns
-                let status = campaign_json["status"].as_str().unwrap_or("");
-
-                // Skip only EXPIRED campaigns
-                if status == "EXPIRED" {
+                // Skip any campaign Twitch no longer marks ACTIVE or UPCOMING.
+                let status = campaign_json["status"].as_str().unwrap_or("").trim();
+                if !status.is_empty()
+                    && !status.eq_ignore_ascii_case("ACTIVE")
+                    && !status.eq_ignore_ascii_case("UPCOMING")
+                {
                     continue;
                 }
 
@@ -1427,7 +1840,9 @@ impl DropsService {
                 if let Some(drops) = campaign_json["timeBasedDrops"].as_array() {
                     for drop_json in drops {
                         let drop_id = drop_json["id"].as_str().unwrap_or("").to_string();
-                        let drop_name = drop_json["name"].as_str().unwrap_or("").to_string();
+                        let drop_name = crate::services::badge_window::decode_html_entities(
+                            drop_json["name"].as_str().unwrap_or(""),
+                        );
                         let required_minutes =
                             drop_json["requiredMinutesWatched"].as_i64().unwrap_or(0) as i32;
 
@@ -1438,7 +1853,9 @@ impl DropsService {
                                 if let Some(benefit) = edge.get("benefit") {
                                     benefit_edges.push(DropBenefit {
                                         id: benefit["id"].as_str().unwrap_or("").to_string(),
-                                        name: benefit["name"].as_str().unwrap_or("").to_string(),
+                                        name: crate::services::badge_window::decode_html_entities(
+                                            benefit["name"].as_str().unwrap_or(""),
+                                        ),
                                         image_url: benefit["imageAssetURL"]
                                             .as_str()
                                             .unwrap_or("")
@@ -1502,22 +1919,24 @@ impl DropsService {
                             obtains_container: false,
                             precondition_drops: precondition_ids(drop_json),
                             holds_container: false,
+                            needs_link: false,
                         });
                     }
                 }
 
                 // Parse dates
+                let now = Utc::now();
                 let start_at = campaign_json["startAt"]
                     .as_str()
                     .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                     .map(|dt| dt.with_timezone(&Utc))
-                    .unwrap_or_else(|| Utc::now());
+                    .unwrap_or(now);
 
-                let end_at = campaign_json["endAt"]
-                    .as_str()
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .unwrap_or_else(|| Utc::now() + chrono::Duration::days(365));
+                let end_at = parse_campaign_end_at(
+                    campaign_json["endAt"].as_str(),
+                    (!status.is_empty()).then_some(status),
+                    now,
+                );
 
                 // Its connect link is kept even for an expired campaign: the
                 // Inventory can still hold a reward from it waiting on a link.
@@ -1529,7 +1948,6 @@ impl DropsService {
                 }
 
                 // Check if campaign is active (not upcoming or expired)
-                let now = Utc::now();
                 if start_at > now || end_at < now {
                     continue;
                 }
@@ -1554,15 +1972,16 @@ impl DropsService {
                         crate::services::reward_drops::first_reward_image(&time_based_drops);
                 }
 
-                result.push(DropCampaign {
+                let mut listed = DropCampaign {
                     id: campaign_json["id"].as_str().unwrap_or("").to_string(),
-                    name: campaign_json["name"].as_str().unwrap_or("").to_string(),
+                    name: crate::services::badge_window::decode_html_entities(
+                        campaign_json["name"].as_str().unwrap_or(""),
+                    ),
                     game_id,
                     game_name,
-                    description: campaign_json["description"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_string(),
+                    description: crate::services::badge_window::decode_html_entities(
+                        campaign_json["description"].as_str().unwrap_or(""),
+                    ),
                     image_url,
                     start_at,
                     end_at,
@@ -1577,7 +1996,11 @@ impl DropsService {
                     separate_progress: false,
                     has_category,
                     category_ids: Vec::new(),
-                });
+                    needs_link: false,
+                    link_prompt: None,
+                };
+                stamp_link_needs(&mut listed);
+                result.push(listed);
             }
         }
 
@@ -1719,8 +2142,7 @@ impl DropsService {
         *cached_count = campaigns.len() as i32;
 
         // Update campaigns cache when automation fetches them
-        let mut cache = self.cached_campaigns.write().await;
-        *cache = Some((campaigns.to_vec(), Utc::now()));
+        store_campaigns(&self.cached_campaigns, campaigns).await;
     }
 
     /// Get active campaigns with settings filters applied (for automation)
@@ -1738,16 +2160,23 @@ impl DropsService {
         debug!("Applying filters to {} campaigns", all_campaigns.len());
 
         for campaign in all_campaigns {
-            // Skip excluded games
-            if settings.excluded_games.contains(&campaign.game_name) {
+            // Skip excluded games (case-insensitive)
+            if settings
+                .excluded_games
+                .iter()
+                .any(|g| g.eq_ignore_ascii_case(&campaign.game_name))
+            {
                 debug!("  Filtered out: {} (excluded)", campaign.game_name);
                 continue;
             }
 
-            // Apply priority mode filter
+            // Apply priority mode filter (case-insensitive)
             if settings.priority_mode == PriorityMode::PriorityOnly
                 && !settings.priority_games.is_empty()
-                && !settings.priority_games.contains(&campaign.game_name)
+                && !settings
+                    .priority_games
+                    .iter()
+                    .any(|g| g.eq_ignore_ascii_case(&campaign.game_name))
             {
                 debug!(
                     "  Filtered out: {} (not in priority list)",
@@ -2121,7 +2550,7 @@ impl DropsService {
         let claimed_points = claim.points_earned.max(0) as i64;
         {
             let mut history = self.channel_points_history.write().await;
-            history.push(claim);
+            push_points_claim(&mut history, claim);
         }
         if claimed_points > 0 {
             let total = {
@@ -2292,14 +2721,7 @@ impl DropsService {
                                     // for the drops lip too, and wake it when a campaign
                                     // opened since, so a new badge for this channel shows
                                     // within this read instead of the lip's own 15 minutes.
-                                    let opened = {
-                                        let mut cache = cached_campaigns.write().await;
-                                        let opened = cache.as_ref().is_some_and(|(old, _)| {
-                                            campaigns.iter().any(|c| !old.iter().any(|o| o.id == c.id))
-                                        });
-                                        *cache = Some((campaigns.clone(), Utc::now()));
-                                        opened
-                                    };
+                                    let opened = store_campaigns(&cached_campaigns, &campaigns).await;
                                     if opened {
                                         crate::services::watch_drops::poke();
                                     }
@@ -2388,6 +2810,7 @@ impl DropsService {
                             // A claimed reward can be a badge; the
                             // missing-badges list should drop it now.
                             crate::services::badge_standing::collection_may_have_changed(&app_handle);
+                            crate::services::emote_standing::rewards_may_have_changed();
                             // Twitch has granted it: the drops count the accolades read has moved.
                             crate::services::own_accolades::poke(crate::services::own_accolades::Poke::DropClaim);
                             if current_settings.notify_on_drop_claimed {
@@ -2404,16 +2827,19 @@ impl DropsService {
                         let progress_map = drop_progress.read().await;
                         let attempted = attempted_claims.read().await;
                         let notices = drop_notices.read().await;
+                        let campaigns = cached_campaigns.read().await;
                         let now = Utc::now();
                         progress_map
                             .values()
                             .filter(|p| {
                                 let resting = unconfirmed.contains_key(&p.drop_id)
                                     || notices.resting(&p.drop_id, now, UNGRANTED_RETRY_SECS);
+                                let blocked_by_link = is_drop_blocked_by_link(&campaigns, &p.drop_id);
                                 !p.is_claimed
                                     && drop_earned(p)
                                     && !attempted.contains_key(&p.drop_id) // Skip already-settled
                                     && !resting
+                                    && !blocked_by_link
                             })
                             .cloned()
                             .collect()
@@ -2484,7 +2910,7 @@ impl DropsService {
                                             &progress.drop_id,
                                         );
                                         if described.is_none() {
-                                            info!(
+                                            debug!(
                                                 "[Auto] Claimed {} but no cached campaign names it",
                                                 progress.drop_id
                                             );
@@ -2703,14 +3129,16 @@ impl DropsService {
 
                     TimeBasedDrop {
                         id: drop.id.clone(),
-                        name: drop.name.clone(),
+                        name: crate::services::badge_window::decode_html_entities(&drop.name),
                         required_minutes_watched: drop.required_minutes_watched,
                         benefit_edges: drop
                             .benefit_edges
                             .iter()
                             .map(|edge| DropBenefit {
                                 id: edge.benefit.id.clone(),
-                                name: edge.benefit.name.clone(),
+                                name: crate::services::badge_window::decode_html_entities(
+                                    &edge.benefit.name,
+                                ),
                                 image_url: edge.benefit.image_asset_url.clone(),
                                 distribution_type: None, // GQL struct doesn't have this field
                             })
@@ -2726,27 +3154,31 @@ impl DropsService {
                         obtains_container: false,
                         precondition_drops: Vec::new(),
                         holds_container: false,
+                        needs_link: false,
                     }
                 })
                 .collect();
 
+            let now = Utc::now();
+            let start_at = DateTime::parse_from_rfc3339(&campaign.start_at)
+                .unwrap_or_else(|_| DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z").unwrap())
+                .with_timezone(&Utc);
+            let end_at = parse_campaign_end_at(Some(&campaign.end_at), campaign.status.as_deref(), now);
+            if campaign_status(campaign.status.as_deref(), start_at, end_at, now) != CampaignStatus::Active {
+                continue;
+            }
+
             result.push(DropCampaign {
                 id: campaign.id,
-                name: campaign.name,
+                name: crate::services::badge_window::decode_html_entities(&campaign.name),
                 game_id: campaign.game.id,
                 game_name: campaign.game.name,
-                description: campaign.description,
+                description: crate::services::badge_window::decode_html_entities(
+                    &campaign.description,
+                ),
                 image_url: campaign.image_url,
-                start_at: DateTime::parse_from_rfc3339(&campaign.start_at)
-                    .unwrap_or_else(|_| {
-                        DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z").unwrap()
-                    })
-                    .with_timezone(&Utc),
-                end_at: DateTime::parse_from_rfc3339(&campaign.end_at)
-                    .unwrap_or_else(|_| {
-                        DateTime::parse_from_rfc3339("2099-12-31T23:59:59Z").unwrap()
-                    })
-                    .with_timezone(&Utc),
+                start_at,
+                end_at,
                 time_based_drops,
                 is_account_connected: true, // Internal campaigns are always connected
                 allowed_channels: Vec::new(),
@@ -2756,6 +3188,8 @@ impl DropsService {
                 separate_progress: false,
                 has_category: true,
                 category_ids: Vec::new(),
+                needs_link: false,
+                link_prompt: None,
             });
         }
 
@@ -3187,6 +3621,96 @@ mod shared_inventory_tests {
     }
 
     #[test]
+    fn a_campaign_twitch_ended_early_is_expired_whatever_its_end_date_says() {
+        let now = Utc::now();
+        let started = now - chrono::Duration::days(30);
+        let far_end = now + chrono::Duration::days(90);
+        assert_eq!(campaign_status(Some("EXPIRED"), started, far_end, now), CampaignStatus::Expired);
+        assert_eq!(campaign_status(Some("ENDED"), started, far_end, now), CampaignStatus::Expired);
+        assert_eq!(campaign_status(Some("DISABLED"), started, far_end, now), CampaignStatus::Expired);
+        assert_eq!(campaign_status(Some("ACTIVE"), started, far_end, now), CampaignStatus::Active);
+        assert_eq!(campaign_status(None, started, far_end, now), CampaignStatus::Active);
+        assert_eq!(campaign_status(Some("ACTIVE"), started, now - chrono::Duration::days(1), now), CampaignStatus::Expired);
+        assert_eq!(campaign_status(Some("UPCOMING"), now + chrono::Duration::days(1), far_end, now), CampaignStatus::Upcoming);
+    }
+
+    #[test]
+    fn missing_end_date_never_synthesizes_a_year_when_status_is_absent_or_ended() {
+        let now = Utc::now();
+        let started = now - chrono::Duration::days(2);
+        let missing_no_status = parse_campaign_end_at(None, None, now);
+        assert_eq!(campaign_status(None, started, missing_no_status, now), CampaignStatus::Expired);
+        let missing_ended = parse_campaign_end_at(Some(""), Some("EXPIRED"), now);
+        assert_eq!(campaign_status(Some("EXPIRED"), started, missing_ended, now), CampaignStatus::Expired);
+        let missing_active = parse_campaign_end_at(None, Some("ACTIVE"), now);
+        assert_eq!(campaign_status(Some("ACTIVE"), started, missing_active, now), CampaignStatus::Active);
+        assert!(missing_active <= now + chrono::Duration::days(2));
+    }
+
+    #[test]
+    fn cached_campaigns_and_inventory_drop_expired_entries_on_read() {
+        let now = Utc::now();
+        let ended = DropCampaign {
+            id: "ended".into(),
+            name: "Vaultbreakers".into(),
+            game_id: "1".into(),
+            game_name: "Vaultbreakers".into(),
+            description: String::new(),
+            image_url: String::new(),
+            start_at: now - chrono::Duration::days(10),
+            end_at: now - chrono::Duration::minutes(5),
+            time_based_drops: vec![],
+            is_account_connected: true,
+            allowed_channels: vec![],
+            is_acl_based: false,
+            details_url: None,
+            account_link: None,
+            separate_progress: false,
+            has_category: true,
+            category_ids: vec![],
+            needs_link: false,
+            link_prompt: None,
+        };
+        let mut live = ended.clone();
+        live.id = "live".into();
+        live.end_at = now + chrono::Duration::hours(2);
+
+        let kept = filter_still_active(vec![ended.clone(), live.clone()], now);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "live");
+
+        let mut inv = InventoryResponse {
+            items: vec![
+                InventoryItem {
+                    campaign: ended,
+                    status: CampaignStatus::Active,
+                    progress_percentage: 50.0,
+                    total_drops: 1,
+                    claimed_drops: 0,
+                    drops_in_progress: 1,
+                },
+                InventoryItem {
+                    campaign: live,
+                    status: CampaignStatus::Active,
+                    progress_percentage: 25.0,
+                    total_drops: 1,
+                    claimed_drops: 0,
+                    drops_in_progress: 1,
+                },
+            ],
+            total_campaigns: 2,
+            active_campaigns: 2,
+            upcoming_campaigns: 0,
+            expired_campaigns: 0,
+            completed_drops: vec![],
+        };
+        refresh_inventory_statuses(&mut inv, now);
+        assert_eq!(inv.items[0].status, CampaignStatus::Expired);
+        assert_eq!(inv.items[1].status, CampaignStatus::Active);
+        assert_eq!((inv.active_campaigns, inv.expired_campaigns), (1, 1));
+    }
+
+    #[test]
     fn claim_outcomes_map_onto_the_shared_model() {
         assert_eq!(on_claim_outcome(ClaimOutcome::Claimed), crate::services::watch_drops::ClaimState::Pending);
         assert_eq!(on_claim_outcome(ClaimOutcome::AlreadyClaimed), crate::services::watch_drops::ClaimState::Claimed);
@@ -3211,6 +3735,27 @@ mod shared_inventory_tests {
     }
 
     #[test]
+    fn the_points_history_keeps_the_newest_claims() {
+        let mut history = Vec::new();
+        for n in 0..POINTS_HISTORY_MAX + 10 {
+            push_points_claim(
+                &mut history,
+                ChannelPointsClaim {
+                    id: n.to_string(),
+                    channel_id: "1".into(),
+                    channel_name: "chan".into(),
+                    points_earned: 10,
+                    claimed_at: Utc::now(),
+                    claim_type: ChannelPointsClaimType::Watch,
+                },
+            );
+        }
+        assert_eq!(history.len(), POINTS_HISTORY_MAX);
+        assert_eq!(history.first().map(|c| c.id.as_str()), Some("10"));
+        assert_eq!(history.last().map(|c| c.id.as_str()), Some("509"));
+    }
+
+    #[test]
     fn the_loop_reads_the_inventory_only_through_the_shared_reader() {
         let source = include_str!("drops_service.rs");
         let start = source.find("pub async fn start_monitoring(").unwrap();
@@ -3219,5 +3764,132 @@ mod shared_inventory_tests {
         assert!(body.contains("watch_drops::inventory_newer_than("));
         assert!(!body.contains("\"operationName\": \"Inventory\""));
         assert!(body.contains("settle_unconfirmed("));
+    }
+
+    fn sample_inventory(total_campaigns: i32) -> InventoryResponse {
+        InventoryResponse {
+            items: Vec::new(),
+            total_campaigns,
+            active_campaigns: total_campaigns,
+            upcoming_campaigns: 0,
+            expired_campaigns: 0,
+            completed_drops: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn inventory_cache_fallback_returns_stale_snapshot_on_error_and_respects_account_and_ttl() {
+        clear_inventory_cache();
+        let epoch = DropsAuthService::token_epoch();
+        let key_a = inventory_account_key("token-account-a");
+        let key_b = inventory_account_key("token-account-b");
+        let fetched_ms = Utc::now().timestamp_millis() - 5_000;
+        store_inventory_cache(epoch, &key_a, fetched_ms, &sample_inventory(3));
+
+        let (inv, stale) =
+            fallback_inventory_on_error(Err(anyhow::anyhow!("service error")), epoch, &key_a)
+                .expect("cached snapshot should satisfy fallback");
+        assert!(stale);
+        assert_eq!(inv.total_campaigns, 3);
+
+        let (_, fetched_at) = cached_inventory_snapshot_for(epoch, &key_a).unwrap();
+        assert_eq!(fetched_at.timestamp_millis(), fetched_ms);
+
+        assert!(
+            fallback_inventory_on_error(Err(anyhow::anyhow!("service error")), epoch, &key_b)
+                .is_err()
+        );
+        assert!(
+            fallback_inventory_on_error(Err(anyhow::anyhow!("service error")), epoch + 1, &key_a)
+                .is_err()
+        );
+
+        let temp_path = std::env::temp_dir().join(format!(
+            "streamnook-inv-cache-test-{}.json",
+            Uuid::new_v4()
+        ));
+        let now_ms = Utc::now().timestamp_millis();
+        save_cached_inventory_to(&temp_path, &key_a, now_ms - 60_000, &sample_inventory(7));
+        let (from_disk, disk_at) = load_cached_inventory_from(&temp_path, &key_a, now_ms).unwrap();
+        assert_eq!(from_disk.total_campaigns, 7);
+        assert_eq!(disk_at.timestamp_millis(), now_ms - 60_000);
+        assert!(load_cached_inventory_from(&temp_path, &key_b, now_ms).is_none());
+        assert!(load_cached_inventory_from(
+            &temp_path,
+            &key_a,
+            now_ms + INVENTORY_CACHE_MAX_AGE_MS
+        )
+        .is_none());
+        let _ = std::fs::remove_file(&temp_path);
+
+        store_inventory_cache(
+            epoch,
+            &key_a,
+            now_ms - INVENTORY_CACHE_MAX_AGE_MS - 1,
+            &sample_inventory(5),
+        );
+        assert!(cached_inventory_snapshot_for(epoch, &key_a).is_none());
+
+        clear_inventory_cache();
+        assert!(
+            fallback_inventory_on_error(Err(anyhow::anyhow!("service error")), epoch, &key_a)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn needs_link_drop_is_blocked_from_auto_claim() {
+        let mut linked = sample_campaign_with_drop("d-linked", false);
+        let mut unlinked = sample_campaign_with_drop("d-unlinked", true);
+        let cached = Some((vec![linked.clone(), unlinked.clone()], Utc::now()));
+        assert!(!is_drop_blocked_by_link(&cached, "d-linked"));
+        assert!(is_drop_blocked_by_link(&cached, "d-unlinked"));
+        assert!(!is_drop_blocked_by_link(&None, "d-unlinked"));
+        linked.time_based_drops[0].needs_link = true;
+        unlinked.time_based_drops[0].needs_link = false;
+        let flipped = Some((vec![linked, unlinked], Utc::now()));
+        assert!(is_drop_blocked_by_link(&flipped, "d-linked"));
+        assert!(!is_drop_blocked_by_link(&flipped, "d-unlinked"));
+    }
+
+    fn sample_campaign_with_drop(drop_id: &str, needs_link: bool) -> DropCampaign {
+        DropCampaign {
+            id: format!("c-{drop_id}"),
+            name: "Sample".into(),
+            game_id: "g1".into(),
+            game_name: "Game".into(),
+            description: String::new(),
+            image_url: String::new(),
+            start_at: Utc::now(),
+            end_at: Utc::now(),
+            time_based_drops: vec![TimeBasedDrop {
+                id: drop_id.into(),
+                name: "Reward".into(),
+                required_minutes_watched: 30,
+                benefit_edges: Vec::new(),
+                progress: None,
+                is_collectible: true,
+                required_subs: 0,
+                required_days: 0,
+                random_of: None,
+                next_reward: None,
+                needs_earlier: false,
+                pool_rewards: Vec::new(),
+                obtains_container: false,
+                precondition_drops: Vec::new(),
+                holds_container: false,
+                needs_link,
+            }],
+            is_account_connected: !needs_link,
+            allowed_channels: Vec::new(),
+            is_acl_based: false,
+            details_url: None,
+            account_link: None,
+            separate_progress: false,
+            has_category: true,
+            category_ids: Vec::new(),
+            needs_link,
+            link_prompt: None,
+        }
     }
 }

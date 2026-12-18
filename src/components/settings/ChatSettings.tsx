@@ -1,10 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useSyncExternalStore } from 'react';
+import { isChatBackgroundFaint, subscribeTheme, themeVersion } from '../../themes';
+import { CHAT_BACKGROUND_FAINT_TAG_KEY } from '../../themes/chatBackgroundStrength';
 import { LiveChatPreview } from './LiveChatPreview';
 import { useRequestSettingsWide } from './settingsWide';
 import type { ChatSubpage } from './settingsTree';
 import { invoke } from '@tauri-apps/api/core';
 import { X } from 'lucide-react';
 import { useAppStore } from '../../stores/AppStore';
+import { VOTE_CARD_WAITS, voteCardWaits } from '../../utils/voteCards';
 import { useClientCapabilities } from '../../stores/clientCapabilitiesStore';
 import { usePlatformAccountStore } from '../../stores/platformAccountStore';
 import { useAccountRosterStore } from '../../stores/accountRosterStore';
@@ -15,28 +18,43 @@ import { useAccountRosterStore } from '../../stores/accountRosterStore';
 import { IS_MOBILE } from '../../utils/platform';
 import { setSettingsFields } from '../../utils/settingsFields';
 import { readHoverPauseConfig, RESUME_DELAYS_MS } from '../../utils/hoverPause';
+import { BATCH_DURATION_DESCRIPTION, batchDurationLabel } from '../../utils/batchDurationLabel';
+import { drawnMessageGap, normalizePaddingStyle, type ChatPaddingStyle } from '../../utils/chatLayoutUtils';
+import { CHAT_BACKGROUND_OPTIONS, normalizeChatBackground } from '../../utils/chatBackground';
 import { useSettingsFieldDraft } from './useSettingsFieldDraft';
 import PanelChannelList from '../plugins/PanelChannelList';
 import { Tooltip } from '../ui/Tooltip';
 import { Dropdown } from '../ui/Dropdown';
 import HighlightPhrasesSettings from './HighlightPhrasesSettings';
+import ChatProfilesSettings from './ChatProfilesSettings';
+import ChatTranslationSettings from './ChatTranslationSettings';
 import BuiltInHighlightsSettings from './BuiltInHighlightsSettings';
 import UserHighlightsSettings from './UserHighlightsSettings';
 import BadgeHighlightsSettings from './BadgeHighlightsSettings';
 import HighlightAppearanceSettings from './HighlightAppearanceSettings';
+import StreamNookHighlightsSettings from './StreamNookHighlightsSettings';
 import UserOverridesSettings from './UserOverridesSettings';
 import UserCommandsSettings from './UserCommandsSettings';
 import ChatBurstSettings from './ChatBurstSettings';
 import RemindersSettings from './RemindersSettings';
 import { SettingsSection, SettingsRow, SegmentedSelect, SwitchList } from './_primitives';
+import { useT, t as translate, type TranslateFn } from '../../i18n';
 import { useSettingReset } from './settingReset';
 import { Toggle } from '../ui/Toggle';
 import { usePhonePrefs } from '../../mobile/phonePrefs';
 import { sideChatMin } from '../../mobile/watch/sideChat';
 import { useNameColorAdjust } from '../../hooks/useNameColor';
 import { CURRENCY_OPTIONS } from '../../services/currencyService';
-import { EVENT_CATEGORIES, EVENT_TEMPLATE_EXAMPLES, PROVIDER_CATEGORY_LABELS, PROVIDER_EVENT_CATEGORIES } from '../overlay/overlayConfig';
-import type { ChatEventCategory, ChatEventSettings, CommandFilter, PauseOn } from '../../types';
+import { EVENT_TEMPLATE_EXAMPLES, EVENT_TEMPLATE_EXAMPLE_KEYS, PROVIDER_EVENT_CATEGORIES } from '../overlay/overlayConfig';
+import { eventCategoryLabel } from './eventCategoryLabel';
+import type {
+  ChatBackgroundStyle,
+  ChatEventCategory,
+  ChatEventSettings,
+  CommandFilter,
+  DefaultEmoteTab,
+  PauseOn,
+} from '../../types';
 import { MentionPinsBlock } from '../mentions/MentionPins';
 import { SAMPLE_PINS } from './pinSamples';
 import { Minus, Plus } from 'phosphor-react';
@@ -54,10 +72,13 @@ import type {
   ChatFilterSettings,
 } from '../../types';
 import { filterChannelKey } from '../../utils/chatFilters';
+import { sevenTvEmoteUrl } from '../../utils/staticEmoteUrl';
 import { Logger } from '../../utils/logger';
 import { parseKey } from '../../utils/providerKey';
 import { CHAT_PROVIDERS, PROVIDERS, type ProviderId } from '../../types/providers';
 import { ProviderMark } from '../ProviderLogo';
+import { ChatHeaderList, setChatHeaderHidden } from '../chat/ChatHeaderArrange';
+import { chatHeaderHidden } from '../chat/chatHeaderLayout';
 import EmoteProviderLogo from '../chat/EmoteProviderLogo';
 import streamNookMark from '../../assets/streamnook-logo-128.webp';
 import chatterinoLogo from '../../assets/chatterino-logo.svg';
@@ -69,6 +90,8 @@ import dankchatLogo from '../../assets/dankchat-logo.png';
 import limerinoLogo from '../../assets/limerino-logo.png';
 import jilchatLogo from '../../assets/jilchat-logo.png';
 import bchatLogo from '../../assets/bchat-logo.png';
+import badgehqLogo from '../../assets/badgehq-logo.png';
+import chatleeLogo from '../../assets/chatlee-logo.png';
 import { badgeFoldLimit } from '../../utils/badgeFold';
 import { BadgeOrderSettings } from './BadgeOrderSettings';
 import { resetBadgeVisibility, useBadgeOrderResetArrow } from './badgeOrderEditor';
@@ -95,12 +118,13 @@ const PIN_MAX_MAX = 25;
 const PIN_MAX_DEFAULT = 10;
 const PIN_MINUTES_DEFAULT = 1;
 
-const pinMinutesLabel = (m: number): string =>
-  m === PIN_UNTIL_CLOSED ? 'Until I close them' : m === 1 ? '1 minute' : `${m} minutes`;
+const pinMinutesLabel = (m: number, t: TranslateFn): string =>
+  m === PIN_UNTIL_CLOSED ? t('chat-settings-pin-until-closed') : t('chat-settings-pin-minutes', { count: m });
 
 /** The Most at once stepper: the number holds its own width, so 9 to 10 never
  *  moves the buttons. */
 function PinMaxStepper({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const t = useT();
   const btn =
     'rounded p-1 text-textSecondary transition-colors hover:bg-white/[0.06] hover:text-textPrimary disabled:cursor-not-allowed disabled:opacity-30';
   return (
@@ -110,7 +134,7 @@ function PinMaxStepper({ value, onChange }: { value: number; onChange: (v: numbe
         className={btn}
         disabled={value <= PIN_MAX_MIN}
         onClick={() => onChange(Math.max(PIN_MAX_MIN, value - 1))}
-        aria-label="Fewer pins at once"
+        aria-label={t('chat-settings-pins-fewer')}
       >
         <Minus size={13} />
       </button>
@@ -122,7 +146,7 @@ function PinMaxStepper({ value, onChange }: { value: number; onChange: (v: numbe
         className={btn}
         disabled={value >= PIN_MAX_MAX}
         onClick={() => onChange(Math.min(PIN_MAX_MAX, value + 1))}
-        aria-label="More pins at once"
+        aria-label={t('chat-settings-pins-more')}
       >
         <Plus size={13} />
       </button>
@@ -152,7 +176,7 @@ import { StyledChatName, type NameSeparator, type NameStyle } from '../chat/Styl
 import type { DeletedMessageStyle } from '../chat/deletedMessage';
 import type { EmoteWordsLook } from '../chat/emoteWords';
 import { BadgeFoldPreview, DeletedMessagePreview, EmoteWordsPreview, EventRowPreview, InboxButtonPreview, MentionPreview, MentionRowPreview, MessageLayoutPreview, RedemptionRowPreview, RoomModesPreview, SettingPreview } from './ChatPreview';
-import { DropsChatBarView, PREVIEW_LINE as DROPS_PREVIEW_LINE } from '../chat/DropsChatBar';
+import { DropsChatBarView, previewLine as dropsPreviewLine } from '../chat/DropsChatBar';
 import { ProfilePicturePreview } from './ProfilePicturePreview';
 import {
   DEFAULT_PROFILE_PICTURE_ANIMATION,
@@ -203,6 +227,7 @@ const NamePrefixPreview = ({
   nameStyle: NameStyle;
   accentSource: 'user' | 'theme';
 }) => {
+  const t = useT();
   const currentUser = useAppStore((s) => s.currentUser);
   const paintShadowMode = useAppStore((s) => s.settings.cosmetics?.paint_shadows) ?? 'all';
   const adjustPreviewColor = useNameColorAdjust();
@@ -244,19 +269,19 @@ const NamePrefixPreview = ({
         accentColor={accentColor}
       />
       <span className="text-textPrimary/90" style={{ fontWeight: 'var(--chat-body-weight, 300)' }}>
-        {' '}gg that was clean
+        {' '}{t('chat-settings-name-preview-sample')}
       </span>
     </div>
   );
 };
 
 // Discrete hover-preview sizes (px height of the enlarged card). 'Medium' is
-// the default and sits one step above the original fixed 64px preview.
+// the default.
 const HOVER_SIZE_OPTIONS = [
-  { value: 'sm', label: 'Small', px: 64 },
-  { value: 'md', label: 'Medium', px: 96 },
-  { value: 'lg', label: 'Large', px: 128 },
-  { value: 'xl', label: 'Huge', px: 160 },
+  { value: 'sm', labelKey: 'settings-opt-small', px: 64 },
+  { value: 'md', labelKey: 'settings-opt-medium', px: 96 },
+  { value: 'lg', labelKey: 'settings-opt-large', px: 128 },
+  { value: 'xl', labelKey: 'settings-opt-huge', px: 160 },
 ] as const;
 
 type HoverSizeKey = (typeof HOVER_SIZE_OPTIONS)[number]['value'];
@@ -267,19 +292,19 @@ type HoverSizeKey = (typeof HOVER_SIZE_OPTIONS)[number]['value'];
 const ENTRANCE_FALLBACK = IS_MOBILE ? 'slide' : 'none';
 const DELETED_FALLBACK = IS_MOBILE ? 'italic' : 'strikethrough';
 
-const EMOTE_WORDS_OPTIONS: { value: EmoteWordsLook; label: string }[] = [
-  { value: 'off', label: 'Off' },
-  { value: 'under', label: 'Under' },
-  { value: 'after', label: 'After' },
-  { value: 'chips', label: 'Chips' },
+const EMOTE_WORDS_OPTIONS: { value: EmoteWordsLook; labelKey: string }[] = [
+  { value: 'off', labelKey: 'settings-opt-off' },
+  { value: 'under', labelKey: 'settings-opt-under' },
+  { value: 'after', labelKey: 'settings-opt-after' },
+  { value: 'chips', labelKey: 'settings-opt-chips' },
 ];
 
-const DELETED_STYLE_OPTIONS: { value: DeletedMessageStyle; label: string }[] = [
-  { value: 'strikethrough', label: 'Strikethrough' },
-  { value: 'dimmed', label: 'Dimmed' },
-  { value: 'italic', label: 'Italic' },
-  { value: 'keep', label: 'Keep' },
-  { value: 'hidden', label: 'Hidden' },
+const DELETED_STYLE_OPTIONS: { value: DeletedMessageStyle; labelKey: string }[] = [
+  { value: 'strikethrough', labelKey: 'settings-opt-strikethrough' },
+  { value: 'dimmed', labelKey: 'settings-opt-dimmed' },
+  { value: 'italic', labelKey: 'settings-opt-italic' },
+  { value: 'keep', labelKey: 'settings-opt-keep' },
+  { value: 'hidden', labelKey: 'settings-opt-hidden' },
 ];
 
 // A widely-recognized 7TV emote used purely as the live sample so the preview
@@ -287,14 +312,12 @@ const DELETED_STYLE_OPTIONS: { value: DeletedMessageStyle; label: string }[] = [
 const SAMPLE_EMOTE_ID = '01GA29CZ2R000C36HNE7Z0DQXD';
 const SAMPLE_EMOTE_NAME = 'KEKW';
 
-// Live, hoverable demo of the emote hover preview. The inline emote renders at
-// the user's chosen Emote Size (emoteScale); hovering it pops the real hover
-// card sized to hoverSize, so the row reflects both settings as they change.
 const EmoteHoverDemo = ({ hoverSize, emoteScale }: { hoverSize: number; emoteScale: number }) => {
+  const t = useT();
   const previewCard = (
     <div className="flex flex-col items-center gap-1.5 py-0.5">
       <img
-        src={`https://cdn.7tv.app/emote/${SAMPLE_EMOTE_ID}/4x.avif`}
+        src={sevenTvEmoteUrl(SAMPLE_EMOTE_ID, '4x')}
         alt={SAMPLE_EMOTE_NAME}
         className="w-auto object-contain mx-auto drop-shadow-md"
         style={{ height: hoverSize, maxWidth: hoverSize * 2 }}
@@ -306,11 +329,11 @@ const EmoteHoverDemo = ({ hoverSize, emoteScale }: { hoverSize: number; emoteSca
   );
   return (
     <div className="flex items-center justify-center gap-2 rounded-lg border border-white/5 bg-black/20 px-4 py-3">
-      <span className="select-none text-[12px] text-textSecondary">Hover the emote</span>
+      <span className="select-none text-[12px] text-textSecondary">{t('chat-settings-hover-the-emote')}</span>
       <span className="select-none text-[12px] text-textMuted">&rarr;</span>
       <Tooltip content={previewCard} side="top">
         <img
-          src={`https://cdn.7tv.app/emote/${SAMPLE_EMOTE_ID}/2x.avif`}
+          src={sevenTvEmoteUrl(SAMPLE_EMOTE_ID, '2x')}
           alt={SAMPLE_EMOTE_NAME}
           className="inline-block w-auto cursor-pointer align-middle transition-transform hover:scale-110"
           style={{ height: `calc(1.75rem * ${emoteScale})` }}
@@ -329,7 +352,7 @@ async function editSettingsList(path: string, edit: Record<string, unknown>): Pr
     await invoke('edit_settings_list', { path, edit });
     return true;
   } catch (err) {
-    useAppStore.getState().addToast(typeof err === 'string' ? err : 'Could not save that change.', 'error');
+    useAppStore.getState().addToast(typeof err === 'string' ? err : translate('chat-settings-save-failed'), 'error');
     return false;
   }
 }
@@ -340,6 +363,7 @@ async function editSettingsList(path: string, edit: Record<string, unknown>): Pr
 // its host, so a pasted URL becomes a clean registrable host, and refuses text
 // that is not a site.
 const TrustedSourcesEditor = ({ domains }: { domains: string[] }) => {
+  const t = useT();
   const [input, setInput] = useState('');
   const pending = input.trim();
 
@@ -354,7 +378,7 @@ const TrustedSourcesEditor = ({ domains }: { domains: string[] }) => {
 
   return (
     <div className="space-y-3">
-      <label className="block text-[11px] text-textSecondary">Site to trust</label>
+      <label className="block text-[11px] text-textSecondary">{t('chat-settings-trust-site-label')}</label>
       <div className="flex items-center gap-2">
         <input
           type="text"
@@ -366,7 +390,7 @@ const TrustedSourcesEditor = ({ domains }: { domains: string[] }) => {
               void add();
             }
           }}
-          placeholder="example.com"
+          placeholder={t('chat-settings-trust-site-placeholder')}
           className="glass-input min-w-0 flex-1 rounded-lg px-3 py-2 text-sm text-textPrimary placeholder:text-textMuted"
         />
         <button
@@ -374,7 +398,7 @@ const TrustedSourcesEditor = ({ domains }: { domains: string[] }) => {
           disabled={!pending}
           className="flex-shrink-0 rounded-lg bg-accent/15 px-3.5 py-2 text-sm font-medium text-accent transition-colors hover:bg-accent/25 disabled:cursor-not-allowed disabled:opacity-40"
         >
-          Add
+          {t('common-add')}
         </button>
       </div>
       {domains.length > 0 ? (
@@ -387,7 +411,7 @@ const TrustedSourcesEditor = ({ domains }: { domains: string[] }) => {
               {host}
               <button
                 onClick={() => remove(host)}
-                aria-label={`Stop trusting ${host}`}
+                aria-label={t('chat-settings-trust-site-remove', { host })}
                 className="flex h-4 w-4 items-center justify-center rounded-full text-textSecondary transition-colors hover:bg-white/10 hover:text-textPrimary"
               >
                 <X size={12} />
@@ -397,19 +421,13 @@ const TrustedSourcesEditor = ({ domains }: { domains: string[] }) => {
         </div>
       ) : (
         <p className="text-[12px] leading-relaxed text-textMuted">
-          No custom sites trusted yet. Popular sites (YouTube, Twitch, Discord, Steam,
-          Spotify, imgur, Tenor, and more) already expand by default.
+          {t('chat-settings-trust-site-empty')}
         </p>
       )}
     </div>
   );
 };
 
-// `hidePlacement` drops the Chat Placement section — it positions the MAIN app's
-// chat (left/right/bottom/hidden), which is meaningless in the MultiChat window's
-// own settings.
-// Small add/remove name list for the chat filters. Mirrors the overlay's
-// blocklist editor: type a name, Enter or Add commits it; chips remove.
 const HiddenNameEditor = ({
   names,
   onAdd,
@@ -419,6 +437,7 @@ const HiddenNameEditor = ({
   onAdd: (name: string) => void;
   onRemove: (name: string) => void;
 }) => {
+  const t = useT();
   const [val, setVal] = useState('');
   const add = () => {
     const n = val.trim();
@@ -429,20 +448,20 @@ const HiddenNameEditor = ({
   };
   return (
     <div className="flex flex-col gap-2 w-full max-w-sm">
-      <label className="block text-[11px] text-textSecondary">Username to hide</label>
+      <label className="block text-[11px] text-textSecondary">{t('chat-settings-hide-name-label')}</label>
       <div className="flex gap-2">
         <input
           value={val}
           onChange={(e) => setVal(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') add(); }}
-          placeholder="Type a username"
+          placeholder={t('chat-settings-hide-name-placeholder')}
           className="flex-1 bg-surface border border-borderSubtle rounded px-2.5 py-1.5 text-sm text-textPrimary placeholder:text-textMuted focus:outline-none focus:border-accent"
         />
         <button
           onClick={add}
           className="px-3 py-1.5 text-sm rounded bg-surface hover:bg-surface-hover text-textPrimary border border-borderSubtle"
         >
-          Add
+          {t('common-add')}
         </button>
       </div>
       {names.length > 0 && (
@@ -450,7 +469,7 @@ const HiddenNameEditor = ({
           {names.map((n) => (
             <span key={n} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface text-xs text-textPrimary">
               {n}
-              <button aria-label={`Unhide ${n}`} className="text-textSecondary hover:text-error" onClick={() => onRemove(n)}>×</button>
+              <button aria-label={t('chat-settings-hide-name-remove', { name: n })} className="text-textSecondary hover:text-error" onClick={() => onRemove(n)}>×</button>
             </span>
           ))}
         </div>
@@ -461,7 +480,6 @@ const HiddenNameEditor = ({
 
 const PROVIDER_LABELS: Record<string, string> = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok' };
 
-/** The chat clients' own icons, bundled like the Badges gallery's. */
 const SERVICE_ICONS: Record<string, string> = {
   streamnook: streamNookMark,
   chatterino: chatterinoLogo,
@@ -474,6 +492,8 @@ const SERVICE_ICONS: Record<string, string> = {
   chatsen: chatsenLogo,
   chatty: chattyLogo,
   dankchat: dankchatLogo,
+  badgehq: badgehqLogo,
+  chatlee: chatleeLogo,
 };
 
 /** A badge service's or emote provider's mark, drawn beside its name. The
@@ -507,7 +527,6 @@ function replySoundChoice(cd: { reply_sound?: string; mention_sound_replies?: bo
   return cd.mention_sound_replies === false ? 'none' : 'same';
 }
 
-/** Hover pause's "Resume after" choices: 0.25s, 0.5s, 0.75s, 1s, 2.5s, 5s. */
 const RESUME_AFTER_OPTIONS = RESUME_DELAYS_MS.map((ms) => ({ value: String(ms), label: `${ms / 1000}s` }));
 
 const ChatSettings = ({
@@ -518,6 +537,7 @@ const ChatSettings = ({
   page?: ChatSubpage;
 } = {}) => {
   const show = (subpage: ChatSubpage) => !page || page === subpage;
+  const t = useT();
   const livePreview = !IS_MOBILE && !hidePlacement;
   useRequestSettingsWide(livePreview);
   const settings = useAppStore((s) => s.settings);
@@ -526,10 +546,8 @@ const ChatSettings = ({
   // The account's smiley set lives on Twitch, not in Settings: no reset arrow,
   // and the row is drawn only when Rust has the account's set (the view).
   const smiley = useSmileyStyle();
-  // Phone-shell preferences (see mobile/phonePrefs.ts); only read on the phone.
   const mentionHaptic = usePhonePrefs((s) => s.mentionHaptic);
   const setMentionHaptic = usePhonePrefs((s) => s.setMentionHaptic);
-  // Chat events (how event rows look and read) and command hiding.
   const chatEvents = settings.chat_events ?? {};
   const setEvents = (patch: Partial<ChatEventSettings>) =>
     updateSettings({ ...settings, chat_events: { ...settings.chat_events, ...patch } });
@@ -544,15 +562,23 @@ const ChatSettings = ({
   // group, which a popout's stale copy would write back): what the viewer just
   // chose shows until that write is answered.
   const hoverPauseDraft = useSettingsFieldDraft<PauseOn>('chat_render.pause_on');
+  const hoverHoldDraft = useSettingsFieldDraft<boolean>('chat_render.pause_hold_while_hovered');
   const resumeAfterDraft = useSettingsFieldDraft<number>('chat_render.pause_resume_ms');
   const smoothDraft = useSettingsFieldDraft<boolean>('chat_render.smooth_scroll_on_resume');
   const scrollbackDraft = useSettingsFieldDraft<number>('chat_render.message_buffer_cap');
+  const batchDurationDraft = useSettingsFieldDraft<number>('chat_render.batch_duration_ms');
   const hoverCfg = readHoverPauseConfig(settings.chat_render);
   const hoverOn = (hoverPauseDraft.draft ?? hoverCfg.mode) === 'hover';
+  const hoverHold = hoverHoldDraft.draft ?? hoverCfg.holdWhileHovered;
   const resumeAfter = resumeAfterDraft.draft ?? hoverCfg.resumeMs;
   const smoothOn = smoothDraft.draft ?? settings.chat_render?.smooth_scroll_on_resume ?? true;
   const scrollbackMax = IS_MOBILE ? 300 : 1000;
   const scrollback = Math.min(scrollbackMax, scrollbackDraft.draft ?? settings.chat_render?.message_buffer_cap ?? 100);
+  const rawBatchDurationMs = batchDurationDraft.draft ?? settings.chat_render?.batch_duration_ms ?? 0;
+  const batchDurationMs = Number.isFinite(rawBatchDurationMs)
+    ? Math.max(0, Math.min(1000, Math.round(rawBatchDurationMs)))
+    : 0;
+  const batchLabel = batchDurationLabel(batchDurationMs, t);
   // Twitch's roster row says true on every build; before the roster answers it
   // is assumed, so the Twitch line never blinks in.
   const twitchWatch = useAccountRosterStore((s) => s.roster?.main.find((a) => a.id === 'twitch')?.can_watch ?? true);
@@ -580,6 +606,9 @@ const ChatSettings = ({
   const [deletedHover, setDeletedHover] = useState<DeletedMessageStyle | null>(null);
   const [emoteWordsHover, setEmoteWordsHover] = useState<EmoteWordsLook | null>(null);
   const [entranceHover, setEntranceHover] = useState<'none' | 'fade' | 'slide' | 'rise' | null>(null);
+  const [paddingStyleHover, setPaddingStyleHover] = useState<ChatPaddingStyle | null>(null);
+  const [backgroundHover, setBackgroundHover] = useState<ChatBackgroundStyle | null>(null);
+  useSyncExternalStore(subscribeTheme, themeVersion, themeVersion);
   // Hovering a mention-style option previews it before it is chosen.
   const [mentionHover, setMentionHover] = useState<Partial<MentionLook>>({});
   const hoverMention = <K extends keyof MentionLook>(key: K) => (value: MentionLook[K] | null) =>
@@ -589,7 +618,7 @@ const ChatSettings = ({
       else next[key] = value;
       return next;
     });
-  const mentionSoundOptions = useSoundOptions({ noneLabel: 'No sound' });
+  const mentionSoundOptions = useSoundOptions({ noneLabel: t('chat-settings-no-sound') });
   const soundOptions = useSoundOptions();
   const [eventStyleHover, setEventStyleHover] = useState<'cards' | 'outline' | 'plain' | null>(null);
   const [redemptionStyleHover, setRedemptionStyleHover] = useState<'gradient' | 'solid' | 'edge' | null>(null);
@@ -622,10 +651,17 @@ const ChatSettings = ({
     void editSettingsList('chat_filters.command_filters', { op: 'remove', index });
 
   const stored = settings.chat_design;
+  const backgroundOptions = CHAT_BACKGROUND_OPTIONS.map((option) => ({
+    value: option.value,
+    label: t(option.labelKey),
+    note: option.value !== 'default' && isChatBackgroundFaint(option.value) ? t(CHAT_BACKGROUND_FAINT_TAG_KEY) : undefined,
+  }));
   const cd = {
     show_dividers: stored?.show_dividers ?? true,
     alternating_backgrounds: stored?.alternating_backgrounds ?? false,
+    chat_background: normalizeChatBackground(stored?.chat_background),
     message_spacing: stored?.message_spacing ?? 8,
+    padding_style: normalizePaddingStyle(stored?.padding_style),
     font_size: stored?.font_size ?? 14,
     activity_font_size: stored?.activity_font_size ?? 14,
     font_weight: stored?.font_weight ?? 400,
@@ -663,6 +699,7 @@ const ChatSettings = ({
     emote_words_scale: stored?.emote_words_scale ?? 1,
     ffz_emote_effects: stored?.ffz_emote_effects ?? true,
     bttv_emote_modifiers: stored?.bttv_emote_modifiers ?? true,
+    show_emote_modifier_text: stored?.show_emote_modifier_text ?? false,
     giant_emotes: stored?.giant_emotes ?? true,
     user_card_opens_messages: stored?.user_card_opens_messages ?? false,
     seventv_emote_notices: stored?.seventv_emote_notices ?? true,
@@ -672,8 +709,9 @@ const ChatSettings = ({
     link_preview_trusted_domains: stored?.link_preview_trusted_domains ?? [],
     pinned_collapsed_style: stored?.pinned_collapsed_style ?? 'bar',
     pinned_start_collapsed: stored?.pinned_start_collapsed ?? true,
-    polls_start_collapsed: stored?.polls_start_collapsed ?? false,
-    predictions_start_collapsed: stored?.predictions_start_collapsed ?? false,
+    polls_start_collapsed: voteCardWaits(stored, 'polls'),
+    predictions_start_collapsed: voteCardWaits(stored, 'predictions'),
+    show_hype_train: stored?.show_hype_train ?? true,
     hype_confetti: stored?.hype_confetti ?? true,
     confetti_auto_clear: stored?.confetti_auto_clear ?? false,
     confetti_clear_seconds: stored?.confetti_clear_seconds ?? CONFETTI_CLEAR_DEFAULT_S,
@@ -690,6 +728,7 @@ const ChatSettings = ({
     message_entrance: (stored?.message_entrance ?? ENTRANCE_FALLBACK) as 'none' | 'fade' | 'slide' | 'rise',
     emoji_style: (stored?.emoji_style ?? 'apple') as 'system' | 'apple' | 'google' | 'twitter' | 'facebook',
     show_personal_emotes: stored?.show_personal_emotes ?? true,
+    blur_unlisted_7tv_emotes: stored?.blur_unlisted_7tv_emotes ?? false,
     giant_emote_align: (stored?.giant_emote_align ?? 'center') as 'left' | 'center' | 'right' | 'inline',
     show_avatars: stored?.show_avatars ?? true,
     show_at_sign: stored?.show_at_sign ?? false,
@@ -752,7 +791,6 @@ const ChatSettings = ({
       channelKey: scope === 'global' ? null : filterChannelKey(scope.provider, scope.channel),
       hidden,
     }).catch((err) => Logger.warn('[ChatSettings] set_chat_user_hidden failed:', err));
-  // Per-channel entries flattened for display: [channelKey, label, names].
   const perChannelHidden = Object.entries(cfs?.per_channel ?? {})
     .map(([key, names]) => {
       const pk = parseKey(key);
@@ -768,11 +806,13 @@ const ChatSettings = ({
       user_card: { ...settings.user_card, ...patch },
     });
 
-  const setInput = (patch: Partial<NonNullable<typeof settings.chat_input>>) =>
+  const setInput = (patch: Partial<NonNullable<typeof settings.chat_input>>) => {
+    const latest = useAppStore.getState().settings;
     updateSettings({
-      ...settings,
-      chat_input: { ...settings.chat_input, ...patch },
+      ...latest,
+      chat_input: { ...latest.chat_input, ...patch },
     });
+  };
   // Beside the name on the desktop; full width under it on the phone, like the
   // phone's other choices, so it lines up with the Show gains line under it.
   const walletChoice = (
@@ -788,13 +828,13 @@ const ChatSettings = ({
       options={
         IS_MOBILE
           ? [
-              { value: 'always', label: 'Always' },
-              { value: 'hidden', label: 'Hidden' },
+              { value: 'always', label: t('settings-opt-always') },
+              { value: 'hidden', label: t('settings-opt-hidden') },
             ]
           : [
-              { value: 'always', label: 'Always' },
-              { value: 'hover', label: 'On hover' },
-              { value: 'hidden', label: 'Hidden' },
+              { value: 'always', label: t('settings-opt-always') },
+              { value: 'hover', label: t('settings-opt-on-hover') },
+              { value: 'hidden', label: t('settings-opt-hidden') },
             ]
       }
     />
@@ -871,7 +911,7 @@ const ChatSettings = ({
               <SwitchList
                 items={(PROVIDER_EVENT_CATEGORIES[provider] ?? []).map((cat) => ({
                   id: `${provider}:${cat}`,
-                  label: PROVIDER_CATEGORY_LABELS[provider]?.[cat] ?? EVENT_CATEGORIES.find((c) => c.id === cat)?.label ?? cat,
+                  label: eventCategoryLabel(t, cat, provider),
                 }))}
                 isOn={(key) => !hiddenEvents.includes(key)}
                 onToggle={toggleHiddenEvent}
@@ -919,7 +959,7 @@ const ChatSettings = ({
                 <ColorSwatch
                   value={chatEvents.event_outline_color || '#9147ff'}
                   onChange={(color) => setEvents({ event_outline_color: color })}
-                  tooltip="Outline color"
+                  tooltip={t('chat-settings-outline-color')}
                 />
               }
             />
@@ -938,12 +978,12 @@ const ChatSettings = ({
           onChange={(event_animation) => setEvents({ event_animation })}
           onPreview={setGlintHover}
           className="w-full"
-          ariaLabel="Event glint"
+          ariaLabel={t('chat-settings-event-glint')}
           options={[
-            { value: 'none', label: 'None' },
-            { value: 'sheen', label: 'Sheen' },
-            { value: 'pulse', label: 'Pulse' },
-            { value: 'chase', label: 'Chase' },
+            { value: 'none', label: t('common-none') },
+            { value: 'sheen', label: t('chat-settings-glint-sheen') },
+            { value: 'pulse', label: t('chat-settings-glint-pulse') },
+            { value: 'chase', label: t('chat-settings-glint-chase') },
           ]}
         />
         {(chatEvents.event_animation ?? 'none') !== 'none' && (
@@ -984,15 +1024,15 @@ const ChatSettings = ({
         help="Tokens: {username} {tier} {months} {years} {streak} {recipient} {count} {bits} {viewers} {channel} {platform} {time} {default}. Leave a box empty to keep the platform's wording."
       >
         <div className="flex flex-col gap-2 w-full">
-          {(['subscription', 'gift', 'cheer', 'milestone'] as ChatEventCategory[]).map((cat) => (
+          {(['subscription', 'gift', 'cheer', 'milestone', 'legendary'] as ChatEventCategory[]).map((cat) => (
             <label key={cat} className="flex flex-col gap-1">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-textMuted">
-                {EVENT_CATEGORIES.find((c) => c.id === cat)?.label ?? cat}
+                {eventCategoryLabel(t, cat)}
               </span>
               <input
                 type="text"
                 value={chatEvents.event_templates?.[cat] ?? ''}
-                placeholder={EVENT_TEMPLATE_EXAMPLES[cat]}
+                placeholder={t.or(EVENT_TEMPLATE_EXAMPLE_KEYS[cat], EVENT_TEMPLATE_EXAMPLES[cat])}
                 maxLength={200}
                 onChange={(e) =>
                   setEvents({ event_templates: { ...chatEvents.event_templates, [cat]: e.target.value } })
@@ -1092,7 +1132,7 @@ const ChatSettings = ({
         <ColorSwatch
           value={chatEvents.redemption_color || '#6bffc0'}
           onChange={(color) => setEvents({ redemption_color: color })}
-          tooltip="Redemption color"
+          tooltip={t('chat-settings-redemption-color')}
         />
       </SettingsRow>
     </SettingsSection>
@@ -1230,7 +1270,7 @@ const ChatSettings = ({
               min={0}
               max={100}
               step={5}
-              label="Full screen chat background"
+              label={t('chat-settings-fullscreen-background')}
               format={(v) => `${v}%`}
               onChange={(opacity) =>
                 updateSettings({ ...settings, fullscreen_chat: { ...settings.fullscreen_chat, opacity } })
@@ -1249,7 +1289,7 @@ const ChatSettings = ({
               min={sideChatMin(IS_MOBILE)}
               max={640}
               step={20}
-              label="Full screen chat width"
+              label={t('chat-settings-fullscreen-width')}
               format={(v) => `${v}px`}
               onChange={(width) =>
                 updateSettings({ ...settings, fullscreen_chat: { ...settings.fullscreen_chat, width } })
@@ -1359,7 +1399,7 @@ const ChatSettings = ({
                       min={0}
                       max={100}
                       step={5}
-                      label="Landscape chat background"
+                      label={t('chat-settings-landscape-background')}
                       format={(v) => `${v}%`}
                       onChange={(opacity) =>
                         updateSettings({ ...settings, fullscreen_chat: { ...settings.fullscreen_chat, opacity } })
@@ -1377,7 +1417,7 @@ const ChatSettings = ({
                     min={sideChatMin(IS_MOBILE)}
                     max={480}
                     step={20}
-                    label="Landscape chat width"
+                    label={t('chat-settings-landscape-width')}
                     format={(v) => `${v}px`}
                     onChange={(width) =>
                       updateSettings({ ...settings, fullscreen_chat: { ...settings.fullscreen_chat, width } })
@@ -1464,7 +1504,7 @@ const ChatSettings = ({
                         <label key={p} className="flex items-center gap-1.5 text-[12px] text-textSecondary">
                           <Toggle
                             enabled={settings.chat_blend?.platforms?.[p] !== false}
-                            ariaLabel={`Include ${PROVIDERS[p].label} in combined chat`}
+                            ariaLabel={t('chat-settings-include-in-combined', { name: PROVIDERS[p].label })}
                             onChange={() =>
                               setBlend({
                                 platforms: {
@@ -1494,7 +1534,7 @@ const ChatSettings = ({
           // The phone names the platform with its mark, as the iPhone page does;
           // the desktop's section strip and search keep the written name.
           logo={IS_MOBILE ? <ProviderMark provider="youtube" size={14} /> : undefined}
-          shownLabel={IS_MOBILE ? 'Chat' : undefined}
+          shownLabel={IS_MOBILE ? t('settings-group-chat') : undefined}
           description="Settings that only apply to YouTube chat: which of its two feeds you read, and how Super Chat amounts show."
         >
           <SettingsRow
@@ -1522,8 +1562,8 @@ const ChatSettings = ({
               value={chatEvents.superchat_currency ?? ''}
               onChange={(superchat_currency) => setEvents({ superchat_currency })}
               className="w-full"
-              ariaLabel="Super Chat currency"
-              options={[{ value: '', label: 'As sent' }, ...CURRENCY_OPTIONS.map((c) => ({ value: c, label: c }))]}
+              ariaLabel={t('chat-settings-superchat-currency')}
+              options={[{ value: '', label: t('chat-settings-currency-as-sent') }, ...CURRENCY_OPTIONS.map((c) => ({ value: c, label: c }))]}
             />
           </SettingsRow>
         </SettingsSection>
@@ -1550,12 +1590,12 @@ const ChatSettings = ({
             <SubControls>
               <SubControl
                 title="Collapsed"
-                onReset={resetFor(['chat_design.polls_start_collapsed', false])}
+                onReset={resetFor(['chat_design.polls_start_collapsed', VOTE_CARD_WAITS])}
                 control={
                   <Toggle
-                    enabled={cd.polls_start_collapsed ?? false}
+                    enabled={cd.polls_start_collapsed}
                     onChange={() =>
-                      setDesign({ polls_start_collapsed: !(cd.polls_start_collapsed ?? false) })
+                      setDesign({ polls_start_collapsed: !cd.polls_start_collapsed })
                     }
                   />
                 }
@@ -1582,12 +1622,12 @@ const ChatSettings = ({
             <SubControls>
               <SubControl
                 title="Collapsed"
-                onReset={resetFor(['chat_design.predictions_start_collapsed', false])}
+                onReset={resetFor(['chat_design.predictions_start_collapsed', VOTE_CARD_WAITS])}
                 control={
                   <Toggle
-                    enabled={cd.predictions_start_collapsed ?? false}
+                    enabled={cd.predictions_start_collapsed}
                     onChange={() =>
-                      setDesign({ predictions_start_collapsed: !(cd.predictions_start_collapsed ?? false) })
+                      setDesign({ predictions_start_collapsed: !cd.predictions_start_collapsed })
                     }
                   />
                 }
@@ -1642,6 +1682,19 @@ const ChatSettings = ({
         description="The bar at the top of chat while a channel's hype train runs, and the confetti when it levels up."
       >
         <SettingsRow
+          title="Hype Train bar"
+          onReset={resetFor(['chat_design.show_hype_train', true])}
+          description="Show the hype train progress bar at the top of chat while a hype train runs."
+          control={
+            <Toggle
+              enabled={cd.show_hype_train}
+              onChange={() => setDesign({ show_hype_train: !cd.show_hype_train })}
+            />
+          }
+        />
+        {cd.show_hype_train && (
+        <>
+        <SettingsRow
           title="Level-up confetti"
           onReset={resetFor(['chat_design.hype_confetti', true])}
           description="Throws confetti down chat whenever a hype train levels up. Turn off to disable confetti altogether."
@@ -1675,8 +1728,8 @@ const ChatSettings = ({
                     value={cd.confetti_clear_seconds ?? CONFETTI_CLEAR_DEFAULT_S}
                     min={CONFETTI_CLEAR_MIN_S}
                     max={CONFETTI_CLEAR_MAX_S}
-                    label="Seconds confetti rests before it fades"
-                    format={(v) => (v === 0 ? '0s (no landing)' : `${v}s`)}
+                    label={t('chat-settings-confetti-rest')}
+                    format={(v) => (v === 0 ? t('chat-settings-confetti-no-landing') : `${v}s`)}
                     onChange={(confetti_clear_seconds) => setDesign({ confetti_clear_seconds })}
                   />
                 }
@@ -1684,6 +1737,8 @@ const ChatSettings = ({
             </SubControls>
           )}
         </SettingsRow>
+        )}
+        </>
         )}
       </SettingsSection>
 
@@ -1720,7 +1775,7 @@ const ChatSettings = ({
           title="Collapsed"
           onReset={resetFor(['chat_design.pinned_start_collapsed', true])}
           description="Shows the pinned message as a compact one-line bar when you enter a channel."
-          help={`${IS_MOBILE ? 'Tap' : 'Click'} the bar to expand it. Turn this off to always open pins fully expanded. Style shrinks any collapsed pin to a thin bar showing the sender and the start of the message, or hides it completely: Hidden keeps it out of chat until you open it from ${IS_MOBILE ? 'the chat menu' : 'the pin in the chat header'}.`}
+          help={t(IS_MOBILE ? 'chat-settings-pinned-collapsed-help-mobile' : 'chat-settings-pinned-collapsed-help')}
           control={
             <Toggle
               enabled={cd.pinned_start_collapsed ?? true}
@@ -1758,7 +1813,14 @@ const ChatSettings = ({
             this; the drawn samples stay for the phone and the chat-only window. */}
         {!livePreview && (
           <div className="pt-3">
-            <MessageLayoutPreview design={cd} entrance={entranceHover ?? cd.message_entrance} />
+            <MessageLayoutPreview
+              design={{
+                ...cd,
+                padding_style: paddingStyleHover ?? cd.padding_style,
+                chat_background: backgroundHover ?? cd.chat_background,
+              }}
+              entrance={entranceHover ?? cd.message_entrance}
+            />
           </div>
         )}
 
@@ -1787,7 +1849,22 @@ const ChatSettings = ({
         />
 
         <SettingsRow
-          title={`Spacing: ${cd.message_spacing ?? 8}px`}
+          title="Chat background"
+          onReset={resetFor(['chat_design.chat_background', 'default'])}
+          description="Adds a subtle theme-matched pattern or glow behind chat messages."
+        >
+          <Dropdown<ChatBackgroundStyle>
+            value={cd.chat_background}
+            onChange={(chat_background) => setDesign({ chat_background })}
+            onPreview={setBackgroundHover}
+            className="w-full"
+            ariaLabel={t('settings-row-chat-background')}
+            options={backgroundOptions}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title={`Spacing: ${drawnMessageGap(cd.message_spacing ?? 8, cd.padding_style)}px`}
           onReset={resetFor(['chat_design.message_spacing', 8])}
           description="Blank space between messages; more room means fewer messages on screen."
         >
@@ -1799,6 +1876,24 @@ const ChatSettings = ({
             value={cd.message_spacing ?? 8}
             onChange={(e) => setDesign({ message_spacing: parseInt(e.target.value) })}
             className="w-full accent-accent cursor-pointer"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="Padding style"
+          onReset={resetFor(['chat_design.padding_style', 'cozy'])}
+          description="How much room each message gets. Cozy is the default, Compact fits more lines on screen, and Twitch has wider sides."
+        >
+          <SegmentedSelect<ChatPaddingStyle>
+            fullWidth={IS_MOBILE}
+            value={cd.padding_style}
+            onChange={(padding_style) => setDesign({ padding_style })}
+            onPreview={setPaddingStyleHover}
+            options={[
+              { value: 'cozy', label: 'Cozy' },
+              { value: 'compact', label: 'Compact' },
+              { value: 'twitch', label: 'Twitch' },
+            ]}
           />
         </SettingsRow>
 
@@ -1852,13 +1947,13 @@ const ChatSettings = ({
             value={cd.font_weight ?? 400}
             onChange={(v) => setDesign({ font_weight: v })}
             className="w-full"
-            ariaLabel="Font weight"
+            ariaLabel={t('chat-settings-font-weight')}
             options={[
-              { value: 300, label: 'Light (300)' },
-              { value: 400, label: 'Normal (400)' },
-              { value: 500, label: 'Medium (500)' },
-              { value: 600, label: 'Semi-Bold (600)' },
-              { value: 700, label: 'Bold (700)' },
+              { value: 300, label: t.or('settings-opt-light-300', 'Light (300)') },
+              { value: 400, label: t.or('settings-opt-normal-400', 'Normal (400)') },
+              { value: 500, label: t.or('settings-opt-medium-500', 'Medium (500)') },
+              { value: 600, label: t.or('settings-opt-semi-bold-600', 'Semi-Bold (600)') },
+              { value: 700, label: t.or('settings-opt-bold-700', 'Bold (700)') },
             ]}
           />
         </SettingsRow>
@@ -1985,7 +2080,7 @@ const ChatSettings = ({
         description="How chatter names, badges, 7TV paints and atmospheres look."
       >
         {!livePreview && (
-          <SettingPreview caption="how your name looks in chat">
+          <SettingPreview caption={t('chat-settings-name-preview-caption')}>
             <NamePrefixPreview
               separator={cd.username_separator ?? 'none'}
               nameStyle={cd.username_style ?? 'plain'}
@@ -2004,13 +2099,13 @@ const ChatSettings = ({
             value={cd.username_style ?? 'plain'}
             onChange={(v) => setDesign({ username_style: v })}
             className="w-full"
-            ariaLabel="Name style"
+            ariaLabel={t('settings-row-name-style')}
             options={[
-              { value: 'plain', label: 'Plain' },
-              { value: 'bar', label: 'Accent bar' },
-              { value: 'chip', label: 'Chip / tag' },
-              { value: 'brackets', label: 'Brackets   [name]' },
-              { value: 'dot', label: 'Color dot' },
+              { value: 'plain', label: t('chat-settings-name-style-plain') },
+              { value: 'bar', label: t('chat-settings-name-style-bar') },
+              { value: 'chip', label: t('chat-settings-name-style-chip') },
+              { value: 'brackets', label: t('chat-settings-name-style-brackets') },
+              { value: 'dot', label: t('chat-settings-name-style-dot') },
             ]}
           />
           <SubControls>
@@ -2022,14 +2117,14 @@ const ChatSettings = ({
                   value={cd.username_separator ?? 'none'}
                   onChange={(v) => setDesign({ username_separator: v })}
                   className="w-44"
-                  ariaLabel="Name separator"
+                  ariaLabel={t('chat-settings-name-separator')}
                   options={[
-                    { value: 'none', label: 'None' },
-                    { value: 'colon', label: 'Colon   name:' },
-                    { value: 'dot', label: 'Dot   name ·' },
-                    { value: 'arrow', label: 'Arrow   name ›' },
-                    { value: 'pipe', label: 'Pipe   name |' },
-                    { value: 'dash', label: 'Dash   name –' },
+                    { value: 'none', label: t('common-none') },
+                    { value: 'colon', label: t('chat-settings-separator-colon') },
+                    { value: 'dot', label: t('chat-settings-separator-dot') },
+                    { value: 'arrow', label: t('chat-settings-separator-arrow') },
+                    { value: 'pipe', label: t('chat-settings-separator-pipe') },
+                    { value: 'dash', label: t('chat-settings-separator-dash') },
                   ]}
                 />
               }
@@ -2139,7 +2234,7 @@ const ChatSettings = ({
               step={0.05}
               value={cd.badge_scale}
               disabled={!cd.show_badges && !cd.show_third_party_badges}
-              aria-label="Badge size"
+              aria-label={t('chat-settings-badge-size')}
               onChange={(e) => setDesign({ badge_scale: Number(e.target.value) })}
               className="w-full accent-accent disabled:opacity-40"
             />
@@ -2166,7 +2261,7 @@ const ChatSettings = ({
                 { value: '5', label: '5' },
               ]}
             />
-            {!livePreview && <BadgeFoldPreview limit={foldPreview ?? badgeFoldLimit(cd.badge_fold_limit)} />}
+            {!livePreview && <BadgeFoldPreview limit={foldPreview ?? badgeFoldLimit(cd.badge_fold_limit)} design={cd} />}
           </div>
         </SettingsRow>
 
@@ -2253,13 +2348,13 @@ const ChatSettings = ({
                     options={
                       IS_MOBILE
                         ? [
-                            { value: 'always', label: 'Animated' },
-                            { value: 'never', label: 'Still' },
+                            { value: 'always', label: t('settings-opt-animated') },
+                            { value: 'never', label: t('settings-opt-still') },
                           ]
                         : [
-                            { value: 'always', label: 'Always' },
-                            { value: 'hover', label: 'On hover' },
-                            { value: 'never', label: 'Never' },
+                            { value: 'always', label: t('settings-opt-always') },
+                            { value: 'hover', label: t('settings-opt-on-hover') },
+                            { value: 'never', label: t('settings-opt-never') },
                           ]
                     }
                   />
@@ -2320,6 +2415,7 @@ const ChatSettings = ({
 
       {show('highlights') && (
       <>
+      <ChatProfilesSettings />
       <SettingsSection
         label="Mentions & Replies"
         description="How a message that mentions you, and a reply, stand out, and how an @name reads in chat."
@@ -2340,7 +2436,7 @@ const ChatSettings = ({
             value={cd.mention_sound ?? ''}
             onChange={(v) => setDesign({ mention_sound: v })}
             className="w-full"
-            ariaLabel="Mention sound"
+            ariaLabel={t('chat-settings-mention-sound')}
             options={mentionSoundOptions}
           />
           {cd.mention_sound && (
@@ -2353,7 +2449,7 @@ const ChatSettings = ({
                     value={cd.mention_sound_volume ?? 100}
                     onChange={(mention_sound_volume) => setDesign({ mention_sound_volume })}
                     sound={cd.mention_sound}
-                    label="Mention sound volume"
+                    label={t('chat-settings-mention-sound-volume')}
                   />
                 }
               />
@@ -2377,10 +2473,10 @@ const ChatSettings = ({
               )
             }
             className="w-full"
-            ariaLabel="Reply sound"
+            ariaLabel={t('chat-settings-reply-sound')}
             options={[
-              { value: 'same', label: 'Same as mentions' },
-              { value: 'none', label: 'No sound' },
+              { value: 'same', label: t('chat-settings-reply-sound-same') },
+              { value: 'none', label: t('chat-settings-no-sound') },
               ...soundOptions,
             ]}
           />
@@ -2394,7 +2490,7 @@ const ChatSettings = ({
                     value={cd.reply_sound_volume ?? 100}
                     onChange={(reply_sound_volume) => setDesign({ reply_sound_volume })}
                     sound={cd.reply_sound}
-                    label="Reply sound volume"
+                    label={t('chat-settings-reply-sound-volume')}
                   />
                 }
               />
@@ -2469,7 +2565,7 @@ const ChatSettings = ({
                     <ColorSwatch
                       value={cd.mention_text_color}
                       onChange={(color) => setDesign({ mention_text_color: color })}
-                      tooltip="@mention color"
+                      tooltip={t('chat-settings-at-mention-color')}
                     />
                   )}
                   <SegmentedSelect<'name' | 'fixed'>
@@ -2496,7 +2592,7 @@ const ChatSettings = ({
           <ColorSwatch
             value={cd.mention_color ?? '#ff4444'}
             onChange={(color) => setDesign({ mention_color: color })}
-            tooltip="Mention color"
+            tooltip={t('chat-settings-mention-color')}
           />
           <SubControls>
             <SubControl
@@ -2586,12 +2682,12 @@ const ChatSettings = ({
                     <Dropdown<number>
                       value={cd.pin_mentions_minutes}
                       onChange={(v) => void setSettingsFields({ 'chat_design.pin_mentions_minutes': v }).catch(() => {})}
-                      ariaLabel="How long a mention stays pinned"
+                      ariaLabel={t('chat-settings-pin-duration')}
                       // A value set elsewhere (an imported file) still shows;
                       // "Until I close them" sorts last.
                       options={[...new Set([...PIN_MINUTES, cd.pin_mentions_minutes, PIN_UNTIL_CLOSED])]
                         .sort((a, b) => (a === PIN_UNTIL_CLOSED ? 1 : b === PIN_UNTIL_CLOSED ? -1 : a - b))
-                        .map((m) => ({ value: m, label: pinMinutesLabel(m) }))}
+                        .map((m) => ({ value: m, label: pinMinutesLabel(m, t) }))}
                     />
                   }
                 />
@@ -2608,7 +2704,7 @@ const ChatSettings = ({
               </SubControls>
             )}
             <div className="pt-3">
-              <SettingPreview caption="pinned mentions at the top of chat">
+              <SettingPreview caption={t('chat-settings-pins-caption')}>
                 <div className="glass-panel flex justify-center rounded-lg px-3 py-3" aria-hidden inert>
                   <div className="w-full max-w-sm">
                     <MentionPinsBlock
@@ -2656,7 +2752,7 @@ const ChatSettings = ({
           <ColorSwatch
             value={cd.reply_color ?? '#ff6b6b'}
             onChange={(color) => setDesign({ reply_color: color })}
-            tooltip="Reply thread color"
+            tooltip={t('chat-settings-reply-thread-color')}
           />
         </SettingsRow>
 
@@ -2680,6 +2776,7 @@ const ChatSettings = ({
       {page === 'highlights' && (
         <>
           <HighlightAppearanceSettings livePreview={livePreview} />
+          <StreamNookHighlightsSettings />
           <BuiltInHighlightsSettings />
           <HighlightPhrasesSettings />
           <UserHighlightsSettings />
@@ -2764,7 +2861,7 @@ const ChatSettings = ({
           <ColorSwatch
             value={cd.link_color || '#8ab4ff'}
             onChange={(color) => setDesign({ link_color: color })}
-            tooltip="Link color"
+            tooltip={t('chat-settings-link-color')}
           />
         </SettingsRow>
 
@@ -2793,13 +2890,13 @@ const ChatSettings = ({
             value={cd.emoji_style}
             onChange={(emoji_style) => setDesign({ emoji_style })}
             className="w-full"
-            ariaLabel="Emoji style"
+            ariaLabel={t('chat-settings-emoji-style')}
             options={[
               { value: 'apple', label: 'Apple' },
               { value: 'google', label: 'Google' },
               { value: 'twitter', label: 'Twitter' },
               { value: 'facebook', label: 'Facebook' },
-              { value: 'system', label: 'System' },
+              { value: 'system', label: t('chat-settings-emoji-system') },
             ]}
           />
         </SettingsRow>
@@ -2828,6 +2925,19 @@ const ChatSettings = ({
         />
 
         <SettingsRow
+          title="Blur unlisted 7TV emotes"
+          logo={IS_MOBILE ? <ServiceMark id="7tv" size={14} /> : undefined}
+          onReset={resetFor(['chat_design.blur_unlisted_7tv_emotes', false])}
+          description="Blur 7TV emotes not approved for listing on 7tv.app. Select a blurred emote to reveal it."
+          control={
+            <Toggle
+              enabled={cd.blur_unlisted_7tv_emotes}
+              onChange={() => setDesign({ blur_unlisted_7tv_emotes: !cd.blur_unlisted_7tv_emotes })}
+            />
+          }
+        />
+
+        <SettingsRow
           title="Emote words"
           onReset={resetFor(
             ['chat_design.emote_words', 'off'],
@@ -2843,7 +2953,7 @@ const ChatSettings = ({
               value={cd.emote_words}
               onChange={(emote_words) => setDesign({ emote_words })}
               onPreview={setEmoteWordsHover}
-              options={EMOTE_WORDS_OPTIONS}
+              options={EMOTE_WORDS_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
             />
             {!livePreview && (
               <EmoteWordsPreview
@@ -2865,7 +2975,7 @@ const ChatSettings = ({
                     min={0.6}
                     max={1.4}
                     step={0.05}
-                    label="Emote word size"
+                    label={t('chat-settings-emote-word-size')}
                     format={(v) => `${v.toFixed(2)}x`}
                     onChange={(emote_words_scale) => setDesign({ emote_words_scale })}
                   />
@@ -2894,23 +3004,24 @@ const ChatSettings = ({
               : 'Play animated emotes always, only while you hover a message, or never (first frame). Never is the lightest on the GPU in a fast chat.'
           }
         >
-          {/* No hover on a touch screen: a saved "On hover" already behaves as
-              Never there (ChatMessage skips touch pointers), so the phone shows
-              it as Never and only writes when the viewer picks something. */}
+          {/* No hover on a touch screen: a saved "On hover" behaves as Always
+              on mobile (ChatMessage animates emotes and GIFs on touch unless the
+              viewer picks Never), so the phone shows it as Always and only writes
+              when the viewer picks something (SN-854). */}
           <SegmentedSelect<'always' | 'hover' | 'never'>
             fullWidth={IS_MOBILE}
-            value={IS_MOBILE && cd.animate_emotes === 'hover' ? 'never' : (cd.animate_emotes ?? 'always')}
+            value={IS_MOBILE && cd.animate_emotes === 'hover' ? 'always' : (cd.animate_emotes ?? 'always')}
             onChange={(animate_emotes) => setDesign({ animate_emotes })}
             options={
               IS_MOBILE
                 ? [
-                    { value: 'always', label: 'Always' },
-                    { value: 'never', label: 'Never' },
+                    { value: 'always', label: t('settings-opt-always') },
+                    { value: 'never', label: t('settings-opt-never') },
                   ]
                 : [
-                    { value: 'always', label: 'Always' },
-                    { value: 'hover', label: 'On hover' },
-                    { value: 'never', label: 'Never' },
+                    { value: 'always', label: t('settings-opt-always') },
+                    { value: 'hover', label: t('settings-opt-on-hover') },
+                    { value: 'never', label: t('settings-opt-never') },
                   ]
             }
           />
@@ -2919,7 +3030,11 @@ const ChatSettings = ({
         <SettingsRow
           title="GIFs"
           onReset={resetFor(['chat_design.show_chat_gifs', true])}
-          description={`Twitch lets Tier 2 and Tier 3 subscribers post GIFs. Off swaps each one for a small chip you can ${IS_MOBILE ? 'tap' : 'click'} to reveal.`}
+          description={
+            IS_MOBILE
+              ? 'Twitch lets Tier 2 and Tier 3 subscribers post GIFs. Off swaps each one for a small chip you can tap to reveal.'
+              : 'Twitch lets Tier 2 and Tier 3 subscribers post GIFs. Off swaps each one for a small chip you can click to reveal.'
+          }
           help={
             IS_MOBILE
               ? 'GIFs also follow Animation: Never shows the chip instead.'
@@ -2944,7 +3059,7 @@ const ChatSettings = ({
                   min={0.5}
                   max={2}
                   step={0.05}
-                  label="GIF size"
+                  label={t('chat-settings-gif-size')}
                   format={(v) => `${v.toFixed(2)}x`}
                   onChange={(gif_scale) => setDesign({ gif_scale })}
                 />
@@ -2973,7 +3088,10 @@ const ChatSettings = ({
             returns early on IS_MOBILE). */}
         {!IS_MOBILE && (
           <SettingsRow
-            title={`Hover size: ${(HOVER_SIZE_OPTIONS.find((o) => o.px === cd.emote_hover_size) ?? HOVER_SIZE_OPTIONS[1]).label}`}
+            title="Hover size"
+            shownTitle={t('chat-settings-hover-size-title', {
+              size: t((HOVER_SIZE_OPTIONS.find((o) => o.px === cd.emote_hover_size) ?? HOVER_SIZE_OPTIONS[1]).labelKey),
+            })}
             onReset={resetFor(['chat_design.emote_hover_size', 96])}
             description={
               cd.compact_emote_tooltips
@@ -2985,7 +3103,7 @@ const ChatSettings = ({
             <div className={`space-y-3 ${cd.compact_emote_tooltips ? 'pointer-events-none opacity-50' : ''}`}>
               <SegmentedSelect<HoverSizeKey>
                 value={(HOVER_SIZE_OPTIONS.find((o) => o.px === cd.emote_hover_size) ?? HOVER_SIZE_OPTIONS[1]).value}
-                options={HOVER_SIZE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                options={HOVER_SIZE_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
                 onChange={(v) => {
                   const opt = HOVER_SIZE_OPTIONS.find((o) => o.value === v) ?? HOVER_SIZE_OPTIONS[1];
                   setDesign({ emote_hover_size: opt.px });
@@ -3070,6 +3188,18 @@ const ChatSettings = ({
             <Toggle
               enabled={cd.bttv_emote_modifiers}
               onChange={() => setDesign({ bttv_emote_modifiers: !cd.bttv_emote_modifiers })}
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Show emote modifier text"
+          onReset={resetFor(['chat_design.show_emote_modifier_text', false])}
+          description="Shows hidden emote modifier codes like w! or c! beside modified emotes while keeping their visual effects."
+          control={
+            <Toggle
+              enabled={cd.show_emote_modifier_text}
+              onChange={() => setDesign({ show_emote_modifier_text: !cd.show_emote_modifier_text })}
             />
           }
         />
@@ -3280,6 +3410,28 @@ const ChatSettings = ({
             />
           }
         />
+        <SettingsRow
+          title="Default emote tab"
+          onReset={resetFor(['chat_input.default_emote_tab', 'auto'])}
+          description="Which tab the emote picker opens on first. Falls back to the channel's default when that tab isn't available."
+        >
+          <Dropdown<DefaultEmoteTab>
+            value={settings.chat_input?.default_emote_tab ?? 'auto'}
+            onChange={(default_emote_tab) => setInput({ default_emote_tab })}
+            className="w-full"
+            ariaLabel={t('chat-settings-default-emote-tab')}
+            options={[
+              { value: 'auto', label: t('chat-settings-emote-tab-auto') },
+              { value: 'recent', label: t('chat-settings-emote-tab-recent') },
+              { value: 'favorites', label: t('chat-settings-emote-tab-favorites') },
+              { value: 'emoji', label: t('chat-settings-emote-tab-emoji') },
+              { value: 'twitch', label: 'Twitch' },
+              { value: '7tv', label: '7TV' },
+              { value: 'bttv', label: 'BetterTTV' },
+              { value: 'ffz', label: 'FrankerFaceZ' },
+            ]}
+          />
+        </SettingsRow>
         {/* The phones' inbox tray: which end of the message bar it takes. */}
         {IS_MOBILE && (
           <SettingsRow
@@ -3335,6 +3487,18 @@ const ChatSettings = ({
                   />
                 }
               />
+              {(IS_MOBILE ? walletMode === 'always' : !settings.chat_input?.hide_points_balance) && (
+                <SubControl
+                  title="Hide bits balance"
+                  onReset={resetFor(['chat_input.hide_bits_balance', false])}
+                  control={
+                    <Toggle
+                      enabled={settings.chat_input?.hide_bits_balance ?? false}
+                      onChange={() => setInput({ hide_bits_balance: !(settings.chat_input?.hide_bits_balance ?? false) })}
+                    />
+                  }
+                />
+              )}
             </SubControls>
           )}
         </SettingsRow>
@@ -3343,21 +3507,18 @@ const ChatSettings = ({
 
       <ImageUploadSettings />
 
-      {/* Shown on both now. It used to be hidden on the phone because the
-          feature was Tab-driven and there is no Tab key; the phone composer
-          reaches the same suggestions by swiping a strip above the input. The
-          settings themselves were always shared, and hiding the section left
-          them searchable but unreachable.
+      <ChatTranslationSettings />
 
-          Only the wording differs, and it differs through a ternary rather than
-          a rewrite: these strings are mirrored in the settings search index and
-          the command palette, neither of which is platform-aware, so changing
-          the desktop copy here would silently desync three files. */}
+      {/* Only the wording differs between shells, and it differs through a
+          ternary rather than a rewrite: these strings are mirrored in the
+          settings search index and the command palette, neither of which is
+          platform-aware, so changing the desktop copy here would silently
+          desync three files. */}
       <SettingsSection
         label="Autocomplete"
         // A phone has no Tab key: it shows the iPhone page's name, while
         // search and the glyph table still find the section by its label.
-        shownLabel={IS_MOBILE ? 'Suggestions' : undefined}
+        shownLabel={IS_MOBILE ? t('chat-settings-suggestions') : undefined}
         description={
           IS_MOBILE
             ? 'Type part of an emote name in chat to see matching emotes above the input. Swipe the strip to see more, tap one to use it. With Only after a colon on, start the word with a colon.'
@@ -3375,8 +3536,8 @@ const ChatSettings = ({
           }
           help={
             IS_MOBILE
-              ? 'Only after a colon: a plain word gets no suggestions. Start it with a colon, like :lul, to see matching emotes, or with @ to see chatters.'
-              : 'Style: Carousel puts the best match straight into your message, and each Tab after that swaps in the next one (Shift+Tab goes back; on an empty spot it starts with your favorites and this channel\'s emotes). List opens every emote you can use with where it comes from; arrows move, Tab or Enter inserts, Esc closes. Matching: Starts With needs the emote to begin with what you typed, Contains matches anywhere in the name. The : list and Suggest while typing always look anywhere inside names, so peepo finds widepeepoHappy.'
+              ? 'Only after a colon: a plain word gets no suggestions. Start it with a colon, like :lul, to see matching emotes, or with @ to see chatters. Emote matching: Starts With needs the emote to begin with what you typed; Contains matches it anywhere in the name.'
+              : 'Style: Carousel puts the best match straight into your message, and each Tab after that swaps in the next one (Shift+Tab goes back; on an empty spot it starts with your favorites and this channel\'s emotes). List opens every emote you can use with where it comes from; arrows move, Tab or Enter inserts, Esc closes. Matching: Starts With needs the emote to begin with what you typed, Contains matches anywhere in the name.'
           }
           control={
             <Toggle
@@ -3415,7 +3576,7 @@ const ChatSettings = ({
                     <SegmentedSelect<'starts_with' | 'includes'>
                       value={settings.chat_input?.emote_tab_complete_match_mode ?? 'starts_with'}
                       options={[
-                        { value: 'starts_with', label: 'Starts With' },
+                        { value: 'starts_with', label: 'Starts with' },
                         { value: 'includes', label: 'Contains' },
                       ]}
                       onChange={(v) => setInput({ emote_tab_complete_match_mode: v })}
@@ -3446,6 +3607,28 @@ const ChatSettings = ({
                   }
                 />
               )}
+              {IS_MOBILE && (
+                <SubControl
+                  title="Emote matching"
+                  onReset={
+                    (settings.chat_input?.emote_colon_match_mode ?? 'includes') !== 'includes'
+                      ? () => void setSettingsFields({ 'chat_input.emote_colon_match_mode': 'includes' }).catch(() => {})
+                      : undefined
+                  }
+                  control={
+                    <SegmentedSelect<'starts_with' | 'includes'>
+                      value={settings.chat_input?.emote_colon_match_mode ?? 'includes'}
+                      options={[
+                        { value: 'starts_with', label: 'Starts with' },
+                        { value: 'includes', label: 'Contains' },
+                      ]}
+                      onChange={(v) =>
+                        void setSettingsFields({ 'chat_input.emote_colon_match_mode': v }).catch(() => {})
+                      }
+                    />
+                  }
+                />
+              )}
             </SubControls>
           )}
         </SettingsRow>
@@ -3470,7 +3653,7 @@ const ChatSettings = ({
           <SettingsRow
             title="Suggest while typing"
             onReset={resetFor(['chat_input.emote_suggest_on_type', false])}
-            description="Shows matching emotes as soon as you type 3+ letters of an emote name (start or middle), without needing : first. Press Tab to complete."
+            description="Shows matching emotes as soon as you type 3+ letters of an emote name, without needing : first. Press Tab to complete."
             control={
               <Toggle
                 enabled={settings.chat_input?.emote_suggest_on_type ?? false}
@@ -3483,6 +3666,42 @@ const ChatSettings = ({
             }
           />
         )}
+        {!IS_MOBILE && (
+          <SettingsRow
+            title="Live picker search"
+            onReset={resetFor(['chat_input.emote_picker_live_search', true])}
+            description="Filters the open emote picker as you type in the message box. Picking an emote replaces the word you were typing."
+            control={
+              <Toggle
+                enabled={settings.chat_input?.emote_picker_live_search ?? true}
+                onChange={() =>
+                  setInput({
+                    emote_picker_live_search: !(settings.chat_input?.emote_picker_live_search ?? true),
+                  })
+                }
+              />
+            }
+          />
+        )}
+        {!IS_MOBILE &&
+          ((settings.chat_input?.emote_colon_search_enabled ?? true) ||
+            (settings.chat_input?.emote_suggest_on_type ?? false)) && (
+            <SettingsRow
+              title="Colon & suggestion matching"
+              onReset={resetFor(['chat_input.emote_colon_match_mode', 'includes'])}
+              description="Starts With needs the emote to begin with what you typed; Contains matches it anywhere in the name."
+              control={
+                <SegmentedSelect<'starts_with' | 'includes'>
+                  value={settings.chat_input?.emote_colon_match_mode ?? 'includes'}
+                  options={[
+                    { value: 'starts_with', label: 'Starts with' },
+                    { value: 'includes', label: 'Contains' },
+                  ]}
+                  onChange={(v) => setInput({ emote_colon_match_mode: v })}
+                />
+              }
+            />
+          )}
 
         <SettingsRow
           title="Chatter names"
@@ -3508,8 +3727,6 @@ const ChatSettings = ({
             />
           }
         >
-          {/* On the phones the strip always looks inside emote names (the
-              desktop fill), so Matching only changes which chatters match. */}
           {IS_MOBILE &&
             (settings.chat_input?.emote_tab_complete_enabled ?? true) &&
             (settings.chat_input?.emote_tab_complete_include_chatters ?? true) && (
@@ -3528,7 +3745,7 @@ const ChatSettings = ({
                     <SegmentedSelect<'starts_with' | 'includes'>
                       value={settings.chat_input?.emote_tab_complete_match_mode ?? 'starts_with'}
                       options={[
-                        { value: 'starts_with', label: 'Starts With' },
+                        { value: 'starts_with', label: 'Starts with' },
                         { value: 'includes', label: 'Contains' },
                       ]}
                       onChange={(v) =>
@@ -3576,14 +3793,14 @@ const ChatSettings = ({
         {/* The phones draw their own card, so the bar's preview is desktop only,
             and only where the pinned chat preview is not beside the page. */}
         {!IS_MOBILE && !livePreview && (
-          <SettingPreview caption="above the message box">
+          <SettingPreview caption={t('chat-settings-drops-caption')}>
             {/* The lip rises out of the message box, so the preview draws one under it. */}
             <div className="max-w-[340px]">
               <div className="px-2">
-                <DropsChatBarView line={DROPS_PREVIEW_LINE} open={false} />
+                <DropsChatBarView line={dropsPreviewLine(t)} open={false} />
               </div>
               <div className="flex h-[34px] items-center rounded-[10px] border border-borderSubtle bg-background px-3 text-[12px] text-textMuted">
-                Send a message
+                {t('chat-settings-send-message-sample')}
               </div>
             </div>
           </SettingPreview>
@@ -3631,15 +3848,15 @@ const ChatSettings = ({
                 value={cd.deleted_message_style as DeletedMessageStyle}
                 onChange={(value) => setDesign({ deleted_message_style: value })}
                 className="w-full"
-                ariaLabel="Deleted messages"
-                options={DELETED_STYLE_OPTIONS}
+                ariaLabel={t('chat-settings-deleted-messages')}
+                options={DELETED_STYLE_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
               />
             ) : (
               <SegmentedSelect<DeletedMessageStyle>
                 value={cd.deleted_message_style as DeletedMessageStyle}
                 onChange={(value) => setDesign({ deleted_message_style: value })}
                 onPreview={setDeletedHover}
-                options={DELETED_STYLE_OPTIONS}
+                options={DELETED_STYLE_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
               />
             )}
             {!livePreview && (
@@ -3667,15 +3884,29 @@ const ChatSettings = ({
           <SettingsRow
             title="Hover pause"
             onReset={resetFor(['chat_render.pause_on', 'scroll']) && (() => hoverPauseDraft.write('scroll'))}
-            description="Chat also pauses while your mouse is over it, then picks up again on its own once you move away or keep still. Scrolling up always pauses chat."
+            description={
+              hoverOn && hoverHold
+                ? 'Chat also pauses while your mouse is over it, then picks up again once you move away. Scrolling up always pauses chat.'
+                : 'Chat also pauses while your mouse is over it, then picks up again on its own once you move away or keep still. Scrolling up always pauses chat.'
+            }
             control={<Toggle enabled={hoverOn} onChange={() => hoverPauseDraft.write(hoverOn ? 'scroll' : 'hover')} />}
           >
             {hoverOn && (
               <SubControls>
                 <SubControl
+                  title="Stay paused while hovered"
+                  onReset={resetFor(['chat_render.pause_hold_while_hovered', false]) && (() => hoverHoldDraft.write(false))}
+                  description="Keep chat paused for as long as your mouse stays over it, and start counting down only once it leaves."
+                  control={<Toggle enabled={hoverHold} onChange={() => hoverHoldDraft.write(!hoverHold)} />}
+                />
+                <SubControl
                   title="Resume after"
                   onReset={resetFor(['chat_render.pause_resume_ms', 750]) && (() => resumeAfterDraft.write(750))}
-                  description="How long chat waits after your mouse stops or leaves before it moves again."
+                  description={
+                    hoverHold
+                      ? 'How long chat waits after your mouse leaves before it moves again.'
+                      : 'How long chat waits after your mouse stops or leaves before it moves again.'
+                  }
                   stacked
                   control={
                     <SegmentedSelect<string>
@@ -3696,13 +3927,16 @@ const ChatSettings = ({
           description={
             caps.hover_pause
               ? 'Animates the scroll back to the bottom when you click Resume or a hover pause ends; auto-scroll for new messages stays instant.'
-              : `Animates the scroll back to the bottom when you ${IS_MOBILE ? 'tap' : 'click'} Resume; auto-scroll for new messages stays instant.`
+              : IS_MOBILE
+                ? 'Animates the scroll back to the bottom when you tap Resume; auto-scroll for new messages stays instant.'
+                : 'Animates the scroll back to the bottom when you click Resume; auto-scroll for new messages stays instant.'
           }
           control={<Toggle enabled={smoothOn} onChange={() => smoothDraft.write(!smoothOn)} />}
         />
 
         <SettingsRow
           title={`Message history: ${scrollback} messages`}
+          shownTitle={t('chat-settings-message-history-title', { count: scrollback })}
           onReset={resetFor(['chat_render.message_buffer_cap', 100]) && (() => scrollbackDraft.write(100))}
           description={
             IS_MOBILE
@@ -3717,6 +3951,25 @@ const ChatSettings = ({
             step="10"
             value={scrollback}
             onChange={(e) => scrollbackDraft.write(parseInt(e.target.value, 10))}
+            className="w-full accent-accent cursor-pointer"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title={`Message batching: ${batchLabel}`}
+          shownTitle={t('chat-settings-message-batching-title', {
+            label: batchDurationMs <= 0 ? t('chat-settings-batch-instant') : batchLabel,
+          })}
+          onReset={resetFor(['chat_render.batch_duration_ms', 0]) && (() => batchDurationDraft.write(0))}
+          description={BATCH_DURATION_DESCRIPTION}
+        >
+          <input
+            type="range"
+            min="0"
+            max="1000"
+            step="50"
+            value={batchDurationMs}
+            onChange={(e) => batchDurationDraft.write(parseInt(e.target.value, 10))}
             className="w-full accent-accent cursor-pointer"
           />
         </SettingsRow>
@@ -3740,6 +3993,36 @@ const ChatSettings = ({
           />
         )}
       </SettingsSection>
+      )}
+
+      {show('layout') && caps.chat_dock && !hidePlacement && (
+        <SettingsSection
+          label="Chat Header"
+          description="The bar above chat, and what is on it."
+        >
+          <SettingsRow
+            title="Show the bar"
+            onReset={resetFor(['chat_header', null])}
+            description={
+              chatHeaderHidden(settings.chat_header)
+                ? 'Hidden, so chat starts at the very top.'
+                : 'Switch on what you want on it. Drag a handle to reorder.'
+            }
+            control={
+              <Toggle
+                enabled={!chatHeaderHidden(settings.chat_header)}
+                ariaLabel={t('chat-settings-show-header-bar')}
+                onChange={() => setChatHeaderHidden(!chatHeaderHidden(settings.chat_header))}
+              />
+            }
+          >
+            {!chatHeaderHidden(settings.chat_header) && (
+              <div className="-mx-2.5 mt-2">
+                <ChatHeaderList />
+              </div>
+            )}
+          </SettingsRow>
+        </SettingsSection>
       )}
 
       {show('layout') && caps.chat_dock && !hidePlacement && (
@@ -3817,8 +4100,8 @@ const ChatSettings = ({
                     value={repeatThreshold}
                     min={2}
                     max={10}
-                    label="Copies before the counter shows"
-                    format={(v) => `${v} copies`}
+                    label={t('chat-settings-repeat-copies-label')}
+                    format={(v) => t('chat-settings-repeat-copies', { count: v })}
                     onChange={(threshold) => setRepeat({ threshold })}
                   />
                 }
@@ -3832,7 +4115,7 @@ const ChatSettings = ({
                     min={10}
                     max={300}
                     step={5}
-                    label="Seconds a run stays open"
+                    label={t('chat-settings-repeat-window-label')}
                     format={(v) => `${v}s`}
                     onChange={(window_seconds) => setRepeat({ window_seconds })}
                   />
@@ -3845,7 +4128,7 @@ const ChatSettings = ({
                   <ColorSwatch
                     value={rp?.color || REPEAT_DEFAULT_COLOR}
                     onChange={(color) => setRepeat({ color })}
-                    tooltip="Pick the counter color"
+                    tooltip={t('chat-settings-repeat-color-tooltip')}
                   />
                 }
               />
@@ -3913,7 +4196,7 @@ const ChatSettings = ({
                     <span key={n} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface text-xs text-textPrimary">
                       {n}
                       <button
-                        aria-label={`Unhide ${n} in ${entry.label}`}
+                        aria-label={t('chat-settings-hide-name-remove-in', { name: n, channel: entry.label })}
                         className="text-textSecondary hover:text-error"
                         onClick={() => setHidden(n, { provider: entry.pk.provider, channel: entry.pk.channel }, false)}
                       >
@@ -3947,17 +4230,17 @@ const ChatSettings = ({
                   <div className="flex flex-col gap-2 w-full">
                     <div className="flex flex-wrap gap-1.5">
                       {commandFilters.length === 0 && (
-                        <span className="text-[12px] text-textMuted">Using the default: anything starting with !</span>
+                        <span className="text-[12px] text-textMuted">{t('chat-settings-command-default')}</span>
                       )}
                       {commandFilters.map((f, i) => (
-                        <Tooltip key={`${f.mode}:${f.value}:${i}`} content="Remove" describe>
+                        <Tooltip key={`${f.mode}:${f.value}:${i}`} content={t('common-remove')} describe>
                           <button
                             type="button"
                             onClick={() => removeCommandFilter(i)}
                             className="glass-button-static px-2.5 py-1 rounded-full text-[12px] text-textPrimary flex items-center gap-1.5"
                           >
                             <span className="font-mono">{f.value}</span>
-                            <span className="text-textMuted">{f.mode === 'exact' ? 'exact' : 'prefix'}</span>
+                            <span className="text-textMuted">{f.mode === 'exact' ? t('chat-settings-pattern-exact') : t('chat-settings-pattern-prefix')}</span>
                             <X size={12} className="text-textMuted" />
                           </button>
                         </Tooltip>
@@ -3989,7 +4272,7 @@ const ChatSettings = ({
                         onClick={addCommandFilter}
                         className="glass-button px-3 py-2 text-[13px] font-medium text-textPrimary disabled:opacity-50"
                       >
-                        Add
+                        {t('common-add')}
                       </button>
                     </div>
                   </div>
@@ -4048,16 +4331,11 @@ const ChatSettings = ({
       </>
       )}
 
-      {/* Desktop only, and the WHOLE section, not just the row: it holds one
-          setting, so guarding the row alone would leave a titled section with
-          nothing in it. `user_card_opens_messages` is read solely by
-          UserProfileCard.tsx; the phone opens its own UserProfileSheet, which
-          never consults it, so the toggle did nothing on Android. */}
-      {show('layout') && !IS_MOBILE && (
+      {show('layout') && (
       <SettingsSection
         id="settings-section-user-cards"
         label="User Cards"
-        description="The card that opens when you click someone in chat."
+        description={IS_MOBILE ? 'The card that opens when you tap someone in chat.' : 'The card that opens when you click someone in chat.'}
       >
         <SettingsRow
           title="Messages first"
@@ -4070,7 +4348,7 @@ const ChatSettings = ({
             />
           }
         />
-        {USER_CARD_ROWS.map(({ key, title, description }) => (
+        {!IS_MOBILE && USER_CARD_ROWS.map(({ key, title, description }) => (
           <SettingsRow
             key={key}
             title={title}
@@ -4131,14 +4409,14 @@ const ChatSettings = ({
                       onClick={browseLogFolder}
                       className="glass-button-secondary flex-shrink-0 px-3 py-1.5 text-[13px] text-textSecondary hover:text-textPrimary"
                     >
-                      Browse
+                      {t('chat-settings-log-browse')}
                     </button>
                     <button
                       type="button"
                       onClick={openLogFolder}
                       className="glass-button-secondary flex-shrink-0 px-3 py-1.5 text-[13px] text-textSecondary hover:text-textPrimary"
                     >
-                      Open
+                      {t('common-open')}
                     </button>
                   </div>
                 }
@@ -4182,6 +4460,7 @@ const ChatSettings = ({
       {!page && (
         <>
           <HighlightAppearanceSettings livePreview={livePreview} />
+          <StreamNookHighlightsSettings />
           <CustomSoundsSettings />
           <HighlightPhrasesSettings />
           <BuiltInHighlightsSettings />
@@ -4209,7 +4488,7 @@ const ChatSettings = ({
   return (
     <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(320px,402px)]">
       <aside className="xl:sticky xl:top-2 xl:order-2">
-        <LiveChatPreview />
+        <LiveChatPreview backgroundPreview={backgroundHover} paddingPreview={paddingStyleHover} />
       </aside>
       <div className="min-w-0 xl:order-1">{sections}</div>
     </div>

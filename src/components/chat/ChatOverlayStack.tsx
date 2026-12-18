@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useAppStore } from '../../stores/AppStore';
 import { usePerformanceQuiet } from '../../utils/lowPower';
-import type { StackCardControl, StackKind, StackMore } from './chatTopStack';
+import { IS_MOBILE } from '../../utils/platform';
+import { drawsCard, openCardCap, type StackCardControl, type StackKind, type StackMore } from './chatTopStack';
+import { StackMarks, marksStyle } from './StackMarks';
 import { stackBottomOf } from './stackSpacer';
 import { BANNER_STYLE, GLAZE_BANNER } from '../ui/glazeButtons';
+import { useT } from '../../i18n';
 /**
  * Holds the cards at the top of chat (the hype train, the poll and prediction,
  * the channel's pinned message, the mention context card, the pinned mentions)
@@ -93,9 +96,10 @@ export function ChatOverlayStack({
   className = '',
   children,
 }: ChatOverlayStackProps) {
+  const t = useT();
   const floating = top !== undefined;
   const motionOff = useStackMotionOff();
-  const { setEl } = useStackBottom(top ?? 0, onBottom);
+  const { setEl, height } = useStackBottom(top ?? 0, onBottom);
   const ref = useCallback(
     (el: HTMLDivElement | null) => {
       setEl(el);
@@ -114,17 +118,29 @@ export function ChatOverlayStack({
     >
       {/* One glass backing behind the whole column, a sibling of the cards (never their
           ancestor, so each card keeps its own blur): the 4 px gaps between cards show it
-          instead of half-cut chat rows, and the group reads as one layer. */}
-      <div data-stack-backing="" aria-hidden className="pointer-events-none absolute inset-0 -z-10" style={STACK_BACKING_STYLE} />
+          instead of half-cut chat rows, and the group reads as one layer. Capture pointer
+          events whenever the stack has height so hovering or clicking the translucent
+          layer cannot leak through to a chat row underneath (SN-548). */}
+      <div
+        data-stack-backing=""
+        aria-hidden
+        className={`${height > 0 ? 'pointer-events-auto' : 'pointer-events-none'} absolute inset-0 -z-10`}
+        style={STACK_BACKING_STYLE}
+      />
+      {/* The gap between the header and the first card: the chat's own ground, so no sliver
+          of a half-scrolled row shows through it. */}
+      {floating && !IS_MOBILE && height > 0 && (
+        <div data-stack-backing="" data-stack-gap="" aria-hidden className="pointer-events-auto absolute -inset-x-2 -top-2 -z-20 h-3 bg-background" />
+      )}
       {children}
       {more && more.count > 0 && (
         <div
           data-stack-more=""
           // Last in the column whatever order the cards were given.
           style={{ ...BANNER_STYLE, order: 99, minHeight: more.height }}
-          className={`${GLAZE_BANNER} pointer-events-none relative flex shrink-0 items-center justify-center px-3 text-[11.5px] font-semibold leading-4 tabular-nums text-textSecondary`}
+          className={`${GLAZE_BANNER} pointer-events-auto relative flex shrink-0 items-center justify-center px-3 text-[11.5px] font-semibold leading-4 tabular-nums text-textSecondary`}
         >
-          {more.count} more {more.count === 1 ? 'card' : 'cards'}
+          {t('chat-overlay-stack-more', { count: more.count })}
         </div>
       )}
     </div>
@@ -147,6 +163,7 @@ export function StackCard({
   control,
   measure,
   scrollOpen = false,
+  ownMarks = false,
   children,
   className = '',
 }: {
@@ -156,16 +173,18 @@ export function StackCard({
   /** An open card is held to the height Rust gave it and scrolls inside it (its
    *  natural height is what the stack's cache keeps, not the capped one). */
   scrollOpen?: boolean;
+  /** The card draws the lead's icons itself (the hype train's two-row bar). */
+  ownMarks?: boolean;
   children: ReactNode;
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const folded = !control.placed || control.form === 'folded';
+  const folded = !control.placed || !drawsCard(control.form);
   const form = measureFormOf(control.form);
   useEffect(() => {
     const el = ref.current;
     if (!el || !measure || folded || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
+    const measureNow = () => {
       // Capped, the box is shorter than its content: the content is what it measures.
       // A body scrolled inside a card held to a height: its hidden rows count too.
       // Only in the open form: a strip has no scrolled body, and the one there while
@@ -179,6 +198,7 @@ export function StackCard({
       // for the active form alone keeps the exiting sibling out of the height so
       // it can never poison Rust's strip cache and lock other cards shut.
       const target = el.querySelector<HTMLElement>(`[data-stack-form="${form}"]`) ?? el;
+      if (target.hasAttribute('data-stack-entering')) return;
       const hidden = open
         ? Array.from(target.querySelectorAll<HTMLElement>('[data-fade-scroll]')).reduce(
             (a, f) => a + Math.max(0, f.scrollHeight - f.clientHeight),
@@ -192,17 +212,24 @@ export function StackCard({
         ),
       );
       if (h > 0) measure(kind, form, h);
-    });
+    };
+    const ro = new ResizeObserver(measureNow);
     ro.observe(el);
-    return () => ro.disconnect();
+    const settled = new MutationObserver(measureNow);
+    settled.observe(el, { attributes: true, attributeFilter: ['data-stack-entering'], subtree: true });
+    return () => {
+      ro.disconnect();
+      settled.disconnect();
+    };
   }, [kind, form, folded, measure, scrollOpen]);
-  const capped = scrollOpen && control.form === 'open' && control.height > 0;
+  const openCap = scrollOpen ? openCardCap(control) : 0;
+  const capped = openCap > 0;
   return (
     <div
       ref={ref}
       data-stack-card={kind}
       data-form={control.form ?? ''}
-      className={`${folded ? 'hidden' : 'flex'} min-w-0 shrink-0 flex-col ${
+      className={`${folded ? 'hidden' : 'flex'} relative min-w-0 shrink-0 flex-col ${
         // The card inside keeps its natural height: left to shrink (it clips itself), it
         // cut its last line mid-glyph and nothing here ever scrolled. A card that takes the
         // height itself (its glass held to it, its body a FadeScroller) never reaches this.
@@ -210,9 +237,10 @@ export function StackCard({
         // glass card inside and flatten that card's blur.
         capped ? 'overflow-y-auto overscroll-contain [&>*]:shrink-0' : ''
       } ${className}`}
-      style={{ order: control.order, maxHeight: capped ? control.height : undefined }}
+      style={{ order: control.order, maxHeight: capped ? openCap : undefined, ...marksStyle(control.marks) }}
     >
       {children}
+      {!ownMarks && <StackMarks marks={control.marks} className="top-0 h-9" />}
     </div>
   );
 }

@@ -1,16 +1,9 @@
-// What a stream's category label opens, and how Home gets there.
-//
-// TypeScript on purpose: the answer is Home's navigation state, which lives in
-// the app store, and the inputs are three fields already on the row plus the
-// platform table in types/providers. A Rust call would only add a round trip
-// per render. Rust keeps the id itself right: the watch session sends it with
-// every category change.
-//
-// Twitch opens by id when the row has one and by name when it does not.
-// Another platform opens only where it has a category directory and the row
-// carries that platform's own id: a Kick id means nothing to Twitch's lookup,
-// and a name alone cannot address a Kick category.
+// What a stream's category label opens, and how Home gets there. TypeScript on
+// purpose: the answer is Home's navigation state and a Rust call would only add
+// a round trip per render. Twitch opens by id, or by name when the row has no
+// id; another platform opens only with its own id, since a name cannot address a Kick category.
 
+import type { TranslateFn } from '../i18n';
 import type { TwitchCategory, TwitchStream } from '../types';
 // Value imports carry the .ts extension, matching the other tested utils.
 import { PROVIDER_WATCH, type ProviderCategory, type ProviderId } from '../types/providers.ts';
@@ -136,17 +129,18 @@ export function categoryFillOnly(
 export function categoryNote(
   kind: 'live' | 'tags' | 'clips' | 'videos',
   name: string,
+  t: TranslateFn,
   tagCount = 2,
 ): string {
   if (!name) {
-    if (kind === 'clips') return 'No clips have been generated for this category yet.';
-    if (kind === 'videos') return 'No videos exist for this category.';
-    return 'No one is live in this category right now.';
+    if (kind === 'clips') return t('stream-category-no-clips-anon');
+    if (kind === 'videos') return t('stream-category-no-videos-anon');
+    return t('stream-category-no-live-anon');
   }
-  if (kind === 'clips') return `No clips have been generated for ${name} yet.`;
-  if (kind === 'videos') return `No videos exist for ${name}.`;
+  if (kind === 'clips') return t('stream-category-no-clips', { name });
+  if (kind === 'videos') return t('stream-category-no-videos', { name });
   if (kind === 'tags') {
-    return `No live streams in ${name} match ${tagCount === 1 ? 'that tag' : 'those tags'}.`;
+    return t('stream-category-no-tags', { name, count: tagCount });
   }
-  return `No one is streaming ${name}.`;
+  return t('stream-category-no-live', { name });
 }

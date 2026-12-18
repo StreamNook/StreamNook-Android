@@ -1,16 +1,12 @@
-// The desktop's Your songs: a modal over the window, opened from anywhere
-// through `openSongs` (utils/songHistory.ts). Mounted in the main window and
-// in every MultiChat window; the panel itself loads only when opened. It lifts
-// over the player's full screen like the other modals chat opens (globals.css
-// --sn-z-over-player-lift), so a song card's link in the full-screen chat
-// opens it in place. No blur on the backdrop: a full-window blur over a
-// playing stream repaints every video frame, so the panel drops its own blur
-// too and paints the over-video flyout's solid theme base (glass-flyout
-// no-live-blur), which keeps it readable over a moving stream on light
-// themes and dark ones alike.
+// The desktop's Your songs modal, opened through `openSongs` (utils/songHistory.ts) and
+// mounted in the main window and every MultiChat window. It lifts over the player's full
+// screen (globals.css --sn-z-over-player-lift). No blur on the backdrop or the panel: a
+// full-window blur over a playing stream repaints every video frame, so it paints the
+// over-video flyout's solid theme base (glass-flyout no-live-blur).
 import { lazy, Suspense, useCallback, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useAppStore } from '../../stores/AppStore';
+import { useT } from '../../i18n';
 import { registerSongsSurface } from '../../utils/songHistory';
 import ErrorBoundary from '../ErrorBoundary';
 import { songLayerOpen } from '../../utils/songLinks';
@@ -18,25 +14,19 @@ import { overlayLoaders } from '../../utils/menuPrefetch';
 
 const SongsPanel = lazy(overlayLoaders.songsPanel);
 
-/** What Tab can reach inside the dialog: shown, enabled controls. */
 function tabStops(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('button, input, a[href], [tabindex]:not([tabindex="-1"])')].filter(
     (el) => !el.hasAttribute('disabled') && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden',
   );
 }
 
-/** What shows when the panel fails: nothing, and the panel is closed, so the
- *  window's keys come back (they stand down while it is open). Closing it
- *  changes the boundary's key, which draws the host afresh for the next open. */
+/** Closing changes the boundary's key, which draws the host afresh for the next open. */
 function ClosedAfterFault() {
   const closeSongs = useAppStore((s) => s.closeSongs);
   useEffect(() => closeSongs(), [closeSongs]);
   return null;
 }
 
-/** The panel behind its own boundary: a fault in it (or in a song link's QR
- *  dialog, drawn from inside it) closes it and leaves the stream and the chat
- *  running. */
 export function SongsPanelHost() {
   const panel = useAppStore((s) => s.songsPanel);
   return (
@@ -52,14 +42,13 @@ export function SongsPanelHost() {
 }
 
 function PanelHost() {
+  const t = useT();
   const panel = useAppStore((s) => s.songsPanel);
   const closeSongs = useAppStore((s) => s.closeSongs);
   const setSongsFocus = useAppStore((s) => s.setSongsFocus);
 
   useEffect(() => registerSongsSurface('panel'), []);
 
-  // The panel's turn at Escape (it clears a typed search), registered while
-  // it is mounted.
   const panelEscape = useRef<(() => boolean) | null>(null);
   const registerEscape = useCallback((handler: (() => boolean) | null) => {
     panelEscape.current = handler;
@@ -83,8 +72,6 @@ function PanelHost() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [isOpen, focus, setSongsFocus, closeSongs]);
 
-  // The panel takes the keyboard while open (typing never reaches the chat
-  // box under it) and hands it back to where it was on close.
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!isOpen) return;
@@ -93,7 +80,6 @@ function PanelHost() {
     return () => before?.focus?.({ preventScroll: true });
   }, [isOpen]);
 
-  // Tab goes round inside the panel instead of out to the page under it.
   const onDialogKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Tab' || !dialogRef.current) return;
     const stops = tabStops(dialogRef.current);
@@ -133,11 +119,9 @@ function PanelHost() {
             ref={dialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Your songs"
+            aria-label={t('songs-panel-title')}
             tabIndex={-1}
             onKeyDown={onDialogKeyDown}
-            // Opens and closes by scale and fade only (the Motion setting keeps
-            // just the fade).
             initial={{ scale: 0.97, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.97, opacity: 0 }}

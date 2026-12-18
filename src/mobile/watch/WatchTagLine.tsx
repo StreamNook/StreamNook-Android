@@ -16,6 +16,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { OVER_VIDEO_CLASS, useOverVideoStyle } from '../chat/overVideo';
 import { tagChipLabel, tagLineKey } from '../../utils/streamTags';
+import { useT } from '../../i18n';
 
 /** The category keeps at least this much of the inline line (or its whole width when shorter). */
 export const CATEGORY_MIN_PX = 72;
@@ -73,6 +74,7 @@ export interface WatchTagLineProps {
 }
 
 export const WatchTagLine: React.FC<WatchTagLineProps> = ({ tags, variant, category = '', onOpen, onShowAll }) => {
+  const t = useT();
   const overVideo = useOverVideoStyle(true);
   const rootRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
@@ -81,7 +83,6 @@ export const WatchTagLine: React.FC<WatchTagLineProps> = ({ tags, variant, categ
   const inline = variant === 'inline';
   const key = tagLineKey(tags);
 
-  // The line's own width, now and on every resize (rotation, a fold).
   useLayoutEffect(() => {
     const el = rootRef.current;
     if (!el) return;
@@ -94,7 +95,6 @@ export const WatchTagLine: React.FC<WatchTagLineProps> = ({ tags, variant, categ
     return () => ro.disconnect();
   }, []);
 
-  // Which chips fit, read from the hidden full-size copies, before paint.
   useLayoutEffect(() => {
     const box = measureRef.current;
     if (!box) return;
@@ -109,12 +109,12 @@ export const WatchTagLine: React.FC<WatchTagLineProps> = ({ tags, variant, categ
         gap: GAP_PX[variant],
       }),
     );
-  }, [key, width, variant, inline, category]);
+  }, [key, width, variant, inline, category, t]);
 
   const shown = fit && !fit.count ? tags.slice(0, fit.shown) : [];
   const rest = tags.length - shown.length;
-  const allLabel = `Show all ${tags.length} tags`;
-  const countText = tags.length === 1 ? '1 tag' : `${tags.length} tags`;
+  const allLabel = t('watch-tag-line-show-all', { count: tags.length });
+  const countText = t('watch-tag-line-count', { count: tags.length });
   const chipClass = `${CHIP[variant]} ${HIT[variant]}`;
 
   return (
@@ -130,7 +130,7 @@ export const WatchTagLine: React.FC<WatchTagLineProps> = ({ tags, variant, categ
           key={`${i}:${tag}`}
           type="button"
           data-tag-chip=""
-          aria-label={tagChipLabel(tag)}
+          aria-label={tagChipLabel(tag, t)}
           onClick={(e) => {
             e.stopPropagation();
             onOpen(tag);

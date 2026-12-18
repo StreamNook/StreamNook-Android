@@ -40,7 +40,6 @@ interface MobileNavState {
    *  sits over the category drill (same z, mounted after it) and under the watch layer;
    *  every link closes it. */
   browseTags: string[] | null;
-  /** The cosmetics (equip) screen. */
   cosmeticsOpen: boolean;
   /** The mentions inbox, over everything else (it opens from the chat too). */
   mentionsOpen: boolean;
@@ -67,6 +66,9 @@ interface MobileNavState {
   verticalChat: VerticalChatState;
   setVerticalTall: (tall: boolean) => void;
   setVerticalChat: (state: VerticalChatState) => void;
+  watchChatVisible: boolean;
+  inPip: boolean;
+  setWatchChatSurface: (surface: { watchChatVisible: boolean; inPip: boolean }) => void;
   /** Campaign the Activity screen should scroll to and flash, set when you
    *  tap the live drop progress while watching. Cleared once consumed. */
   focusDropCampaignId: string | null;
@@ -80,13 +82,16 @@ interface MobileNavState {
    *  no tab bar, so the mini player rests above this instead. */
   chatsFloor: number | null;
   setChatsFloor: (px: number | null) => void;
-  /** Leaves Chats for the tab it was opened from. */
   exitChats: () => void;
   setTab: (tab: MobileTab) => void;
   /** Tap-through from the watch surface: shrink the player so playback (and
    *  the drop you are earning) keeps running, then land on that campaign. */
   openDropCampaign: (campaignId: string) => void;
   clearDropFocus: () => void;
+  /** Pending Rewards segment jump (emote picker link, notification tap, inbound link). */
+  rewardsSegmentAsk: { segment: 'drops' | 'badges' | 'emotes'; query?: string; seq: number } | null;
+  openRewardsSegment: (segment: 'drops' | 'badges' | 'emotes', query?: string) => void;
+  clearRewardsSegmentAsk: (seq: number) => void;
   /** A streamnook:///badge/... link (`<set>/<version>`): shrink the player,
    *  close every layer and sheet, and land on Rewards with the key set for
    *  RewardsScreen to open. */
@@ -124,7 +129,6 @@ interface MobileNavState {
   /** The open inbox turns into this conversation (whisperInbox's
    *  `openWhisperByKey` also opens an inbox when none is). */
   openWhisper: (key: string) => void;
-  /** Back from the conversation to the inbox's list. */
   closeWhisper: () => void;
   /** Your songs, on one song's detail when `focus` is given. */
   openSongs: (focus?: string | null) => void;
@@ -155,7 +159,6 @@ export function backTakenBeforePlayer(s: {
   );
 }
 
-/** Every layer a link closes: the values `openBadgeLink` has always written. */
 const LAYERS_CLOSED = {
   browseTags: null,
   settingsView: null,
@@ -181,7 +184,6 @@ function dismissEverySheet(stack: readonly string[]): void {
   useBadgeSpotlightStore.getState().close();
 }
 
-/** The name and art a lookup already found for `id`, or null. */
 function foundCopy(id: string): TwitchCategory | null {
   const record = getLinkedCategory(id);
   return record?.state === 'found' && record.category
@@ -210,7 +212,16 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
   verticalChat: 'lower',
   setVerticalTall: (tall) => set((s) => (s.verticalTall === tall ? s : { verticalTall: tall })),
   setVerticalChat: (state) => set((s) => (s.verticalChat === state ? s : { verticalChat: state })),
+  watchChatVisible: false,
+  inPip: false,
+  setWatchChatSurface: ({ watchChatVisible, inPip }) =>
+    set((s) =>
+      s.watchChatVisible === watchChatVisible && s.inPip === inPip
+        ? s
+        : { watchChatVisible, inPip },
+    ),
   focusDropCampaignId: null,
+  rewardsSegmentAsk: null,
   badgeLinkKey: null,
   linkSheetSeq: 0,
   chatsReturnTab: startTab() === 'chats' ? 'following' : startTab(),
@@ -237,6 +248,23 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
       browseTags: null,
     }),
   clearDropFocus: () => set({ focusDropCampaignId: null }),
+
+  openRewardsSegment: (segment, query) => {
+    dismissEverySheet(get().sheetStack);
+    set((s) => ({
+      playerMode: 'mini',
+      ...LAYERS_CLOSED,
+      browseCategory: null,
+      activeTab: 'rewards',
+      rewardsSegmentAsk: {
+        segment,
+        query,
+        seq: (s.rewardsSegmentAsk?.seq ?? 0) + 1,
+      },
+    }));
+  },
+  clearRewardsSegmentAsk: (seq) =>
+    set((s) => (s.rewardsSegmentAsk?.seq === seq ? { rewardsSegmentAsk: null } : s)),
 
   openBadgeLink: (key) => {
     dismissEverySheet(get().sheetStack);
@@ -363,6 +391,10 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
       }
       return true;
     }
+    // Top-level overlays mounted outside the shell (SetupWizard at z-[60],
+    // SN-584) claim Back here so hardware/gesture Back steps backward instead
+    // of backgrounding the app.
+    if (runBackClaim()) return true;
     // Back from the full watch view shrinks into the in-app mini player, so
     // browsing continues with the stream alive. Closing is the mini player's X.
     // The tall layout's grown chat folds back to the lower third first (SN-40).
@@ -403,7 +435,6 @@ export const useMobileNavStore = create<MobileNavState>((set, get) => ({
   },
 }));
 
-/** Installed once by MobileApp; consumed by the native back callback. */
 export function installBackHandler(): () => void {
   const w = window as Window & { __SN_BACK__?: () => boolean };
   w.__SN_BACK__ = () => useMobileNavStore.getState().handleBack();

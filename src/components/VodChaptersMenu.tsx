@@ -3,14 +3,11 @@ import { motion } from 'framer-motion';
 import { Clapperboard } from 'lucide-react';
 import type { VodChapter } from '../types';
 import { formatVodTime } from '../utils/vodProgress';
+import { useT } from '../i18n';
 
 /**
- * The chapter list for a VOD: every category the broadcast ran under, with
- * its box art, start time and length. Opened from the Chapters control in the
- * player bar; a row seeks the player to that chapter.
- *
- * The menu glass, whose plate stays near-opaque at every glassiness, so its
- * rows stay legible whatever plays underneath.
+ * The chapter list for a VOD: every category the broadcast ran under. The menu
+ * glass plate stays near-opaque at every glassiness so rows stay legible over video.
  */
 const VodChaptersMenu = forwardRef<
   HTMLDivElement,
@@ -20,6 +17,7 @@ const VodChaptersMenu = forwardRef<
     onSeek: (secs: number) => void;
   }
 >(function VodChaptersMenu({ chapters, current, onSeek }, ref) {
+  const t = useT();
   return (
     <motion.div
       ref={ref}
@@ -33,11 +31,11 @@ const VodChaptersMenu = forwardRef<
       onContextMenu={(e) => e.preventDefault()}
       data-no-wheel-volume
       role="menu"
-      aria-label="Chapters"
+      aria-label={t('vod-chapters-menu-title')}
       className="player-fs-popover glass-flyout absolute bottom-16 left-3 z-[60] w-80 max-h-[60%] overflow-y-auto scrollbar-thin rounded-xl"
     >
       <div className="px-2 pb-1.5 pt-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">
-        Chapters
+        {t('vod-chapters-menu-title')}
       </div>
       {chapters.map((c) => {
         const active = current?.start_secs === c.start_secs;

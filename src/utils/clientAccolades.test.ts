@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { t } from '../i18n';
 import {
-  CLIENT_ACCOLADE_TOASTS,
+  CLIENT_ACCOLADE_TOAST_KEYS,
   createEarner,
   restlessReached,
   storageAnnouncedStore,
   type AnnouncedStore,
 } from './clientAccolades';
 
-/** An announced store in memory, per account. */
 function memoryStore(): AnnouncedStore & { sets: Map<string, Set<string>> } {
   const sets = new Map<string, Set<string>>();
   return {
@@ -17,7 +17,6 @@ function memoryStore(): AnnouncedStore & { sets: Map<string, Set<string>> } {
   };
 }
 
-/** A grant the test settles by hand. */
 function pendingGrants() {
   const calls: Array<{ id: string; ok: (v: boolean) => void; fail: (e: Error) => void }> = [];
   return {
@@ -42,9 +41,9 @@ function rig(userId: string | null = 'u1') {
 
 describe('the ids Rust allows', () => {
   it('are exactly the four client-attested accolades, each with its own line', () => {
-    expect(Object.keys(CLIENT_ACCOLADE_TOASTS).sort()).toEqual(['insomniac', 'perfect_corner', 'shiny_peepo', 'worth_the_wait']);
-    expect(CLIENT_ACCOLADE_TOASTS.insomniac).toBe('Achievement unlocked: Restless. The Midnight Atmosphere is yours.');
-    expect(CLIENT_ACCOLADE_TOASTS.perfect_corner).toBe('Achievement unlocked: Perfect Corner.');
+    expect(Object.keys(CLIENT_ACCOLADE_TOAST_KEYS).sort()).toEqual(['insomniac', 'perfect_corner', 'shiny_peepo', 'worth_the_wait']);
+    expect(t(CLIENT_ACCOLADE_TOAST_KEYS.insomniac)).toBe('Achievement unlocked: Restless. The Midnight Atmosphere is yours.');
+    expect(t(CLIENT_ACCOLADE_TOAST_KEYS.perfect_corner)).toBe('Achievement unlocked: Perfect Corner.');
   });
 });
 

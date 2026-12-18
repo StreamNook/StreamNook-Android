@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { Logger } from '../utils/logger';
 import type { ClipTarget } from '../utils/clipTarget';
+import { t as translate } from '../i18n';
 
 export interface MadeClipView {
   slug: string;
@@ -84,7 +85,6 @@ type MissingMadeKeys = Exclude<keyof MadeClipView, (typeof MADE_VIEW_KEYS)[numbe
 const noMadeKeyMissing: MissingMadeKeys extends never ? true : false = true;
 void noMadeKeyMissing;
 type MissingKeys = Exclude<keyof ClipSessionView, (typeof SESSION_VIEW_KEYS)[number]>;
-// A key added to the view and not to the list fails the type check here.
 const noKeyMissing: MissingKeys extends never ? true : false = true;
 void noKeyMissing;
 
@@ -98,7 +98,6 @@ export const useClipSessionStore = create<ClipSessionStore>(() => ({
   state: { rev: 0, view: null, finishing: 0 },
 }));
 
-/** Keeps `next` only when it is newer than what the store holds. */
 export function applyClipState(next: ClipState | null | undefined): void {
   if (!next || typeof next.rev !== 'number') return;
   const held = useClipSessionStore.getState().state;
@@ -142,7 +141,7 @@ export function refreshClipSession(): void {
 }
 
 function words(e: unknown): string {
-  return String(e).replace(/^Error:\s*/, '') || "Twitch couldn't make the clip. Try again.";
+  return String(e).replace(/^Error:\s*/, '') || translate('clip-session-store-make-failed');
 }
 
 /** Opens the editor for a target. Resolves to Rust's words when it refuses, else null. */

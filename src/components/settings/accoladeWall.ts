@@ -1,16 +1,13 @@
 // The public accolade wall for one member: which accolades they can still reach,
-// which they hold, and the words each medallion carries for someone looking at
-// their profile (a number the member hides, or one the public view never reads,
-// never appears in a hint, and a locked secret is not listed).
-//
-// Pure, with no React. Your own wall is not built here: Rust builds it
-// (`own_accolades`), counting everything every platform counts. The accolades
-// come from accolades.catalog.json; the public cases in accolades.cases.json pin
-// the output, and Rust and the streamnook.app member page run the same cases.
+// which they hold, and the words each medallion carries. A number the member
+// hides, or one the public view never reads, never appears in a hint. Your own
+// wall is built by Rust (`own_accolades`). The public cases in
+// accolades.cases.json pin the output; Rust and streamnook.app run the same cases.
 import { CATALOG, type AccoladeDef, type RuleStat } from '../../utils/accoladeCatalogData';
 import { isPalindrome, outOfReachAccolades } from '../../utils/accoladeReach';
 import { memberNumberName } from '../../utils/memberNumberNames';
 import { isStatHidden, type ProfileStatKey } from '../../services/profileVisibility';
+import type { AppFormatter } from '../../i18n/format';
 
 export interface WallInput {
   messages: number;
@@ -21,7 +18,6 @@ export interface WallInput {
   points: number;
   /** Paints, 7TV badges and StreamNook cosmetics together. */
   cosmetics: number;
-  /** Whole years on Twitch. */
   years: number;
   member_number: number | null;
   /** Accolade ids stored for the member (user_accolades). */
@@ -48,10 +44,6 @@ export interface AccoladeWall {
   items: WallItem[];
 }
 
-const grouped = new Intl.NumberFormat('en-US');
-const fmt = (v: number): string => grouped.format(Math.round(v));
-
-/** The stat switch that hides the number behind each stat-based accolade. */
 const HIDING_KEY: Partial<Record<RuleStat, ProfileStatKey>> = {
   messages: 'messages',
   hours: 'hours',
@@ -60,17 +52,16 @@ const HIDING_KEY: Partial<Record<RuleStat, ProfileStatKey>> = {
   years: 'twitch_age',
 };
 
-/** Triple Threat: talk, watch and collect until all three run deep. */
 const TRIPLE = { messages: 1000, hours: 100, drops: 25 };
 
-export function buildAccoladeWall(input: WallInput): AccoladeWall {
+export function buildAccoladeWall(input: WallInput, format: AppFormatter): AccoladeWall {
+  const fmt = (v: number): string => format.number(Math.round(v));
   // The stored set: a season or Cake Day lights only when the server saved it.
   const saved = new Set(input.saved);
 
   const closed = outOfReachAccolades(input.member_number);
   const meme = memberNumberName(input.member_number);
 
-  /** Whether the numbers alone light an accolade (Completionist is decided below). */
   const reached = (d: AccoladeDef): boolean => {
     const r = d.rule;
     if ('stat' in r) return input[r.stat] >= r.n;

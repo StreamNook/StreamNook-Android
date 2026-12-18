@@ -1,6 +1,5 @@
 import type { ThirdPartyBadge } from '../services/badgeService';
 
-/** The chat_design fields that decide which badges a chatter shows. */
 export interface BadgeDisplaySettings {
   show_badges?: boolean;
   show_third_party_badges?: boolean;
@@ -11,7 +10,6 @@ export interface VisibleChatterBadges<T, S> {
   twitch: readonly T[];
   seventv: S | null;
   thirdParty: readonly ThirdPartyBadge[];
-  /** Whether the StreamNook badge may show (membership is the caller's check). */
   streamNook: boolean;
 }
 
@@ -57,7 +55,10 @@ export function visibleChatterBadges<T, S>(
   const badgesOn = design?.show_badges !== false;
   const thirdPartyOn = design?.show_third_party_badges !== false;
   const hidden = design?.hidden_badge_providers ?? NONE;
-  const isHidden = (src?: string) => hidden.includes((src || '').toLowerCase());
+  const isHidden = (src?: string) => {
+    const target = (src || '').toLowerCase();
+    return hidden.some((h) => h.toLowerCase() === target);
+  };
   const keptThirdParty = !thirdPartyOn
     ? NONE
     : hidden.length === 0
@@ -87,10 +88,8 @@ export function ownBadgeHidden(
   return memberId === currentUserId || linkedIds.includes(memberId);
 }
 
-/** A badge's provider as one key, whatever its spelling (`BTTV` and `bttv`). */
 const providerKey = (provider?: string) => (provider ?? '').toLowerCase();
 
-/** The Homies custom badge's id; its loadout key is `homies:homies-custom`. */
 const HOMIES_CUSTOM_ID = 'homies-custom';
 
 /**
@@ -109,10 +108,10 @@ export function wearCategory(b: { provider?: string; id?: string; category?: str
   if (provider === 'moltorino' && b.category === 'moltorino-owned') return 'moltorino:moltorino';
   if (b.category) return `${provider}:${b.category.toLowerCase()}`;
   if (provider === 'homies' && b.id === HOMIES_CUSTOM_ID) return `homies:${HOMIES_CUSTOM_ID}`;
+  if (provider === 'badgehq' && b.id) return `badgehq:${b.id.toLowerCase()}`;
   return `${provider}:${provider}`;
 }
 
-/** The category of a loadout key (`<provider>:<id>`) that no badge list names. */
 export function wearCategoryOfKey(key: string): string {
   const sep = key.indexOf(':');
   return wearCategory({ provider: key.slice(0, sep), id: key.slice(sep + 1) });

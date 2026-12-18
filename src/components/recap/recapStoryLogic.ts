@@ -3,8 +3,8 @@
 // The phone story (B3) reuses the paging, swipe and copy rules.
 import type { CSSProperties } from 'react';
 import type { RecapAnswerState, RecapCard, RecapCardKind, RecapEmote, RecapPage, RecapStory, ShareResult } from '../../types/recap';
+import type { TranslateFn } from '../../i18n';
 
-/** Twitch's purple: the Twitch mark, the intro's color and the shown year. */
 export const TWITCH_PURPLE = '#9146FF';
 
 /** The story is a dark stage on every theme (RecapField paints it): each
@@ -14,7 +14,6 @@ export const RECAP_STAGE_TEXT = {
   '--color-text-secondary': 'rgba(240, 236, 255, 0.7)',
 } as CSSProperties;
 
-/** One card of a kind from the story, typed. */
 export function cardOf<K extends RecapCardKind>(story: RecapStory, kind: K): Extract<RecapCard, { kind: K }> | undefined {
   return story.cards.find((c): c is Extract<RecapCard, { kind: K }> => c.kind === kind);
 }
@@ -24,7 +23,6 @@ export function cardOf<K extends RecapCardKind>(story: RecapStory, kind: K): Ext
  *  comes only when there is something on it past the hours. */
 export function storyPages(story: RecapStory): RecapPage[] {
   const pages: RecapPage[] = [...story.cards];
-  // The hours in other words, right after the intro that shows them.
   if (story.hours_math) {
     const intro = pages.findIndex((p) => p.kind === 'intro');
     pages.splice(intro + 1, 0, { kind: 'hours_math' });
@@ -44,7 +42,6 @@ export function storyPages(story: RecapStory): RecapPage[] {
   return pages;
 }
 
-/** One of the story's poking-fun emotes by name, when Rust sent it. */
 export function decorEmote(story: RecapStory, name: string): RecapEmote | null {
   return story.decor?.find((e) => e.text === name) ?? null;
 }
@@ -57,12 +54,11 @@ export function sharePicks(story: RecapStory): SharePick[] {
   return story.streamnook ? ['twitch', 'streamnook', 'both'] : ['twitch'];
 }
 
-/** Presses and keys on these act on the control and never page the story (D15). */
+/** Presses and keys on these act on the control and never page the story. */
 export const RECAP_CONTROLS = 'button, a, video, [data-recap-control]';
 
 type Closest = { closest?: (selector: string) => unknown };
 
-/** Whether a press or a key landed on a story control. */
 export function insideRecapControl(target: EventTarget | null): boolean {
   const el = target as Closest | null;
   return !!el && typeof el.closest === 'function' && el.closest(RECAP_CONTROLS) !== null;
@@ -75,7 +71,7 @@ function isVideo(target: EventTarget | null): boolean {
 export type RecapStep = 'next' | 'back' | 'close';
 
 /**
- * The key table (S3-M4). Esc always closes. Space and Enter page unless they
+ * The key table. Esc always closes. Space and Enter page unless they
  * landed on a control, which then acts once on its own. Left and Right page
  * everywhere except on the video, which seeks with them. Every other key is
  * left alone. The caller skips modifier chords before asking.
@@ -102,7 +98,6 @@ export function recapZoneStep(x: number, left: number, width: number): 'next' | 
   return width > 0 && x - left < width / 3 ? 'back' : 'next';
 }
 
-/** How far a drag must travel sideways to page. */
 export const RECAP_SWIPE_PX = 48;
 
 /** A drag across card space pages when it is mostly sideways and at least
@@ -114,7 +109,7 @@ export function recapSwipeStep(dx: number, dy: number, fromControl: boolean): 'n
 }
 
 /**
- * Window chrome a press may land on without closing the story (D21): ClipModal
+ * Window chrome a press may land on without closing the story: ClipModal
  * (it opens over the story), the title bar's bare drag surface itself (never
  * its button clusters), the window buttons and the Linux resize edges. Named
  * pieces only, so every new surface is outside by default.
@@ -129,7 +124,7 @@ export function storyChromeInside(target: Element): boolean {
 }
 
 /**
- * Where focus goes when the story closes (X4-m5, S2-m3), or null to leave it.
+ * Where focus goes when the story closes, or null to leave it.
  * Only when focus is still the story's (inside it, on body, or nowhere): a
  * press on the search box or the palette keeps its focus. Then the opener if it
  * is still in the page, else Home's scroll container.
@@ -166,26 +161,22 @@ export function focusQuietly(el: HTMLElement): void {
   el.focus({ preventScroll: true });
 }
 
-// ---- The shell's words -------------------------------------------------
-
-const SHARE_RESULT_WORDS: Record<ShareResult, string> = {
-  copied: 'Copied',
-  saved: 'Saved to Downloads',
-  shared: 'Shared',
-  link_copied: 'Link copied',
+const SHARE_RESULT_KEYS: Record<ShareResult, string> = {
+  copied: 'common-copied',
+  saved: 'recap-story-logic-saved',
+  shared: 'recap-story-logic-shared',
+  link_copied: 'recap-story-logic-link-copied',
 };
 
-/** What a share button says for 1.5 s after it worked (D17). */
-export function shareResultText(result: ShareResult): string {
-  return SHARE_RESULT_WORDS[result];
+/** What a share button says for 1.5 s after it worked. */
+export function shareResultText(result: ShareResult, t: TranslateFn): string {
+  return t(SHARE_RESULT_KEYS[result]);
 }
-
-const FALLBACK_SENTENCE = 'That did not work. Try again.';
 
 /** A command's `Err` is already a short sentence from Rust; anything else
  *  (a JS fault, an empty answer) gets a plain one. */
-export function sentenceFrom(err: unknown): string {
-  return typeof err === 'string' && err.trim() !== '' ? err : FALLBACK_SENTENCE;
+export function sentenceFrom(err: unknown, t: TranslateFn): string {
+  return typeof err === 'string' && err.trim() !== '' ? err : t('recap-story-logic-failed');
 }
 
 export type RecapStateAction = 'sign_in' | 'retry' | null;
@@ -196,37 +187,35 @@ export interface RecapStateCopy {
   action: RecapStateAction;
 }
 
-/** The state card for an answer that is not a story. */
-export function recapStateCopy(state: Exclude<RecapAnswerState, 'ready'>, year: number): RecapStateCopy {
+export function recapStateCopy(state: Exclude<RecapAnswerState, 'ready'>, year: number, t: TranslateFn): RecapStateCopy {
   switch (state) {
     case 'not_ready':
       return {
-        title: `Your ${year} Recap is still in the oven`,
-        body: 'Twitch is still putting it together. Check back in a little while.',
+        title: t('recap-state-not-ready-title', { year: String(year) }),
+        body: t('recap-state-not-ready-body'),
         action: null,
       };
     case 'signed_out':
       return {
-        title: 'Sign in to Twitch again',
-        body: 'Your Twitch session ended, so your Recap could not load.',
+        title: t('recap-state-signed-out-title'),
+        body: t('recap-state-signed-out-body'),
         action: 'sign_in',
       };
     case 'account_mismatch':
       return {
-        title: 'This Twitch session belongs to another account',
-        body: 'Sign in again with the account you watch on to see your Recap.',
+        title: t('recap-state-mismatch-title'),
+        body: t('recap-state-mismatch-body'),
         action: 'sign_in',
       };
     case 'failed':
       return {
-        title: 'Your Recap did not load',
-        body: 'Twitch did not answer this time.',
+        title: t('recap-state-failed-title'),
+        body: t('recap-state-failed-body'),
         action: 'retry',
       };
   }
 }
 
-/** The state card's button words. */
-export function recapStateButton(action: Exclude<RecapStateAction, null>): string {
-  return action === 'retry' ? 'Try again' : 'Sign in again';
+export function recapStateButton(action: Exclude<RecapStateAction, null>, t: TranslateFn): string {
+  return action === 'retry' ? t('common-try-again') : t('recap-state-sign-in-again');
 }

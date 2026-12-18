@@ -1,6 +1,4 @@
 // @vitest-environment node
-// Run with: npm test
-//
 // Entrances: rows that arrive together enter one after another, catch-up rows
 // (history, restored chat, a reconnect's refill) appear without one, and the
 // stagger never delays the retract fade.
@@ -50,6 +48,25 @@ describe('entrances', () => {
     const html = render([row('a')]);
     expect(html).toMatch(/\.sn-ov-fade \{ animation: snOvFade 240ms ease-in-out var\(--sn-ov-enter-delay, 0ms\) backwards;/);
     expect(html).toMatch(/\.sn-ov-out \{ animation: snOvOut 260ms ease both;/);
+  });
+
+  it('a row sent long before it showed up is catch-up even when nothing flagged it', () => {
+    const now = Date.now();
+    const sentAgo = (id: string, ms: number): OverlayMessage => ({ ...row(id), timestamp: new Date(now - ms).toISOString() });
+    const list = [sentAgo('old1', 60_000), sentAgo('old2', 30_000), sentAgo('live1', 1_500), sentAgo('live2', 500)];
+    const seen = new Map(list.map((m) => [m.id, now]));
+    const arrival = new Map(list.map((m, i) => [m.id, i]));
+    const delays = entranceDelays(list, seen, arrival, now);
+    expect(delays.has('old1')).toBe(false);
+    expect(delays.has('old2')).toBe(false);
+    expect(delays.get('live1')).toBe(0);
+    expect(delays.get('live2')).toBe(30);
+  });
+
+  it('a row with no real send time still enters', () => {
+    const now = Date.now();
+    const delays = entranceDelays([row('a')], new Map([['a', now]]), new Map([['a', 0]]), now);
+    expect(delays.get('a')).toBe(0);
   });
 
   it('a row seen a while ago does not enter again, and the stagger is capped', () => {

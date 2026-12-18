@@ -13,6 +13,8 @@ import { ChannelPointsIcon } from './ChannelPointsIcon';
 import { Tooltip } from './ui/Tooltip';
 import { useOutsidePress } from '../hooks/useOutsidePress';
 import { ACCENT_BUTTON, ACCENT_FILL, GLAZE_PILL } from './ui/glazeButtons';
+import { useT } from '../i18n';
+import { useFormat } from '../i18n/format';
 
 /** Opening a reward re-reads the list when it is older than this. */
 const REWARDS_STALE_MS = 30_000;
@@ -121,6 +123,8 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
   variant = 'popover',
   ignoreRef,
 }) => {
+  const t = useT();
+  const fmt = useFormat();
   const isSheet = variant === 'sheet';
   const isPane = variant === 'pane';
   const [rewards, setRewards] = useState<ChannelReward[]>([]);
@@ -163,15 +167,12 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
     }
   };
 
-  // The reward opened in the detail view, and the text typed for it.
   const [detailReward, setDetailReward] = useState<ChannelReward | null>(null);
   const [inputText, setInputText] = useState('');
 
-  // Emote reveal popup state
   const [showEmoteReveal, setShowEmoteReveal] = useState(false);
   const [revealedEmote, setRevealedEmote] = useState<UnlockedEmote | null>(null);
 
-  // Modify emote picker modal state
   const [showModifyEmoteModal, setShowModifyEmoteModal] = useState(false);
   const [modifyEmoteReward, setModifyEmoteReward] = useState<ChannelReward | null>(null);
   const [modifiableEmotes, setModifiableEmotes] = useState<Array<{
@@ -185,21 +186,19 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
   const [modifyStep, setModifyStep] = useState<'emote' | 'modifier'>('emote');
   const [selectedModifier, setSelectedModifier] = useState<{ id: string; modifier_id: string; token: string } | null>(null);
 
-  // Choose emote modal state (single-step emote selection)
   const [showChooseEmoteModal, setShowChooseEmoteModal] = useState(false);
   const [chooseEmoteReward, setChooseEmoteReward] = useState<ChannelReward | null>(null);
   const [unlockableEmotes, setUnlockableEmotes] = useState<Array<{ id: string; token: string }>>([]);
   const [isLoadingUnlockable, setIsLoadingUnlockable] = useState(false);
   const [selectedUnlockEmote, setSelectedUnlockEmote] = useState<{ id: string; token: string } | null>(null);
 
-  // Modifier display names and descriptions
   const MODIFIER_INFO: Record<string, { name: string; description: string }> = {
-    'MOD_BW': { name: 'Black & White', description: 'Grayscale version' },
-    'MOD_HF': { name: 'Flipped', description: 'Horizontally mirrored' },
-    'MOD_SG': { name: 'Sunglasses', description: 'Wearing cool shades' },
-    'MOD_SQ': { name: 'Squashed', description: 'Vertically squished' },
-    'MOD_TK': { name: 'Thinking', description: 'With thinking hand' },
-    'MOD_CV': { name: 'Cursed', description: 'Spooky distortion' },
+    'MOD_BW': { name: t('channel-points-menu-mod-bw'), description: t('channel-points-menu-mod-bw-desc') },
+    'MOD_HF': { name: t('channel-points-menu-mod-hf'), description: t('channel-points-menu-mod-hf-desc') },
+    'MOD_SG': { name: t('channel-points-menu-mod-sg'), description: t('channel-points-menu-mod-sg-desc') },
+    'MOD_SQ': { name: t('channel-points-menu-mod-sq'), description: t('channel-points-menu-mod-sq-desc') },
+    'MOD_TK': { name: t('channel-points-menu-mod-tk'), description: t('channel-points-menu-mod-tk-desc') },
+    'MOD_CV': { name: t('channel-points-menu-mod-cv'), description: t('channel-points-menu-mod-cv-desc') },
   };
 
   // Read the reward list and the backend's per-reward verdicts. Only the
@@ -222,16 +221,15 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
         Logger.error('[ChannelPointsMenu] Failed to fetch rewards:', err);
         // A list already on screen (Rust's last one) stays rather than an error.
         if (initial && fetchedAtRef.current === 0) {
-          setError(typeof err === 'string' ? err : 'Failed to load rewards');
+          setError(typeof err === 'string' ? err : t('channel-points-menu-load-failed'));
           setIsLoading(false);
         }
       },
     );
-  }, [channelLogin]);
+  }, [channelLogin, t]);
 
-  // Fetch rewards when menu opens. Rust's last judged list for the channel
-  // paints first, so a reopened menu never waits on Twitch; the fresh read
-  // replaces it when it lands.
+  // Rust's last judged list for the channel paints first, so a reopened menu
+  // never waits on Twitch; the fresh read replaces it when it lands.
   useEffect(() => {
     const seqRef = fetchSeqRef;
     const seq = seqRef.current;
@@ -276,7 +274,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
     void refreshRewards(true);
   };
 
-  // Re-read a list older than REWARDS_STALE_MS; a no-op otherwise.
   const refreshIfStale = useCallback(async () => {
     if (Date.now() - fetchedAtRef.current <= REWARDS_STALE_MS) return;
     await refreshRewards();
@@ -306,7 +303,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
     return () => window.clearTimeout(timer);
   }, [nextCooldownEnd, refreshRewards]);
 
-  // Presentational countdown tick, only while a cooldown text is visible.
   const showsCooldown = rewards.some((r) => r.availability.reason === 'on_cooldown');
   useEffect(() => {
     if (!showsCooldown) return;
@@ -331,8 +327,8 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
         redeemable: false,
         reason: 'disabled',
         cooldown_until_ms: null,
-        label: 'Gone',
-        detail: 'This reward is no longer offered',
+        label: t('channel-points-menu-gone'),
+        detail: t('channel-points-menu-gone-detail'),
       },
     };
   };
@@ -397,7 +393,9 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
       setModifiableEmotes(emotes);
     } catch (err) {
       Logger.error('[ChannelPointsMenu] Failed to fetch modifiable emotes:', err);
-      useAppStore.getState().addToast('Failed to load emotes', 'error');
+      useAppStore
+        .getState()
+        .addToast(typeof err === 'string' && err.trim() ? err : t('channel-points-menu-emotes-failed'), 'error');
     } finally {
       setIsLoadingEmotes(false);
     }
@@ -421,7 +419,9 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
       setUnlockableEmotes(emotes.map(e => ({ id: e.id, token: e.token })));
     } catch (err) {
       Logger.error('[ChannelPointsMenu] Failed to fetch unlockable emotes:', err);
-      useAppStore.getState().addToast('Failed to load emotes', 'error');
+      useAppStore
+        .getState()
+        .addToast(typeof err === 'string' && err.trim() ? err : t('channel-points-menu-emotes-failed'), 'error');
     } finally {
       setIsLoadingUnlockable(false);
     }
@@ -474,25 +474,29 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
         onBalanceUpdate();
         void refreshRewards(); // A redeem can start a cooldown or use up stock
       } else {
+        Logger.warn('[ChannelPointsMenu] Redemption refused:', {
+          channel: channelLogin,
+          rewardId: reward.id,
+          title: reward.title,
+          message: result.message,
+        });
         useAppStore.getState().addToast(result.message, 'error');
       }
     } catch (err) {
       Logger.error('[ChannelPointsMenu] Redemption error:', err);
-      useAppStore.getState().addToast(typeof err === 'string' ? err : 'Redemption failed', 'error');
+      useAppStore.getState().addToast(typeof err === 'string' ? err : t('channel-points-menu-redeem-failed'), 'error');
     } finally {
       setRedeemingId(null);
     }
   };
 
-  // Handle confirmation of modified emote unlock
   const handleModifyEmoteConfirm = async () => {
     if (!modifyEmoteReward || !selectedModifyEmote || !selectedModifier) {
-      useAppStore.getState().addToast('Please select an emote and modifier', 'error');
+      useAppStore.getState().addToast(t('channel-points-menu-pick-emote-modifier'), 'error');
       return;
     }
     if (!liveOf(modifyEmoteReward).availability.redeemable) return;
 
-    // Use the full modified emote ID from the API (e.g., "1022569_BW")
     const finalEmoteId = selectedModifier.id;
 
     setShowModifyEmoteModal(false);
@@ -508,27 +512,31 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
       });
 
       if (result.success) {
-        // Show emote reveal popup with the token (actual emote name like "hamzDead_BW")
-        // Use the token from selectedModifier since backend doesn't have it
+        // The name is the token (e.g. "hamzDead_BW"), which the backend does not return.
         const emoteToReveal = {
           id: selectedModifier.id,
-          name: selectedModifier.token, // Use the actual emote name, not the numeric ID
+          name: selectedModifier.token,
           image_url: `https://static-cdn.jtvnw.net/emoticons/v2/${selectedModifier.id}/default/dark/2.0`,
         };
         setRevealedEmote(emoteToReveal);
         setShowEmoteReveal(true);
         onBalanceUpdate();
         void refreshRewards();
-        // Trigger emote refresh
         if (onEmotesChange) {
           onEmotesChange();
         }
       } else {
+        Logger.warn('[ChannelPointsMenu] Modify emote refused:', {
+          channel: channelLogin,
+          rewardId: modifyEmoteReward.id,
+          title: modifyEmoteReward.title,
+          message: result.message,
+        });
         useAppStore.getState().addToast(result.message, 'error');
       }
     } catch (err) {
       Logger.error('[ChannelPointsMenu] Modify emote error:', err);
-      useAppStore.getState().addToast(typeof err === 'string' ? err : 'Failed to modify emote', 'error');
+      useAppStore.getState().addToast(typeof err === 'string' ? err : t('channel-points-menu-modify-failed'), 'error');
     } finally {
       setRedeemingId(null);
       setModifyEmoteReward(null);
@@ -538,10 +546,9 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
     }
   };
 
-  // Handle confirmation of chosen emote unlock
   const handleChooseEmoteConfirm = async () => {
     if (!chooseEmoteReward || !selectedUnlockEmote) {
-      useAppStore.getState().addToast('Please select an emote', 'error');
+      useAppStore.getState().addToast(t('channel-points-menu-pick-emote'), 'error');
       return;
     }
     if (!liveOf(chooseEmoteReward).availability.redeemable) return;
@@ -559,7 +566,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
       });
 
       if (result.success) {
-        // Show emote reveal popup
         const emoteToReveal = {
           id: selectedUnlockEmote.id,
           name: selectedUnlockEmote.token,
@@ -569,16 +575,21 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
         setShowEmoteReveal(true);
         onBalanceUpdate();
         void refreshRewards();
-        // Trigger emote refresh
         if (onEmotesChange) {
           onEmotesChange();
         }
       } else {
+        Logger.warn('[ChannelPointsMenu] Choose emote refused:', {
+          channel: channelLogin,
+          rewardId: chooseEmoteReward.id,
+          title: chooseEmoteReward.title,
+          message: result.message,
+        });
         useAppStore.getState().addToast(result.message, 'error');
       }
     } catch (err) {
       Logger.error('[ChannelPointsMenu] Choose emote error:', err);
-      useAppStore.getState().addToast(typeof err === 'string' ? err : 'Failed to unlock emote', 'error');
+      useAppStore.getState().addToast(typeof err === 'string' ? err : t('channel-points-menu-unlock-failed'), 'error');
     } finally {
       setRedeemingId(null);
       setChooseEmoteReward(null);
@@ -586,7 +597,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
     }
   };
 
-  // Current verdicts for whichever view is open.
   const detail = detailReward ? liveOf(detailReward) : null;
   const detailKind = detail ? detail.view.kind : null;
   const detailTakesText = !!detail?.view.takes_text;
@@ -611,7 +621,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
     <ChannelPointsIcon size={size} className={className} />
   ));
 
-  const pointsName = customPointsName || 'Channel Points';
+  const pointsName = customPointsName || t('channel-points-menu-default-name');
   const balance = currentBalance ?? snapshotBalance;
   const showSearch = !isSheet && rewards.length > SEARCH_FROM;
   const q = showSearch ? query.trim().toLowerCase() : '';
@@ -619,7 +629,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
     ? rewards.filter((r) => `${r.title}\n${r.prompt ?? ''}\n${r.description ?? ''}`.toLowerCase().includes(q))
     : rewards;
 
-  // The popover rises from the points button at the composer's left edge.
   const popoverMotion = isSheet || isPane
     ? {}
     : {
@@ -636,14 +645,14 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
         onClick={retryRewards}
         className="mt-2 text-xs text-accent hover:underline"
       >
-        Try again
+        {t('common-try-again')}
       </button>
     </div>
   ) : (
     <div className="px-4 py-6 text-center">
-      <p className="text-textSecondary text-sm">No rewards available</p>
+      <p className="text-textSecondary text-sm">{t('channel-points-menu-empty')}</p>
       <p className="text-textMuted text-xs mt-1">
-        This channel hasn't set up any rewards yet
+        {t('channel-points-menu-empty-hint')}
       </p>
     </div>
   );
@@ -666,26 +675,23 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
     >
       {isSheet ? (
         <>
-          {/* The balance leads, as on the Bits tab: art, number, the
-              channel's name for its points; refresh at the far end. */}
           <div className={`mb-4 flex items-center gap-2.5 border-b border-borderSubtle pb-3 ${overlayOpen ? 'invisible' : ''}`}>
             {pointsGlyph(24, customPointsIconUrl ? 'flex-shrink-0' : 'flex-shrink-0 text-accent-neon')}
             <span className="min-w-0 truncate text-[13px] text-textSecondary">
-              <span className="text-[17px] font-bold tabular-nums text-textPrimary">{balance?.toLocaleString() ?? '--'}</span>{' '}
+              <span className="text-[17px] font-bold tabular-nums text-textPrimary">{balance !== null && balance !== undefined ? fmt.number(balance) : '--'}</span>{' '}
               {pointsName}
             </span>
             <button
               type="button"
               onClick={handleRefreshBalance}
               disabled={isRefreshingBalance}
-              aria-label={`Refresh ${customPointsName || 'channel points'} balance`}
+              aria-label={t('channel-points-menu-refresh-balance', { name: pointsName })}
               className="-mr-2 ml-auto flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-textSecondary transition-colors active:bg-white/[0.08] disabled:opacity-60"
             >
               <RefreshCw size={16} className={isRefreshingBalance ? 'animate-spin' : ''} />
             </button>
           </div>
 
-          {/* Content. The sheet scrolls. */}
           <div className={overlayOpen ? 'invisible' : ''}>
             {isLoading ? (
               <div className="flex items-center justify-center py-8">
@@ -765,14 +771,13 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
         </>
       ) : (
         <>
-          {/* The balance leads; a search joins it once the list is long. */}
           <div className={`flex items-center gap-2 border-b border-white/[0.06] py-2 pl-2 pr-2.5 ${overlayOpen ? 'invisible' : ''}`}>
-            <Tooltip content="Click to refresh" side="top">
+            <Tooltip content={t('channel-points-menu-click-refresh')} side="top">
               <button
                 type="button"
                 onClick={handleRefreshBalance}
                 disabled={isRefreshingBalance}
-                aria-label={`${pointsName}: ${balance?.toLocaleString() ?? 'unknown'}. Refresh`}
+                aria-label={t('channel-points-menu-balance-refresh', { name: pointsName, balance: balance !== null && balance !== undefined ? fmt.number(balance) : t('channel-points-menu-balance-unknown') })}
                 className="flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-white/[0.05] disabled:opacity-70"
               >
                 {customPointsIconUrl ? (
@@ -788,7 +793,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                   />
                 )}
                 <span className="text-[16px] font-bold leading-none tabular-nums text-textPrimary">
-                  {balance?.toLocaleString() ?? '--'}
+                  {balance !== null && balance !== undefined ? fmt.number(balance) : '--'}
                 </span>
                 <span className="truncate text-[12px] leading-none text-textMuted">{pointsName}</span>
               </button>
@@ -799,16 +804,16 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                 <input
                   value={query}
                   onChange={(e) => changeQuery(e.target.value)}
-                  placeholder="Find a reward"
+                  placeholder={t('channel-points-menu-find')}
                   spellCheck={false}
-                  aria-label="Find a reward"
+                  aria-label={t('channel-points-menu-find')}
                   className="min-w-0 flex-1 bg-transparent text-[12px] text-textPrimary outline-none placeholder:text-textMuted"
                 />
                 {query && (
                   <button
                     type="button"
                     onClick={() => changeQuery('')}
-                    aria-label="Clear the search"
+                    aria-label={t('common-clear-search')}
                     className="flex-shrink-0 text-textMuted transition-colors hover:text-textPrimary"
                   >
                     <X size={12} />
@@ -825,7 +830,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
           >
             {isLoading ? (
               // The shape of the list, so it settles in place when it lands.
-              <div className="animate-pulse" aria-busy="true" aria-label="Loading rewards">
+              <div className="animate-pulse" aria-busy="true" aria-label={t('channel-points-menu-loading')}>
                 {[0.62, 0.48, 0.7, 0.4, 0.56, 0.44].map((w) => (
                   <div key={w} className="mx-1.5 flex items-center gap-2.5 px-2 py-2">
                     <span className="h-[38px] w-[38px] flex-shrink-0 rounded-full bg-white/[0.05]" />
@@ -840,7 +845,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
             ) : error || rewards.length === 0 ? (
               errorOrEmpty
             ) : shownRewards.length === 0 ? (
-              <p className="px-4 py-6 text-center text-[12px] text-textMuted">No rewards match “{query.trim()}”</p>
+              <p className="px-4 py-6 text-center text-[12px] text-textMuted">{t('channel-points-menu-no-match', { query: query.trim() })}</p>
             ) : (
               // Rust drops a reward that turned off or sold out while the menu
               // is open; it folds away (and one coming back unfolds) instead of
@@ -878,7 +883,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                     >
                       <RewardArt reward={reward} size={28} dim={!available} />
 
-                      {/* Full name on up to two lines, then why it is blocked or what it asks */}
                       <span className="min-w-0 flex-1">
                         <Tooltip content={reward.title} delay={500}>
                           <span
@@ -892,17 +896,22 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                             text={status}
                             reason={reward.availability.reason}
                             className="mt-0.5 !text-[11.5px]"
-                            title={reward.availability.detail ?? undefined}
+                            title={
+                              about && reward.availability.detail
+                                ? `${reward.availability.detail} - ${about}`
+                                : (reward.availability.detail ?? about ?? undefined)
+                            }
                           />
                         ) : about || takesText ? (
-                          <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[11.5px] leading-snug text-textMuted">
-                            {takesText && <MessageSquareText size={11} className="flex-shrink-0" aria-label="Asks for a message" />}
-                            <span className="truncate">{about ?? 'Asks for a message'}</span>
-                          </span>
+                          <Tooltip content={about ?? t('channel-points-menu-asks-message')} delay={450} describe>
+                            <span className="mt-0.5 flex min-w-0 items-start gap-1 text-[11.5px] leading-snug text-textMuted">
+                              {takesText && <MessageSquareText size={11} className="mt-0.5 flex-shrink-0" aria-label={t('channel-points-menu-asks-message')} />}
+                              <span className="line-clamp-2 break-words">{about ?? t('channel-points-menu-asks-message')}</span>
+                            </span>
+                          </Tooltip>
                         ) : null}
                       </span>
 
-                      {/* Cost, always visible; under it, how far off a reward out of reach is */}
                       <span className="flex flex-shrink-0 flex-col items-end gap-1">
                         <span
                           className={`flex items-center gap-1 text-[12.5px] font-semibold tabular-nums ${available ? 'text-textPrimary' : 'text-textMuted'}`}
@@ -926,8 +935,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
         </>
       )}
 
-      {/* Reward detail: the full name, what it does, why it is blocked, and
-          the text box for rewards that ask for one */}
       {detail && (
         <div
           className="animate-scale-in absolute inset-0 flex flex-col overflow-hidden z-50"
@@ -939,20 +946,20 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
               type="button"
               onClick={closeDetail}
               className="flex items-center gap-1 px-1.5 py-1 text-xs font-medium text-textSecondary hover:text-textPrimary hover:bg-glass rounded-md transition-colors"
-              aria-label="Back to rewards"
+              aria-label={t('channel-points-menu-back')}
             >
               <CaretLeft size={16} weight="bold" aria-hidden />
-              Rewards
+              {t('channel-points-menu-rewards')}
             </button>
             {isSheet ? (
               <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-sm font-bold tabular-nums ${detail.availability.affordable ? 'bg-accent/20 text-accent' : 'bg-red-500/15 text-red-400'}`}>
                 {pointsGlyph(14)}
-                {detail.cost.toLocaleString()}
+                {fmt.number(detail.cost)}
               </div>
             ) : (
               <div className={`flex items-center gap-1.5 pr-1.5 text-sm font-bold tabular-nums ${detail.availability.affordable ? 'text-textPrimary' : 'text-textMuted'}`}>
                 {pointsGlyph(14, detail.availability.affordable ? 'text-accent-neon' : '')}
-                {detail.cost.toLocaleString()}
+                {fmt.number(detail.cost)}
               </div>
             )}
           </div>
@@ -995,7 +1002,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
               <textarea
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
-                placeholder={detailKind === 'input' ? 'Type your answer...' : 'Type your message...'}
+                placeholder={detailKind === 'input' ? t('channel-points-menu-answer-placeholder') : t('channel-points-menu-message-placeholder')}
                 maxLength={INPUT_MAX}
                 rows={3}
                 autoFocus
@@ -1018,7 +1025,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
             ) : detailTakesText ? (
               <span className="text-xs text-textMuted tabular-nums">{inputText.length}/{INPUT_MAX}</span>
             ) : (
-              <span className="text-xs text-textMuted">Can't be undone</span>
+              <span className="text-xs text-textMuted">{t('channel-points-menu-irreversible')}</span>
             )}
             <button
               type="button"
@@ -1033,7 +1040,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
         </div>
       )}
 
-      {/* Emote Reveal Popup */}
       {showEmoteReveal && revealedEmote && (
         <div 
           className={`animate-scale-in absolute inset-0 flex flex-col items-center justify-center overflow-hidden z-50`}
@@ -1042,7 +1048,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
             setRevealedEmote(null);
           }}
         >
-          {/* Sparkle background effect */}
           <div className="absolute inset-0 overflow-hidden pointer-events-none">
             <div className="absolute top-1/4 left-1/4 w-2 h-2 bg-yellow-400 rounded-full animate-ping" style={{ animationDelay: '0s' }} />
             <div className="absolute top-1/3 right-1/4 w-1.5 h-1.5 bg-purple-400 rounded-full animate-ping" style={{ animationDelay: '0.2s' }} />
@@ -1050,12 +1055,10 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
             <div className="absolute top-1/2 right-1/3 w-1 h-1 bg-pink-400 rounded-full animate-ping" style={{ animationDelay: '0.6s' }} />
           </div>
 
-          {/* Title */}
           <div className="text-yellow-400 text-lg font-bold mb-4 animate-pulse sn-decor">
-            🎉 You unlocked an emote! 🎉
+            {t('channel-points-menu-unlocked')}
           </div>
 
-          {/* Emote image */}
           <div className="relative mb-4">
             <div 
               className="absolute inset-0 bg-gradient-to-r from-purple-500 via-pink-500 to-yellow-500 rounded-xl animate-spin-slow opacity-50 blur-xl"
@@ -1069,34 +1072,28 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
             />
           </div>
 
-          {/* Emote name */}
           <div className="text-2xl font-bold text-textPrimary mb-2">
             {revealedEmote.name}
           </div>
 
-          {/* Tap to dismiss */}
           <div className="text-xs text-textMuted mt-4">
-            Tap to dismiss
+            {t('channel-points-menu-tap-dismiss')}
           </div>
         </div>
       )}
 
-      {/* Modify Emote Picker Modal */}
       {showModifyEmoteModal && modifyEmoteReward && (
         <div 
           className={`animate-scale-in absolute inset-0 z-50 flex flex-col overflow-hidden`}
         >
-          {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-borderSubtle">
             <div className="flex items-center gap-3">
               <button
                 onClick={() => {
                   if (modifyStep === 'modifier') {
-                    // Go back to emote selection
                     setModifyStep('emote');
                     setSelectedModifier(null);
                   } else {
-                    // Close modal
                     setShowModifyEmoteModal(false);
                     setModifyEmoteReward(null);
                     setSelectedModifyEmote(null);
@@ -1114,7 +1111,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
               </button>
               <div>
                 <h3 className="text-base font-semibold text-textPrimary">
-                  {modifyStep === 'emote' ? 'Select an Emote' : 'Choose Modification'}
+                  {modifyStep === 'emote' ? t('channel-points-menu-select-emote') : t('channel-points-menu-choose-modification')}
                 </h3>
                 <p className="text-xs text-textSecondary">{modifyEmoteReward.title}</p>
               </div>
@@ -1126,26 +1123,24 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                 <ChannelPointsIcon size={14} className="text-accent" />
               )}
               <span className="text-sm font-bold text-accent">
-                {modifyEmoteReward.cost.toLocaleString()}
+                {fmt.number(modifyEmoteReward.cost)}
               </span>
             </div>
           </div>
 
-          {/* Content */}
           <div className="flex-1 overflow-y-auto p-4 scrollbar-thin">
             {modifyStep === 'emote' ? (
-              // Step 1: Emote Selection
               <>
                 {isLoadingEmotes ? (
                   <div className="flex items-center justify-center h-32">
                     <div className="flex flex-col items-center gap-2">
                       <div className="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin" />
-                      <span className="text-sm text-textSecondary">Loading emotes...</span>
+                      <span className="text-sm text-textSecondary">{t('channel-points-menu-loading-emotes')}</span>
                     </div>
                   </div>
                 ) : modifiableEmotes.length === 0 ? (
                   <div className="flex items-center justify-center h-32">
-                    <p className="text-sm text-textSecondary">No emotes available to modify</p>
+                    <p className="text-sm text-textSecondary">{t('channel-points-menu-no-emotes-modify')}</p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-6 gap-1.5">
@@ -1189,13 +1184,11 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                 )}
               </>
             ) : (
-              // Step 2: Modifier Selection
               <div className="flex flex-col gap-4">
-                {/* Modifier Grid - show modifications for selected emote */}
                 <div className="grid grid-cols-2 gap-2">
                   {modifiableEmotes.find(e => e.id === selectedModifyEmote)?.modifications.map((modification) => {
                     const isSelected = selectedModifier?.id === modification.id;
-                    const modInfo = MODIFIER_INFO[modification.modifier_id] || { name: modification.token, description: 'Modified emote' };
+                    const modInfo = MODIFIER_INFO[modification.modifier_id] || { name: modification.token, description: t('channel-points-menu-mod-default-desc') };
                     const shortCode = modification.id.split('_').pop() || '';
                     return (
                       <button
@@ -1214,7 +1207,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                           alt={modification.token}
                           className="w-10 h-10 object-contain rounded-lg"
                           onError={(e) => {
-                            // Fallback to showing short code if image fails
                             e.currentTarget.style.display = 'none';
                           }}
                         />
@@ -1233,7 +1225,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
             )}
           </div>
 
-          {/* Footer */}
           <div className="flex items-center justify-between p-4 border-t border-borderSubtle">
             <p
               className={`text-xs ${modifyBlocked ? 'text-yellow-400' : 'text-textSecondary'}`}
@@ -1243,11 +1234,11 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                 ? modifyBlocked
                 : modifyStep === 'emote'
                 ? selectedModifyEmote
-                  ? `Selected: ${modifiableEmotes.find(e => e.id === selectedModifyEmote)?.token || 'Unknown'}`
-                  : 'Click an emote to select it'
+                  ? t('channel-points-menu-selected', { name: modifiableEmotes.find(e => e.id === selectedModifyEmote)?.token || t('channel-points-menu-unknown') })
+                  : t('channel-points-menu-click-emote')
                 : selectedModifier
-                  ? `Effect: ${MODIFIER_INFO[selectedModifier.modifier_id]?.name || selectedModifier.token}`
-                  : 'Choose a modification effect'
+                  ? t('channel-points-menu-effect', { name: MODIFIER_INFO[selectedModifier.modifier_id]?.name || selectedModifier.token })
+                  : t('channel-points-menu-choose-effect')
               }
             </p>
             <div className="flex gap-2">
@@ -1266,7 +1257,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                 }}
                 className={`${GLAZE_PILL} h-9 px-4 text-sm`}
               >
-                {modifyStep === 'modifier' ? 'Back' : 'Cancel'}
+                {modifyStep === 'modifier' ? t('common-back') : t('common-cancel')}
               </button>
               {modifyStep === 'emote' ? (
                 <button
@@ -1275,7 +1266,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                   className={`${ACCENT_BUTTON} h-9 px-4 !text-sm disabled:cursor-not-allowed`}
                   style={ACCENT_FILL}
                 >
-                  Next
+                  {t('common-next')}
                 </button>
               ) : (
                 <button
@@ -1284,7 +1275,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                   className={`${ACCENT_BUTTON} h-9 px-4 !text-sm disabled:cursor-not-allowed`}
                   style={ACCENT_FILL}
                 >
-                  {redeemingId !== null ? 'Unlocking...' : 'Confirm'}
+                  {redeemingId !== null ? t('channel-points-menu-unlocking') : t('common-confirm')}
                 </button>
               )}
             </div>
@@ -1292,12 +1283,10 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
         </div>
       )}
 
-      {/* Choose Emote Modal - Single step emote picker */}
       {showChooseEmoteModal && chooseEmoteReward && (
         <div 
           className={`animate-scale-in absolute inset-0 z-50 flex flex-col overflow-hidden`}
         >
-          {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-borderSubtle">
             <div className="flex items-center gap-3">
               <button
@@ -1311,7 +1300,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                 <PhX size={18} weight="bold" aria-hidden />
               </button>
               <div>
-                <h3 className="text-base font-semibold text-textPrimary">Choose an Emote</h3>
+                <h3 className="text-base font-semibold text-textPrimary">{t('channel-points-menu-choose-emote')}</h3>
                 <p className="text-xs text-textSecondary">{chooseEmoteReward.title}</p>
               </div>
             </div>
@@ -1322,12 +1311,11 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                 <ChannelPointsIcon size={14} className="text-accent" />
               )}
               <span className="text-sm font-bold text-accent">
-                {chooseEmoteReward.cost.toLocaleString()}
+                {fmt.number(chooseEmoteReward.cost)}
               </span>
             </div>
           </div>
 
-          {/* Content */}
           <div className="flex-1 overflow-y-auto p-4 scrollbar-thin">
             {isLoadingUnlockable ? (
               <div className="flex items-center justify-center h-32">
@@ -1335,7 +1323,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
               </div>
             ) : unlockableEmotes.length === 0 ? (
               <div className="flex items-center justify-center h-32">
-                <p className="text-sm text-textSecondary">No emotes available to unlock</p>
+                <p className="text-sm text-textSecondary">{t('channel-points-menu-no-emotes-unlock')}</p>
               </div>
             ) : (
               <div className="grid grid-cols-6 gap-1.5">
@@ -1378,7 +1366,6 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
             )}
           </div>
 
-          {/* Footer */}
           <div className="flex items-center justify-between p-4 border-t border-borderSubtle">
             <p
               className={`text-xs ${chooseBlocked ? 'text-yellow-400' : 'text-textSecondary'}`}
@@ -1387,8 +1374,8 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
               {chooseBlocked
                 ? chooseBlocked
                 : selectedUnlockEmote
-                ? `Selected: ${selectedUnlockEmote.token}`
-                : 'Click an emote to select it'
+                ? t('channel-points-menu-selected', { name: selectedUnlockEmote.token })
+                : t('channel-points-menu-click-emote')
               }
             </p>
             <div className="flex gap-2">
@@ -1400,7 +1387,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                 }}
                 className={`${GLAZE_PILL} h-9 px-4 text-sm`}
               >
-                Cancel
+                {t('common-cancel')}
               </button>
               <button
                 onClick={handleChooseEmoteConfirm}
@@ -1408,7 +1395,7 @@ const ChannelPointsMenu: React.FC<ChannelPointsMenuProps> = ({
                 className={`${ACCENT_BUTTON} h-9 px-4 !text-sm disabled:cursor-not-allowed`}
                 style={ACCENT_FILL}
               >
-                {redeemingId !== null ? 'Unlocking...' : 'Unlock'}
+                {redeemingId !== null ? t('channel-points-menu-unlocking') : t('channel-points-menu-unlock')}
               </button>
             </div>
           </div>

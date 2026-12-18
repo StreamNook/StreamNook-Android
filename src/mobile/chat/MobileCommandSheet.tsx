@@ -5,17 +5,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Lock } from 'phosphor-react';
+import { useT } from '../../i18n';
 import { MobileSheet } from '../ui/MobileSheet';
 import { useAppStore } from '../../stores/AppStore';
 import { Logger } from '../../utils/logger';
 
-/** One row of `command_catalog` (services/command_catalog.rs). */
 interface CatalogRow {
   name: string;
   usage: string;
   description: string;
   category: string;
-  /** The section header the row sits under. */
   label: string;
   /** What the row needs when your role here does not allow it. */
   lock?: string;
@@ -26,7 +25,6 @@ interface Props {
   onClose: () => void;
   /** The room's bare Twitch login. */
   channel: string;
-  /** Insert `/name ` into the composer. */
   onPick: (cmd: { name: string }) => void;
 }
 
@@ -43,10 +41,12 @@ function sectionsOf(rows: CatalogRow[]): { label: string; rows: CatalogRow[] }[]
 }
 
 export const MobileCommandSheet: React.FC<Props> = ({ open, onClose, channel, onPick }) => {
+  const t = useT();
   // Rust reads your own commands from settings; a change re-asks.
   const userCommands = useAppStore((s) => s.settings.chat_commands?.user_commands);
   const [q, setQ] = useState('');
   const [visible, setVisible] = useState<CatalogRow[]>([]);
+  const [answered, setAnswered] = useState(false);
   const sections = useMemo(() => sectionsOf(visible), [visible]);
 
   useEffect(() => {
@@ -56,18 +56,21 @@ export const MobileCommandSheet: React.FC<Props> = ({ open, onClose, channel, on
       .then((rows) => {
         if (live) setVisible(rows);
       })
-      .catch((err) => Logger.warn('[MobileCommandSheet] command_catalog failed:', err));
+      .catch((err) => Logger.warn('[MobileCommandSheet] command_catalog failed:', err))
+      .finally(() => {
+        if (live) setAnswered(true);
+      });
     return () => {
       live = false;
     };
   }, [open, channel, q, userCommands]);
 
   return (
-    <MobileSheet open={open} onClose={onClose} title="Chat commands">
+    <MobileSheet open={open} onClose={onClose} title={t('m-mobile-command-sheet-title')}>
       <div className="px-4 pb-2">
         <input
           className="glass-input w-full h-10 px-3 text-[14px]"
-          placeholder="Search commands"
+          placeholder={t('m-mobile-command-sheet-search')}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           autoCapitalize="none"
@@ -76,9 +79,9 @@ export const MobileCommandSheet: React.FC<Props> = ({ open, onClose, channel, on
         />
       </div>
       <div className="overflow-y-auto min-h-0 flex-1 px-2 pb-3">
-        {visible.length === 0 && (
+        {answered && visible.length === 0 && (
           <div className="px-2 py-8 text-center text-[13px] text-textMuted">
-            Nothing matches. Try a word from what you want to do, like ban, slow or reminder.
+            {t('m-mobile-command-sheet-empty')}
           </div>
         )}
         {sections.map((section) => (

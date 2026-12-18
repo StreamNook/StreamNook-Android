@@ -4,6 +4,7 @@ import { settingsOnceLoaded } from '../../utils/settingsOnceLoaded';
 import { restartApp } from '../../utils/restartApp';
 import { Dropdown } from '../ui/Dropdown';
 import { useAppStore } from '../../stores/AppStore';
+import { useT } from '../../i18n';
 // Shared panel: both shells render it, so a platform branch here is legitimate.
 // Hides rows whose backing feature does not exist on Android.
 import { IS_LINUX, IS_MAC, IS_MOBILE } from '../../utils/platform';
@@ -12,11 +13,7 @@ import { InlineSlider, SubControl, SubControls } from '../plugins/settingsPageKi
 import { DEFAULT_AUDIO_BOOST, DEFAULT_SONG_ID } from '../../types';
 import { aboutRevealNeedsShift } from '../../utils/playerMouseControls';
 import { Fader } from '../AudioBoostFaders';
-import {
-  audioBoostFaderDefs,
-  AUDIO_GRAPH_SUPPORTED,
-  AUDIO_GRAPH_REFUSAL,
-} from '../../utils/audioBoost';
+import { audioBoostFaderDefs, AUDIO_GRAPH_SUPPORTED } from '../../utils/audioBoost';
 import { reportCodecPreference } from '../../utils/codecPreference';
 import { openSongs } from '../../utils/songHistory';
 import { GLAZE_PILL } from '../ui/glazeButtons';
@@ -28,8 +25,8 @@ import { AUTO_GAP } from '../../utils/latency';
 import { TitleBarTuckPreview } from './TitleBarTuckPreview';
 import { GlassMultiSelect } from '../ui/GlassMultiSelect';
 import {
-  DEVICE_LANGUAGE_LABEL,
-  DISCOVERY_LANGUAGE_OPTIONS,
+  DEVICE_LANGUAGE_LABEL_KEY,
+  discoveryLanguageOptions,
   nextDiscoveryLanguages,
 } from '../../utils/discoveryLanguages';
 
@@ -66,7 +63,7 @@ const OVERLAY_BUTTONS: { id: string; label: string; description?: string }[] = [
   { id: 'multinook', label: 'Add to MultiNook' },
   { id: 'refresh', label: 'Refresh' },
   { id: 'close', label: 'Close Stream' },
-];
+].filter((b) => AUDIO_GRAPH_SUPPORTED || b.id !== 'song');
 
 /** Rebuilds Home's Continue Watching row after a resume setting changes. The
  *  phones draw no such row, and a VOD opened there pulls its own synced place
@@ -111,6 +108,7 @@ const FillPreview = ({ on }: { on: boolean }) => {
 };
 
 const PlayerSettings = () => {
+  const t = useT();
   const settings = useAppStore((s) => s.settings);
   const { updateSettings } = useAppStore.getState();
   const resetFor = useSettingReset();
@@ -131,11 +129,14 @@ const PlayerSettings = () => {
   const autoSwitchRaid = autoSwitch?.auto_redirect_on_raid ?? true;
   const autoSwitchOfflineChat = autoSwitch?.stay_in_offline_chat ?? false;
   const autoSwitchPriority = autoSwitch?.priority_channels ?? [];
+  const streamQueue = settings.stream_queue;
+  const queueAdvanceOnOffline = streamQueue?.advance_on_offline ?? true;
+  const queueAdvanceOnCategory = streamQueue?.advance_on_category_change ?? false;
+  const queueSkipOffline = streamQueue?.skip_offline ?? true;
   const [priorityDraft, setPriorityDraft] = useState('');
   const followedStreams = useAppStore((s) => s.followedStreams);
   const videoPlayer = settings.video_player;
 
-  // Patch a few top-level video_player fields at once.
   const setVideoPlayer = (patch: Partial<typeof videoPlayer>) => {
     updateSettings({ ...settings, video_player: { ...videoPlayer, ...patch } });
   };
@@ -164,15 +165,14 @@ const PlayerSettings = () => {
   const syncVodProgress = videoPlayer?.sync_vod_progress ?? true;
   const continueWatchingLive = videoPlayer?.continue_watching_live ?? false;
   const targetLatencyLabel =
-    videoPlayer?.ll_target_latency == null ? 'Auto' : `${videoPlayer.ll_target_latency.toFixed(1)}s`;
+    videoPlayer?.ll_target_latency == null ? t('settings-opt-auto') : `${videoPlayer.ll_target_latency.toFixed(1)}s`;
   const wheelVolumeStep = videoPlayer?.wheel_volume_step ?? 0.05;
   // Both gestures want the wheel, so with both on the reveal moves to Shift.
   // The row description says so rather than leaving it to be discovered.
   const revealNeedsShift = aboutRevealNeedsShift(videoPlayer);
 
-  // Audio boost: a compressor + makeup-gain stage on the player audio. Merge the
-  // persisted values over the shared defaults so a missing/partial object still
-  // renders, and write the whole object back (it persists as one nested field).
+  // Persisted values merge over the shared defaults so a partial object still renders;
+  // the whole object is written back (it persists as one nested field).
   const audioBoost = { ...DEFAULT_AUDIO_BOOST, ...(videoPlayer?.audio_boost ?? {}) };
   const setAudioBoost = (patch: Partial<typeof audioBoost>) => {
     updateSettings({
@@ -180,11 +180,9 @@ const PlayerSettings = () => {
       video_player: { ...videoPlayer, audio_boost: { ...audioBoost, ...patch } },
     });
   };
-  // Shared fader descriptors (Boost first, then the five compressor params).
-  const boostFaders = audioBoostFaderDefs(audioBoost);
+  const boostFaders = audioBoostFaderDefs(audioBoost, t);
 
-  // Song identification: capture length + retry count. Merge persisted over
-  // defaults and write the whole nested object back, mirroring audio boost.
+  // Written back whole, like audio boost.
   const songId = { ...DEFAULT_SONG_ID, ...(videoPlayer?.song_id ?? {}) };
   const setSongId = (patch: Partial<typeof songId>) => {
     updateSettings({
@@ -203,6 +201,19 @@ const PlayerSettings = () => {
         auto_redirect_on_raid: autoSwitchRaid,
         stay_in_offline_chat: autoSwitchOfflineChat,
         priority_channels: autoSwitchPriority,
+        ...patch,
+      },
+    });
+  };
+
+  const setStreamQueue = (patch: Partial<NonNullable<typeof streamQueue>>) => {
+    updateSettings({
+      ...settings,
+      stream_queue: {
+        items: streamQueue?.items ?? [],
+        advance_on_offline: queueAdvanceOnOffline,
+        advance_on_category_change: queueAdvanceOnCategory,
+        skip_offline: queueSkipOffline,
         ...patch,
       },
     });
@@ -247,8 +258,10 @@ const PlayerSettings = () => {
     // The phones share one section gap; the desktop keeps its wider one.
     <div className={IS_MOBILE ? 'space-y-6' : 'space-y-8'}>
       <p className="text-sm text-textSecondary px-1">
-        Most player controls (volume, quality, playback speed) are available directly in the video player.
-        These settings control advanced streaming behavior.
+        {t.or(
+          'settings-player-controls-hint',
+          'Most player controls (volume, quality, playback speed) are available directly in the video player. These settings control advanced streaming behavior.',
+        )}
       </p>
 
       {/* Desktop only. These toggle buttons in VideoPlayer's overlay, which the
@@ -320,9 +333,9 @@ const PlayerSettings = () => {
                 <div className="pt-2 border-t border-borderSubtle space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <div className="text-xs font-medium text-textPrimary">Priority order</div>
+                      <div className="text-xs font-medium text-textPrimary">{t('player-settings-priority-order')}</div>
                       <div className="text-[11px] text-textMuted">
-                        Switch to the first live channel in this list before falling back to highest viewers.
+                        {t('player-settings-priority-order-hint')}
                       </div>
                     </div>
                   </div>
@@ -337,8 +350,8 @@ const PlayerSettings = () => {
                           addPriorityChannel(priorityDraft);
                         }
                       }}
-                      placeholder="Add Twitch username..."
-                      aria-label="Add auto-switch priority channel"
+                      placeholder={t('player-settings-priority-placeholder')}
+                      aria-label={t('player-settings-priority-add-aria')}
                       className="flex-1 min-w-0 rounded-lg border border-borderSubtle bg-glass/60 px-2.5 py-1.5 text-xs text-textPrimary placeholder:text-textMuted focus:border-accent/60 focus:outline-none"
                     />
                     <button
@@ -348,7 +361,7 @@ const PlayerSettings = () => {
                       className="inline-flex items-center gap-1 rounded-lg border border-borderSubtle bg-glass px-2.5 py-1.5 text-xs font-medium text-textPrimary hover:bg-glass-hover disabled:opacity-40 transition-colors"
                     >
                       <Plus size={12} />
-                      Add
+                      {t('common-add')}
                     </button>
                   </div>
                   {followedStreams.length > 0 && (
@@ -387,7 +400,7 @@ const PlayerSettings = () => {
                               type="button"
                               onClick={() => movePriorityChannel(i, -1)}
                               disabled={i === 0}
-                              aria-label={`Move ${ch} up`}
+                              aria-label={t('player-settings-priority-move-up', { name: ch })}
                               className="p-1 rounded text-textMuted hover:bg-glass hover:text-textPrimary disabled:opacity-30 transition-colors"
                             >
                               <ArrowUp size={12} />
@@ -396,7 +409,7 @@ const PlayerSettings = () => {
                               type="button"
                               onClick={() => movePriorityChannel(i, 1)}
                               disabled={i === autoSwitchPriority.length - 1}
-                              aria-label={`Move ${ch} down`}
+                              aria-label={t('player-settings-priority-move-down', { name: ch })}
                               className="p-1 rounded text-textMuted hover:bg-glass hover:text-textPrimary disabled:opacity-30 transition-colors"
                             >
                               <ArrowDown size={12} />
@@ -404,7 +417,7 @@ const PlayerSettings = () => {
                             <button
                               type="button"
                               onClick={() => removePriorityChannel(i)}
-                              aria-label={`Remove ${ch}`}
+                              aria-label={t('player-settings-priority-remove', { name: ch })}
                               className="p-1 rounded text-textMuted hover:bg-glass hover:text-red-400 transition-colors"
                             >
                               <X size={12} />
@@ -428,6 +441,42 @@ const PlayerSettings = () => {
             <Toggle
               enabled={autoSwitchRaid}
               onChange={() => setAutoSwitch({ auto_redirect_on_raid: !autoSwitchRaid })}
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Advance queue when stream ends"
+          onReset={resetFor(['stream_queue.advance_on_offline', true])}
+          description="Automatically load the next channel in your Stream Queue when the current stream goes offline."
+          control={
+            <Toggle
+              enabled={queueAdvanceOnOffline}
+              onChange={() => setStreamQueue({ advance_on_offline: !queueAdvanceOnOffline })}
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Switch queue if category changes"
+          onReset={resetFor(['stream_queue.advance_on_category_change', false])}
+          description="Automatically advance to the next channel in your Stream Queue if the streamer switches to a different game or category."
+          control={
+            <Toggle
+              enabled={queueAdvanceOnCategory}
+              onChange={() => setStreamQueue({ advance_on_category_change: !queueAdvanceOnCategory })}
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Skip offline queued streams"
+          onReset={resetFor(['stream_queue.skip_offline', true])}
+          description="Pass over offline channels in your Stream Queue until a live stream is found, leaving offline entries in place."
+          control={
+            <Toggle
+              enabled={queueSkipOffline}
+              onChange={() => setStreamQueue({ skip_offline: !queueSkipOffline })}
             />
           }
         />
@@ -490,8 +539,7 @@ const PlayerSettings = () => {
         />
 
         <SettingsRow
-          title={`Start timeout: ${streamlink.stream_timeout}s`}
-          onReset={resetFor(['streamlink.stream_timeout', 60])}
+          title={`Start timeout: ${streamlink.stream_timeout}s`}          onReset={resetFor(['streamlink.stream_timeout', 60])}
           description="How long StreamNook keeps trying to open a stream before giving up, which helps when a channel has only just gone live."
         >
           <input
@@ -575,7 +623,7 @@ const PlayerSettings = () => {
                     value={Math.round(wheelVolumeStep * 100)}
                     min={1}
                     max={25}
-                    label="Volume per wheel notch"
+                    label={t('player-settings-wheel-notch')}
                     format={(v) => `${v}%`}
                     onChange={(v) => setVideoPlayer({ wheel_volume_step: v / 100 })}
                   />
@@ -691,7 +739,7 @@ const PlayerSettings = () => {
           >
             {mediaKeysWaitForRestart && (
               <div className="flex items-center justify-between gap-3">
-                <span className="text-[12.5px] text-textSecondary">Not applied yet. Restarting reopens the stream you are on.</span>
+                <span className="text-[12.5px] text-textSecondary">{t('player-settings-media-keys-pending')}</span>
                 <button
                   type="button"
                   disabled={restarting}
@@ -701,7 +749,7 @@ const PlayerSettings = () => {
                   }}
                   className={`${GLAZE_PILL} h-8 px-3.5 text-[12.5px] flex-shrink-0 disabled:opacity-60`}
                 >
-                  {restarting ? 'Restarting…' : 'Restart now'}
+                  {restarting ? t('player-settings-restarting') : t('player-settings-restart-now')}
                 </button>
               </div>
             )}
@@ -793,6 +841,20 @@ const PlayerSettings = () => {
         )}
 
         <SettingsRow
+          title="Flip video horizontally"
+          onReset={resetFor(['video_player.flip_video_horizontal', false])}
+          description="Mirrors the stream picture left to right without flipping controls or overlays."
+          control={
+            <Toggle
+              enabled={videoPlayer?.flip_video_horizontal ?? false}
+              onChange={() =>
+                setVideoPlayer({ flip_video_horizontal: !(videoPlayer?.flip_video_horizontal ?? false) })
+              }
+            />
+          }
+        />
+
+        <SettingsRow
           title="Start quality"
           onReset={resetFor('quality')}
           description="Every stream opens at this quality, and you can change it anytime from the player controls. Auto steps down when your connection struggles, so the stream keeps playing, and back up when it recovers."
@@ -801,15 +863,15 @@ const PlayerSettings = () => {
             value={settings.quality}
             onChange={(v) => updateSettings({ ...settings, quality: v })}
             className="w-full"
-            ariaLabel="Default stream quality"
+            ariaLabel={t('player-settings-quality-aria')}
             options={[
               // The desktop offers Auto beside the fixed source; on the phones
               // "best" has always been their Auto.
               ...(IS_MOBILE
-                ? [{ value: 'best', label: 'Auto' }]
+                ? [{ value: 'best', label: t('settings-opt-auto') }]
                 : [
-                    { value: 'auto', label: 'Auto' },
-                    { value: 'best', label: 'Source' },
+                    { value: 'auto', label: t('settings-opt-auto') },
+                    { value: 'best', label: t('settings-opt-source') },
                   ]),
               { value: '1440p60', label: '1440p60' },
               { value: '1080p60', label: '1080p60' },
@@ -817,7 +879,7 @@ const PlayerSettings = () => {
               { value: '480p30', label: '480p30' },
               { value: '360p30', label: '360p30' },
               { value: '160p30', label: '160p30' },
-              { value: 'audio_only', label: 'Audio Only' },
+              { value: 'audio_only', label: t('settings-opt-audio-only') },
             ]}
           />
         </SettingsRow>
@@ -943,7 +1005,11 @@ const PlayerSettings = () => {
               ? 'How far behind the live edge the player rides; lower is closer to live. Auto picks a gap per channel.'
               : 'How close to live the player stays: how far behind the live edge it rides; lower is closer to live. Auto picks a gap that suits each channel (reopen the stream to apply).'
           }
-          help={`${IS_MOBILE ? 'Reopen the stream to apply a change. ' : ''}Auto rides ${AUTO_GAP.ll.toFixed(1)}s behind on channels the low-latency engine serves, ${AUTO_GAP.promotion.toFixed(1)}s on other low-latency broadcasts and ${AUTO_GAP.plain.toFixed(1)}s on normal-latency ones. Set your own number to override all three; the lowest gaps need a solid connection to stay smooth.`}
+          help={t(IS_MOBILE ? 'player-settings-latency-help-mobile' : 'player-settings-latency-help', {
+            ll: AUTO_GAP.ll.toFixed(1),
+            promotion: AUTO_GAP.promotion.toFixed(1),
+            plain: AUTO_GAP.plain.toFixed(1),
+          })}
         >
           <div className="flex items-center gap-3">
             <input
@@ -986,6 +1052,26 @@ const PlayerSettings = () => {
             />
           }
         />
+
+        {!IS_MOBILE && (
+          <SettingsRow
+            title="Stream-bar latency pill"
+            onReset={resetFor(['video_player.show_stream_bar_latency', true])}
+            description="Shows live latency right next to the LIVE button on the player bar. Click to jump live, or Shift+click / right-click to toggle stats."
+            control={
+              <Toggle
+                enabled={videoPlayer?.show_stream_bar_latency ?? true}
+                onChange={() => {
+                  const next = !(videoPlayer?.show_stream_bar_latency ?? true);
+                  updateSettings({
+                    ...settings,
+                    video_player: { ...videoPlayer, show_stream_bar_latency: next },
+                  });
+                }}
+              />
+            }
+          />
+        )}
 
         <SettingsRow
           title={`Buffer: ${videoPlayer?.max_buffer_length ?? 120}s`}
@@ -1086,6 +1172,25 @@ const PlayerSettings = () => {
           </SettingsRow>
         )}
 
+        {/* Desktop only (SN-901): keep stream info and bottom player bar visible without hovering. */}
+        {!IS_MOBILE && (
+          <SettingsRow
+            title="Always show stream info"
+            onReset={resetFor(['video_player.always_show_stream_info', false])}
+            description="Keeps the stream title, tags, action buttons, and bottom player bar visible without hovering the video."
+            control={
+              <Toggle
+                enabled={videoPlayer?.always_show_stream_info ?? false}
+                onChange={() =>
+                  setVideoPlayer({
+                    always_show_stream_info: !(videoPlayer?.always_show_stream_info ?? false),
+                  })
+                }
+              />
+            }
+          />
+        )}
+
         {/* The phone's player does not sample the picture (per-frame readback
             is the one cost a compositing-bound phone cannot afford), so the
             switch would change nothing there. */}
@@ -1105,27 +1210,12 @@ const PlayerSettings = () => {
       </SettingsSection>
       )}
 
-      {/* Desktop only, for now. `applyAudioBoost` is called from exactly one
-          place - VideoPlayer.tsx - and the phone renders MobilePlayer, so every
-          control in here was inert on Android. Worth WIRING rather than
-          dropping at some point: phone speakers are quiet and this is the
-          setting that would help most. It is a small change (call
-          applyAudioBoost on the mobile <video> the same way), just not one to
-          make blind inside a settings audit. */}
-      {!IS_MOBILE && (
+      {!IS_MOBILE && AUDIO_GRAPH_SUPPORTED && (
       <SettingsSection
         id="settings-section-audio-boost"
         label="Audio Boost"
-        description={`Even out loud and quiet moments and push the stream a little louder than the source, without the harsh clipping you get from raising volume past 100%.${
-          AUDIO_GRAPH_SUPPORTED ? '' : ` ${AUDIO_GRAPH_REFUSAL}`
-        }`}
+        description={t('player-settings-audio-boost-desc')}
       >
-        {/* Dimmed rather than hidden on the shells that cannot run the audio
-            graph, for the same reason the MultiNook overlay button is: a
-            feature that silently vanishes reads as a bug, while a dimmed
-            control with the reason above it reads as a limitation. The wrapper
-            is a plain box so the rows keep the card's own padding maths. */}
-        <div className={AUDIO_GRAPH_SUPPORTED ? '' : 'opacity-50 pointer-events-none'}>
         <SettingsRow
           title="Volume leveling"
           onReset={resetFor(['video_player.audio_boost.enabled', DEFAULT_AUDIO_BOOST.enabled])}
@@ -1170,7 +1260,7 @@ const PlayerSettings = () => {
                   <details className="group">
                     <summary className="cursor-pointer text-sm font-medium text-textSecondary hover:text-textPrimary transition-colors flex items-center gap-2">
                       <span className="transform transition-transform group-open:rotate-90">▶</span>
-                      Show advanced controls
+                      {t('player-settings-show-advanced')}
                     </summary>
                     <div className="mt-5 flex flex-wrap items-end justify-center gap-x-6 gap-y-6">
                       {boostFaders.slice(1).map((d) => (
@@ -1193,31 +1283,25 @@ const PlayerSettings = () => {
             </SubControls>
           )}
         </SettingsRow>
-        </div>
       </SettingsSection>
       )}
 
+      {AUDIO_GRAPH_SUPPORTED && (
       <SettingsSection
         id="settings-section-song-id"
         label="Song Identification"
-        description={`The /song command and the player's music button listen to a few seconds of the stream and name the track.${
-          AUDIO_GRAPH_SUPPORTED ? '' : ` ${AUDIO_GRAPH_REFUSAL}`
-        }`}
+        description={t('player-settings-song-id-desc')}
       >
-        {/* Recognition listens through the same tap Audio Boost uses, so it is
-            closed on exactly the same shells. */}
-        <div className={AUDIO_GRAPH_SUPPORTED ? '' : 'opacity-50 pointer-events-none'}>
-        {AUDIO_GRAPH_SUPPORTED && (
-          <SettingsRow
-            title="Your songs"
-            description="Every song you identified, newest first, with its links and where you heard it."
-            control={
-              <button type="button" onClick={() => openSongs()} className={`${GLAZE_PILL} h-8 px-3.5 text-[12.5px]`}>
-                Open
-              </button>
-            }
-          />
-        )}
+        <SettingsRow
+          title="Your songs"
+          description="Every song you identified, newest first, with its links and where you heard it."
+          control={
+            <button type="button" onClick={() => openSongs()} className={`${GLAZE_PILL} h-8 px-3.5 text-[12.5px]`}>
+              {t('common-open')}
+            </button>
+          }
+        />
+
         <SettingsRow
           title={`Listen time: ${songId.capture_seconds}s`}
           onReset={resetFor(['video_player.song_id.capture_seconds', DEFAULT_SONG_ID.capture_seconds])}
@@ -1250,8 +1334,8 @@ const PlayerSettings = () => {
             className="w-full accent-accent cursor-pointer"
           />
         </SettingsRow>
-        </div>
       </SettingsSection>
+      )}
 
       {/* Phone-only: the phones have no Interface page, so the one Languages
           setting the desktop draws under Interface > Discover lives here. */}
@@ -1271,8 +1355,8 @@ const PlayerSettings = () => {
                     useAppStore.getState().loadRecommendedStreams(),
                   );
                 }}
-                options={DISCOVERY_LANGUAGE_OPTIONS}
-                emptyLabel={DEVICE_LANGUAGE_LABEL}
+                options={discoveryLanguageOptions(t)}
+                emptyLabel={t(DEVICE_LANGUAGE_LABEL_KEY)}
               />
             }
           />

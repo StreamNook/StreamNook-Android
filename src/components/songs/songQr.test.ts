@@ -1,8 +1,6 @@
-// The song link's QR code: encoded at level H for an ordinary link, at a
-// lighter level for a long one, and not at all (no code, no button) for one
-// too long for any; the logo's square centered and small enough for its level
-// to cover, clear of the finder patterns, the timing rows and the format
-// areas; and every other dark module drawn as one rounded square of its own.
+// The song link's QR code: level H for an ordinary link, a lighter level for a long one, none (no button) for one
+// too long for any; the logo's square centered and small enough for its level to cover, clear of the finder patterns,
+// timing rows and format areas; and every other dark module drawn as one rounded square of its own.
 import { describe, expect, it } from 'vitest';
 import { QrCodeDataType } from 'uqr';
 import {
@@ -16,6 +14,7 @@ import {
   shortLink,
   type QrModel,
 } from './songQr';
+import { t } from '../../i18n';
 
 const LONG_APPLE =
   'https://music.apple.com/us/album/debi-tirar-mas-fotos-collectors-edition/1787022393?i=1787022572&l=en-US';
@@ -121,8 +120,8 @@ describe('the song link’s QR code', () => {
 
 describe('the dialog’s words', () => {
   it('names the service, and a search as one', () => {
-    expect(qrHeading({ service: 'Spotify', search: false })).toBe('Open in Spotify on your phone');
-    expect(qrHeading({ service: 'Spotify', search: true })).toBe('Search Spotify on your phone');
+    expect(qrHeading({ service: 'Spotify', search: false }, t)).toBe('Open in Spotify on your phone');
+    expect(qrHeading({ service: 'Spotify', search: true }, t)).toBe('Search Spotify on your phone');
   });
 
   it('shortens a link to its host and path', () => {

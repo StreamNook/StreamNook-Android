@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { t } from '../i18n';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const { invoke } = await import('@tauri-apps/api/core');
@@ -6,11 +7,6 @@ const { lookupError, resolveKickSlug, resolveYouTubeIdentifier, youTubeChannelTi
   './channelLookup'
 );
 
-/**
- * Only an input the text can't settle costs a round trip: a legacy YouTube
- * /c/ or /user/ path, or a Kick name with a second spelling. Everything else a
- * parser returns is already what gets stored, and must not wait on the network.
- */
 describe('resolveYouTubeIdentifier', () => {
   it('hands anything but a legacy path straight back, without asking Rust', async () => {
     vi.mocked(invoke).mockClear();
@@ -60,6 +56,19 @@ describe('youTubeChannelTitle', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
+  it('remembers the newest 256 ids', async () => {
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockResolvedValue({ title: 'Name' });
+    for (let i = 0; i < 300; i += 1) await youTubeChannelTitle(`UCbounded${i}`);
+    vi.mocked(invoke).mockClear();
+    await youTubeChannelTitle('UCbounded299');
+    await youTubeChannelTitle('UCbounded44');
+    expect(invoke).not.toHaveBeenCalled();
+    await youTubeChannelTitle('UCbounded43');
+    expect(invoke).toHaveBeenCalledTimes(1);
+    vi.mocked(invoke).mockReset();
+  });
+
   it('reads a blank title as no name', async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ title: '   ' });
     await expect(youTubeChannelTitle('UCaaaaaaaaaaaaaaaaaaaaaa')).resolves.toBeNull();
@@ -68,10 +77,10 @@ describe('youTubeChannelTitle', () => {
 
 describe('lookupError', () => {
   it("shows Rust's own wording, and a readable line when there is none", () => {
-    expect(lookupError('YouTube has no channel at that link.', 'YouTube')).toBe(
+    expect(lookupError('YouTube has no channel at that link.', 'YouTube', t)).toBe(
       'YouTube has no channel at that link.',
     );
-    expect(lookupError(new Error('socket hang up'), 'Kick')).toBe(
+    expect(lookupError(new Error('socket hang up'), 'Kick', t)).toBe(
       "Couldn't look that Kick channel up. Please try again.",
     );
   });

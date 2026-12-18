@@ -1,10 +1,4 @@
-// How the player's top row fits a narrow player (SN-757): the channel's
-// title block on the left, the action buttons (Follow, Subscribe, Donate,
-// Clips & VODs...) on the right. They used to share the top edge with no
-// room kept between them, so in a half-screen or portrait window the text
-// buttons wrapped ("Gift / Subs"), their badges spilled out, and the whole
-// row sat on top of the title.
-//
+// How the player's top row fits a narrow player (SN-757): title block left, action buttons right.
 // 0: every button with its label, the title kept clear of the row.
 // 1: the text buttons go icon-only (badge, charity logo, library icon).
 // 2: still too tight, so the title drops below the row and takes the width.
@@ -25,7 +19,6 @@ export const HEADER_DROP_GAP_PX = 8;
 // flip the row between two forms on every resize tick.
 const STEP_UP_SLACK_PX = 8;
 
-/** Width left for the title when the row is `rowWidth` wide. */
 export function headerTitleRoom(playerWidth: number, rowWidth: number): number {
   return playerWidth - HEADER_ROW_RIGHT_PX - rowWidth - HEADER_GAP_PX - HEADER_TITLE_LEFT_PX;
 }
@@ -44,8 +37,19 @@ export function nextHeaderDensity(
   widths: Partial<Record<0 | 1, number>>,
 ): HeaderDensity {
   if (playerWidth <= 0 || rowWidth <= 0) return density;
-  widths[density === 0 ? 0 : 1] = rowWidth;
-  const room = headerTitleRoom(playerWidth, rowWidth);
+  if (density === 0) {
+    widths[0] = rowWidth;
+  } else if (density === 1) {
+    widths[1] = rowWidth;
+  } else {
+    // At density 2 the row may wrap onto two lines on ultra-narrow players,
+    // making its drawn box narrower than its single-line icon width; never let
+    // a wrapped measurement overwrite a wider remembered single-line width or
+    // we would oscillate between density 1 and 2.
+    widths[1] = Math.max(widths[1] ?? 0, rowWidth);
+  }
+  const effectiveRowWidth = density === 2 ? (widths[1] ?? rowWidth) : rowWidth;
+  const room = headerTitleRoom(playerWidth, effectiveRowWidth);
   if (density === 0) return room < HEADER_TITLE_MIN_PX ? 1 : 0;
   if (density === 1) {
     if (room < HEADER_TITLE_MIN_PX) return 2;

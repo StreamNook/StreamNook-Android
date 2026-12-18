@@ -14,19 +14,25 @@
 // re-launches. `channel`+`channelId` seed the window when first opened from a
 // "Pop out chat" action; once persisted state exists it takes precedence.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { invoke } from '@tauri-apps/api/core';
 import { helixGet } from '../../services/helix';
-import { Minus, X, CornersOut, CornersIn, ArrowLineLeft } from 'phosphor-react';
+import { Minus, X, CornersOut, CornersIn, ArrowLineLeft, ChatCircle, ArrowsDownUp, ChatText, WarningCircle } from 'phosphor-react';
 import { Activity, Settings, ShieldCheck, House } from 'lucide-react';
 import MultiChatPane from './MultiChatPane';
 import { ModLogsWidget } from '../chat/ModLogsWidget';
 import { ActivityFeedWidget } from '../activity/ActivityFeedWidget';
 import { startActivityNormalizer, stopActivityNormalizer } from '../../services/activityNormalizer';
 import { useActivityStore } from '../../stores/activityStore';
-import { makeKey, parseKey } from '../../utils/providerKey';
+import { ensureCosmeticsClosetStarted } from '../../stores/cosmeticsClosetStore';
+import { makeKey, parseKey, sliceLookupKey } from '../../utils/providerKey';
+import GlobalChatSearchModal from '../chat/GlobalChatSearchModal';
+import { routeMultiChatSearchHit } from '../chat/globalSearchRouting';
+import { registerGlobalChatSearchController } from '../../keybindings/globalChatSearchController';
+import { requestSearchJump } from '../../stores/chatSearchJumpStore';
+import type { ChatSearchHit } from '../chat/ChatSearchBar';
 import { itemSevenTvId, offlineSuggestions } from '../multi-nook/channelSearch';
 import { SevenTvAvatar } from '../SevenTvAvatar';
 import { sevenTvIdForStream } from '../../services/sevenTvPictures';
@@ -38,9 +44,11 @@ import {
   kickSlugFromInput,
   kickSlugHasTwoSpellings,
   parseKickLink,
+  parseTwitchLink,
   parseTikTokLink,
   parseYouTubeIdentifier,
   parseYouTubeLink,
+  shareLinkAsInput,
 } from '../../utils/parseChannelInput';
 import {
   lookupError,
@@ -49,7 +57,8 @@ import {
   youTubeChannelTitle,
 } from '../../services/channelLookup';
 import { CHAT_PROVIDERS, PROVIDERS, isProviderId, type ProviderId } from '../../types/providers';
-import { ProviderLogo } from '../ProviderLogo';
+import { ProviderLogo, ProviderMark } from '../ProviderLogo';
+import { MultiChatTabHover } from './MultiChatTabHoverCard';
 import { BlendedChatPane } from './BlendedChatPane';
 import { MentionsList } from '../mentions/MentionsList';
 import { useMentionFocus } from '../../stores/mentionFocusStore';
@@ -64,9 +73,28 @@ import { useModRoomStore } from '../../stores/modRoomStore';
 import { getCachedAvatar, resolveAvatar } from '../../utils/avatarCache';
 import ErrorBoundary from '../ErrorBoundary';
 import ChatOnlySettingsModal from './ChatOnlySettingsModal';
+import { ManageProfilesProvider } from '../chat/ChatProfileContext';
+import { sanitizePersistedChannelProfile } from '../../utils/chatProfiles';
+import { sectionIdFromLabel } from '../settings/sectionId';
 import MultiChatToasts from './MultiChatToasts';
 import ViewerCounter from './ViewerCounter';
-import MultiChatViewPicker, { type MultiChatView } from './MultiChatViewPicker';
+import MultiChatViewPicker, { type MultiChatView, type ViewAction, type ViewModRoom, type ViewSplitTools } from './MultiChatViewPicker';
+import type { ExternalReplyTarget } from '../ChatWidget';
+import {
+  deriveVisibleSplitPanes,
+  resolveLeafEntry,
+  type VisibleSplitPane,
+} from './splitPaneIdentity';
+import {
+  createSplitScrollSyncCoordinator,
+  registerScrollSyncHandle,
+  visiblePaneHandles,
+  type ChatScrollSyncHandle,
+  type SplitScrollSyncCoordinator,
+} from './splitSyncScroll';
+import type { PaneComposerBridge } from './paneComposerBridge';
+import { SplitInputRouter, type SplitInputRouterHandle } from './SplitInputRouter';
+import { deriveMultiChatView } from './multiChatView';
 import { useTabLive } from '../../hooks/useTabLive';
 import { liveWord, totalViewers, type SourceLive } from '../../utils/tabLive';
 import { TabLiveLabel } from '../chat/TabLiveLabel';
@@ -110,12 +138,19 @@ import { Tooltip } from '../ui/Tooltip';
 import { TabScroller } from '../ui/TabScroller';
 import { ACCENT_BUTTON, ACCENT_FILL } from '../ui/glazeButtons';
 import { Logger } from '../../utils/logger';
-import type { MentionEntry, TwitchStream } from '../../types';
+import type { MentionEntry, StreamnookUserAlert, TwitchStream } from '../../types';
+import {
+  formatStreamnookAlertText,
+  listenWindowStreamnookUserAlert,
+} from '../inbox/streamnookUserAlertDispatch';
+import { playNotificationSound } from '../../utils/notificationSound';
 import streamNookLogoUrl from '../../assets/streamnook-logo-128.webp';
 import SplitLayout from './SplitLayout';
 import BadgeSpotlightHost from '../BadgeSpotlightHost';
 import { SongsPanelHost } from '../songs/SongsPanelHost';
 import { registerPaneFocusController } from '../../keybindings/paneFocusController';
+import { t as translate, useT } from '../../i18n';
+import { Rich } from '../../i18n/Rich';
 import {
   columnCount,
   findLeaf,
@@ -141,7 +176,10 @@ interface ChannelEntry {
   /** Saved message filter (settings.chat_query.filters id) bound to this
    *  tab's pane, persisted with the window state. */
   filterId?: string | null;
+  profileId?: string | null;
 }
+
+const sanitizePersistedChannelEntry = sanitizePersistedChannelProfile;
 
 /** Composite identity for a tab. Provider-namespaced (`twitch:foo` / `kick:foo`)
  *  so the SAME channel name on two providers — e.g. Twitch + Kick both
@@ -161,6 +199,41 @@ type LayoutMode = 1 | 2 | 3 | 4;
 // layout). HYPHEN/`sn-` prefix so the orphan-storage sweep in openMultiChatWindow
 // (which targets `streamnook.multichat.` dot keys) leaves it alone.
 const GOLIVE_KEY = 'sn-multichat-golive';
+const SHARED_INPUT_KEY = 'sn-multichat-shared-input';
+const SYNC_SCROLL_KEY = 'sn-multichat-sync-scroll';
+const NO_LIT_ROOMS: ReadonlySet<string> = new Set();
+
+function readSharedInputEnabled(): boolean {
+  try {
+    return localStorage.getItem(SHARED_INPUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSharedInputEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(SHARED_INPUT_KEY, enabled ? '1' : '0');
+  } catch {
+    return;
+  }
+}
+
+function readSyncScrollEnabled(): boolean {
+  try {
+    return localStorage.getItem(SYNC_SCROLL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSyncScrollEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(SYNC_SCROLL_KEY, enabled ? '1' : '0');
+  } catch {
+    return;
+  }
+}
 
 function readGoLiveSources(): ChannelEntry[] {
   try {
@@ -198,6 +271,8 @@ interface PersistedWindowState {
   activityHeight?: number;
   /** Whether the activity-feed pane is shown. */
   showActivityFeed?: boolean;
+  /** The activity feed is its one-line bar (which draws nothing until something happens). */
+  activityFolded?: boolean;
   /** Whether the merged "blended" chat view is active. */
   isBlendedMode?: boolean;
   /** Whether the mentions feed (every open source, mentions/replies/highlights
@@ -288,12 +363,14 @@ function loadPersistedState(windowId: string | null): PersistedWindowState | nul
     // Old format: just an array of channels. Newer format: { channels, layoutMode }.
     if (Array.isArray(parsed)) {
       return {
-        channels: parsed.filter(
-          (entry): entry is ChannelEntry =>
-            !!entry &&
-            typeof entry === 'object' &&
-            typeof (entry as ChannelEntry).channel === 'string',
-        ),
+        channels: parsed
+          .filter(
+            (entry): entry is ChannelEntry =>
+              !!entry &&
+              typeof entry === 'object' &&
+              typeof (entry as ChannelEntry).channel === 'string',
+          )
+          .map(sanitizePersistedChannelEntry),
         layoutMode: 1,
       };
     }
@@ -305,12 +382,14 @@ function loadPersistedState(windowId: string | null): PersistedWindowState | nul
       const rawHeight = (parsed as any).modLogsHeight;
       const rawActivityHeight = (parsed as any).activityHeight;
       return {
-        channels: (parsed as any).channels.filter(
-          (entry: unknown): entry is ChannelEntry =>
-            !!entry &&
-            typeof entry === 'object' &&
-            typeof (entry as ChannelEntry).channel === 'string',
-        ),
+        channels: (parsed as any).channels
+          .filter(
+            (entry: unknown): entry is ChannelEntry =>
+              !!entry &&
+              typeof entry === 'object' &&
+              typeof (entry as ChannelEntry).channel === 'string',
+          )
+          .map(sanitizePersistedChannelEntry),
         layoutMode,
         showModLogs: typeof rawShow === 'boolean' ? rawShow : undefined,
         modLogsHeight:
@@ -322,6 +401,10 @@ function loadPersistedState(windowId: string | null): PersistedWindowState | nul
         showActivityFeed:
           typeof (parsed as any).showActivityFeed === 'boolean'
             ? (parsed as any).showActivityFeed
+            : undefined,
+        activityFolded:
+          typeof (parsed as any).activityFolded === 'boolean'
+            ? (parsed as any).activityFolded
             : undefined,
         isBlendedMode:
           typeof (parsed as any).isBlendedMode === 'boolean'
@@ -351,6 +434,7 @@ function persistState(
   modLogsHeight: number,
   activityHeight: number,
   showActivityFeed: boolean,
+  activityFolded: boolean,
   isBlendedMode: boolean,
   isMentionsMode: boolean,
   layoutTree: SplitNode | null,
@@ -366,6 +450,7 @@ function persistState(
       modLogsHeight,
       activityHeight,
       showActivityFeed,
+      activityFolded,
       isBlendedMode,
       isMentionsMode,
       layoutTree,
@@ -420,6 +505,7 @@ async function minimizeWindow(): Promise<void> {
 }
 
 export default function MultiChatWindow() {
+  const t = useT();
   useCommandPaletteHotkey();
   // Keeps this window's composers in step with an account connected in the main
   // window. Event-driven; the periodic session check stays main-window only.
@@ -434,16 +520,20 @@ export default function MultiChatWindow() {
   useAutomationNotify();
   useEffect(() => {
     startSnippetSync();
+    ensureCosmeticsClosetStarted();
   }, []);
   const [params] = useState<ParsedMultiChatParams>(() => parseMultiChatParams());
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-  // Which tab the settings modal opens on: the gear opens Chat, the composer's
-  // "Log in" badge opens Connections directly.
   const [settingsTab, setSettingsTab] = useState<'chat' | 'connections' | 'panes'>('chat');
-  // The blended composer's per-source "Log in" badge asks to open Account
-  // Connections rather than push a connect button into the chat space.
+  const [settingsSectionId, setSettingsSectionId] = useState<string | null>(null);
+  const openProfilesSettings = useCallback(() => {
+    setSettingsTab('chat');
+    setSettingsSectionId(sectionIdFromLabel('Chat Profiles'));
+    setSettingsOpen(true);
+  }, []);
   useEffect(() => {
     const openConnections = () => {
+      setSettingsSectionId(null);
       setSettingsTab('connections');
       setSettingsOpen(true);
     };
@@ -476,14 +566,15 @@ export default function MultiChatWindow() {
     const layoutMode: LayoutMode = persisted?.layoutMode ?? 1;
     const showModLogs = persisted?.showModLogs ?? false;
     const modLogsHeight = clampModLogsHeight(persisted?.modLogsHeight ?? DEFAULT_MOD_LOGS_HEIGHT);
-    // First run (no saved window state): default the activity feed ON at ~a quarter
-    // of the window, so a brand-new streamer sees their follows/gifts/subs without
-    // hunting for the toggle. Returning users keep whatever they last chose.
+    // First run (no saved window state): the activity feed is on, folded to one line
+    // that appears with the first follow, gift or sub; opened, it takes a quarter of
+    // the window. Returning users keep whatever they last chose.
     const firstTime = !persisted;
     const activityHeight = clampModLogsHeight(
       persisted?.activityHeight ?? (firstTime ? Math.round(window.innerHeight * 0.25) : DEFAULT_ACTIVITY_HEIGHT),
     );
     const showActivityFeed = persisted?.showActivityFeed ?? firstTime;
+    const activityFolded = persisted?.activityFolded ?? true;
     // Restore blended mode only on a pure reopen — a `replace` seed (popping out
     // MultiNook tiles) is asking for a fresh split layout, not the merged feed.
     const isBlendedMode = params.replace ? false : (persisted?.isBlendedMode ?? false);
@@ -533,6 +624,7 @@ export default function MultiChatWindow() {
         modLogsHeight,
         activityHeight,
         showActivityFeed,
+        activityFolded,
         isBlendedMode,
         isMentionsMode,
         layoutTree,
@@ -548,6 +640,7 @@ export default function MultiChatWindow() {
       modLogsHeight,
       activityHeight,
       showActivityFeed,
+      activityFolded,
       isBlendedMode,
       isMentionsMode,
       layoutTree,
@@ -563,6 +656,7 @@ export default function MultiChatWindow() {
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(initial.layoutMode);
   const [isBlendedMode, setIsBlendedMode] = useState(initial.isBlendedMode);
   const [isMentionsMode, setIsMentionsMode] = useState(initial.isMentionsMode);
+  const [modsMode, setModsMode] = useState(false);
   // A pinned mention from another chat (SN-284) opens the Mentions mode at its entry.
   const mentionFocus = useMentionFocus();
   const mentionFocusNonce = mentionFocus?.nonce;
@@ -571,38 +665,67 @@ export default function MultiChatWindow() {
     setSeenMentionFocus(mentionFocusNonce);
     setIsMentionsMode(true);
     setIsBlendedMode(false);
+    setModsMode(false);
   }
   // Custom split layout. Null = the column presets (layoutMode). The refs let
   // selectChannel read the live tree without re-creating its callback.
   const [layoutTree, setLayoutTree] = useState<SplitNode | null>(initial.layoutTree);
   const [focusedLeafId, setFocusedLeafId] = useState<string | null>(initial.focusedLeafId);
+  const [sharedInputEnabled, setSharedInputEnabled] = useState<boolean>(readSharedInputEnabled);
+  const [syncScrollEnabled, setSyncScrollEnabled] = useState<boolean>(readSyncScrollEnabled);
+  const [routerTargetPaneKey, setRouterTargetPaneKey] = useState<string | null>(null);
   const layoutTreeRef = useRef<SplitNode | null>(initial.layoutTree);
   const focusedLeafRef = useRef<string | null>(initial.focusedLeafId);
-  // A closed pane can leave the focus id dangling; resolve to the first leaf
-  // at read time instead of writing state from an effect.
+  const visibleSplitPanesRef = useRef<VisibleSplitPane<ChannelEntry>[]>([]);
+  const effectiveRouterTargetRef = useRef<string | null>(null);
+  const sharedInputActiveRef = useRef<boolean>(false);
+  const syncScrollEnabledRef = useRef<boolean>(false);
+  const splitRouterRef = useRef<SplitInputRouterHandle | null>(null);
+  const scrollSyncHandlesRef = useRef<Map<string, ChatScrollSyncHandle>>(new Map());
+  const composerBridgesRef = useRef<Map<string, PaneComposerBridge>>(new Map());
+  const [routerLitRooms, setRouterLitRooms] = useState<ReadonlySet<string>>(NO_LIT_ROOMS);
+  const toggleSharedInput = useCallback(() => {
+    setSharedInputEnabled((prev) => {
+      const next = !prev;
+      writeSharedInputEnabled(next);
+      return next;
+    });
+  }, []);
+  const toggleSyncScroll = useCallback(() => {
+    setSyncScrollEnabled((prev) => {
+      const next = !prev;
+      writeSyncScrollEnabled(next);
+      return next;
+    });
+  }, []);
+  const selectSplitPane = useCallback((paneKey: string) => {
+    splitRouterRef.current?.disarmAll();
+    setRouterTargetPaneKey(paneKey);
+    if (layoutTreeRef.current) {
+      setFocusedLeafId(paneKey);
+    }
+  }, []);
   const effectiveFocusedLeafId = useMemo(() => {
     if (!layoutTree) return focusedLeafId;
     if (focusedLeafId && findLeaf(layoutTree, focusedLeafId)) return focusedLeafId;
     return leaves(layoutTree)[0]?.id ?? null;
   }, [layoutTree, focusedLeafId]);
-  // Keyboard pane cycling (Ctrl+Alt+Left/Right) through the keybinding engine.
   useEffect(() => {
     const step = (dir: 1 | -1) => {
-      const tree = layoutTreeRef.current;
-      if (!tree) return;
-      const ls = leaves(tree);
-      if (ls.length < 2) return;
-      const idx = Math.max(0, ls.findIndex((l) => l.id === focusedLeafRef.current));
-      const next = ls[(idx + dir + ls.length) % ls.length];
-      setFocusedLeafId(next.id);
+      const panes = visibleSplitPanesRef.current;
+      if (panes.length < 2) return;
+      const current = effectiveRouterTargetRef.current;
+      const idx = Math.max(0, panes.findIndex((p) => p.paneKey === current));
+      const next = panes[(idx + dir + panes.length) % panes.length];
+      if (next) selectSplitPane(next.paneKey);
     };
     registerPaneFocusController({
-      isAvailable: () => !!layoutTreeRef.current && leaves(layoutTreeRef.current).length > 1,
+      isAvailable: () => visibleSplitPanesRef.current.length > 1,
       focusNext: () => step(1),
       focusPrev: () => step(-1),
     });
     return () => registerPaneFocusController(null);
-  }, []);
+  }, [selectSplitPane]);
   useEffect(() => {
     layoutTreeRef.current = layoutTree;
     focusedLeafRef.current = effectiveFocusedLeafId;
@@ -623,8 +746,15 @@ export default function MultiChatWindow() {
 
   // Activity feed pane (subs, raids, gifts, hearts across this window's sources).
   // MultiChat-only; it reads a separate store and never affects normal chat.
-  // Local toggle for now, default off.
   const [showActivityFeed, setShowActivityFeed] = useState<boolean>(initial.showActivityFeed);
+  const [activityFolded, setActivityFolded] = useState<boolean>(initial.activityFolded);
+  const activityOpen = showActivityFeed && !activityFolded;
+  // The button shows the whole feed or puts it away; the feed's own chevron folds it
+  // to its one line instead.
+  const toggleActivity = useCallback(() => {
+    setShowActivityFeed(!activityOpen);
+    setActivityFolded(false);
+  }, [activityOpen]);
   // User pref: keep the activity + mod-log panes collecting (and holding their data
   // in memory) while closed, vs freeing them on close.
   const [keepPanesCollecting, setKeepPanesCollecting] = useState<boolean>(loadKeepPanesCollecting);
@@ -681,9 +811,10 @@ export default function MultiChatWindow() {
   const [addError, setAddError] = useState<string | null>(null);
   const [addBusy, setAddBusy] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
-  // Mod room in MultiChat: a window-level Chat/Mods switch + channel picker (mod
-  // rooms are Twitch-only and per-channel, so they don't fit the blended feed).
-  const [modsMode, setModsMode] = useState(false);
+  const showAddRef = useRef(showAdd);
+  useEffect(() => {
+    showAddRef.current = showAdd;
+  }, [showAdd]);
   const [modChannel, setModChannel] = useState<string | null>(null);
   const [modStatus, setModStatus] = useState<{
     memberCount: number;
@@ -698,7 +829,20 @@ export default function MultiChatWindow() {
   });
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
+  const pickerTriggerRef = useRef<HTMLButtonElement>(null);
   const markInsidePicker = useOutsidePress(pickerOpen, [pickerRef], () => setPickerOpen(false));
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setPickerOpen(false);
+        requestAnimationFrame(() => pickerTriggerRef.current?.focus());
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pickerOpen]);
   const [moderatedSet, setModeratedSet] = useState<Set<string>>(new Set());
   useEffect(() => {
     let active = true;
@@ -736,9 +880,8 @@ export default function MultiChatWindow() {
     [moderatedTwitch, modChannel, activeModEntry],
   );
   const modEmotes = useChannelEmotes(modChannelEntry?.channel ?? null, modChannelEntry?.channelId ?? null, 'twitch');
-  // Mods mode cannot outlive the last moderated channel; adjusted during
-  // render so the segmented control never paints a dead selection.
   if (modsMode && moderatedTwitch.length === 0) setModsMode(false);
+  if (pickerOpen && (!modsMode || moderatedTwitch.length <= 1)) setPickerOpen(false);
   // Keep every open moderated channel's room connected in the background so the
   // Mods toggle and the picker can show per-channel unread without opening them.
   const moderatedIdsKey = useMemo(
@@ -871,6 +1014,7 @@ export default function MultiChatWindow() {
       modLogsHeight,
       activityHeight,
       showActivityFeed,
+      activityFolded,
       isBlendedMode,
       isMentionsMode,
       layoutTree,
@@ -884,6 +1028,7 @@ export default function MultiChatWindow() {
     modLogsHeight,
     activityHeight,
     showActivityFeed,
+    activityFolded,
     isBlendedMode,
     isMentionsMode,
     layoutTree,
@@ -1044,8 +1189,10 @@ export default function MultiChatWindow() {
   }, []);
 
   const addChannel = useCallback(
-    async (rawLogin: string, provider: ProviderId = 'twitch', providedDisplayName?: string) => {
-      const trimmed = rawLogin.trim();
+    async (rawLogin: string, requestedProvider: ProviderId = 'twitch', providedDisplayName?: string) => {
+      const shared = shareLinkAsInput(rawLogin);
+      const trimmed = shared ? shared.text : rawLogin.trim();
+      const provider = shared ? shared.provider : requestedProvider;
       // A Kick source: chosen via the provider dropdown, or auto-detected from a
       // pasted kick.com link / "kick:" / "kick/" prefix. Read anonymously over
       // Kick's Pusher socket; no Twitch resolve.
@@ -1053,7 +1200,7 @@ export default function MultiChatWindow() {
       if (provider === 'kick' || kickFromLink) {
         let slug = kickSlugFromInput(trimmed);
         if (!slug) {
-          setAddError('Channel name is required');
+          setAddError(translate('multi-chat-window-channel-required'));
           return;
         }
         if (kickSlugHasTwoSpellings(slug)) {
@@ -1063,14 +1210,14 @@ export default function MultiChatWindow() {
           try {
             slug = await resolveKickSlug(slug);
           } catch (err) {
-            setAddError(lookupError(err, 'Kick'));
+            setAddError(lookupError(err, 'Kick', t));
             return;
           } finally {
             setAddBusy(false);
           }
         }
         if (channels.some((c) => c.channel === slug && (c.provider ?? 'twitch') === 'kick')) {
-          setAddError(`#${slug} is already open`);
+          setAddError(translate('multi-chat-window-already-open', { name: `#${slug}` }));
           return;
         }
         setChannels((prev) => [
@@ -1078,6 +1225,7 @@ export default function MultiChatWindow() {
           { channel: slug, channelId: null, channelName: providedDisplayName ?? slug, provider: 'kick' },
         ]);
         setActiveKey(makeKey('kick', slug));
+        setModsMode(false);
         setAddInput('');
         setShowAdd(false);
         return;
@@ -1094,7 +1242,7 @@ export default function MultiChatWindow() {
         const ytParsed =
           ytFromLink ?? parseYouTubeIdentifier(trimmed.replace(/^youtube[:/]/i, '').replace(/^#/, ''));
         if (!ytParsed) {
-          setAddError('Enter a YouTube channel (@handle) or a live URL');
+          setAddError(translate('multi-chat-window-youtube-required'));
           return;
         }
         let identifier = ytParsed;
@@ -1105,7 +1253,7 @@ export default function MultiChatWindow() {
           try {
             identifier = await resolveYouTubeIdentifier(ytParsed);
           } catch (err) {
-            setAddError(lookupError(err, 'YouTube'));
+            setAddError(lookupError(err, 'YouTube', t));
             return;
           } finally {
             setAddBusy(false);
@@ -1118,7 +1266,7 @@ export default function MultiChatWindow() {
               (c.provider ?? 'twitch') === 'youtube',
           )
         ) {
-          setAddError(`${identifier} is already open`);
+          setAddError(translate('multi-chat-window-already-open', { name: identifier }));
           return;
         }
         setChannels((prev) => [
@@ -1131,6 +1279,7 @@ export default function MultiChatWindow() {
           },
         ]);
         setActiveKey(makeKey('youtube', identifier));
+        setModsMode(false);
         setAddInput('');
         setShowAdd(false);
         return;
@@ -1142,7 +1291,7 @@ export default function MultiChatWindow() {
       if (provider === 'tiktok' || ttFromLink) {
         const handle = (ttFromLink ?? trimmed.replace(/^tiktok[:/]/i, '').replace(/^[@#]/, '')).trim();
         if (!handle) {
-          setAddError('Enter a TikTok @handle or a LIVE link');
+          setAddError(translate('multi-chat-window-tiktok-required'));
           return;
         }
         if (
@@ -1152,7 +1301,7 @@ export default function MultiChatWindow() {
               (c.provider ?? 'twitch') === 'tiktok',
           )
         ) {
-          setAddError(`@${handle} is already open`);
+          setAddError(translate('multi-chat-window-already-open', { name: `@${handle}` }));
           return;
         }
         setChannels((prev) => [
@@ -1160,17 +1309,18 @@ export default function MultiChatWindow() {
           { channel: handle, channelId: null, channelName: providedDisplayName ?? handle, provider: 'tiktok' },
         ]);
         setActiveKey(makeKey('tiktok', handle));
+        setModsMode(false);
         setAddInput('');
         setShowAdd(false);
         return;
       }
-      const login = trimmed.toLowerCase().replace(/^#/, '');
+      const login = parseTwitchLink(trimmed) ?? trimmed.toLowerCase().replace(/^[#@]/, '');
       if (!login) {
-        setAddError('Channel name is required');
+        setAddError(translate('multi-chat-window-channel-required'));
         return;
       }
       if (channels.some((c) => c.channel === login && (c.provider ?? 'twitch') === 'twitch')) {
-        setAddError(`#${login} is already open`);
+        setAddError(translate('multi-chat-window-already-open', { name: `#${login}` }));
         return;
       }
       setAddBusy(true);
@@ -1192,14 +1342,17 @@ export default function MultiChatWindow() {
         } catch (err) {
           const reason = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
           const msg = /not found/i.test(reason)
-            ? `No Twitch channel called "${login}". Check the spelling.`
-            : `Couldn't add "${login}" right now. ${reason || 'Please try again.'}`;
+            ? translate('multi-chat-window-no-twitch-channel', { name: login })
+            : reason
+              ? translate('multi-chat-window-add-failed-reason', { name: login, reason })
+              : translate('multi-chat-window-add-failed', { name: login });
           setAddError(msg);
-          useAppStore.getState().addToast(msg, 'error');
+          if (!showAddRef.current) useAppStore.getState().addToast(msg, 'error');
           return; // don't add a tab that will never connect
         }
         setChannels((prev) => [...prev, { channel: login, channelId, channelName, provider: 'twitch' }]);
         setActiveKey(makeKey('twitch', login));
+        setModsMode(false);
         setAddInput('');
         setShowAdd(false);
       } finally {
@@ -1262,6 +1415,7 @@ export default function MultiChatWindow() {
       setActiveKey(key);
       setIsBlendedMode(false);
       setIsMentionsMode(false);
+      setModsMode(false);
       // Custom splits: a tab click lands in the focused pane unless a pane
       // already shows that channel (or follows the active tab). No hoisting.
       const tree = layoutTreeRef.current;
@@ -1321,6 +1475,7 @@ export default function MultiChatWindow() {
             ];
           });
           setActiveKey(makeKey('twitch', login));
+          setModsMode(false);
         });
         if (cancelled) {
           // Unmounted before listen resolved (StrictMode): guard the unlisten —
@@ -1365,6 +1520,7 @@ export default function MultiChatWindow() {
           // Auto-split into a column per channel (capped at 4) — popping out all
           // MultiNook tiles should show them side by side, not stacked as tabs.
           setLayoutMode(Math.min(Math.max(list.length, 1), 4) as LayoutMode);
+          setModsMode(false);
         });
         if (cancelled) {
           // Unmounted before listen resolved (StrictMode): guard the unlisten —
@@ -1539,6 +1695,17 @@ export default function MultiChatWindow() {
         return;
       }
       if (e.key === 'Tab' && channels.length > 1) {
+        if (sharedInputActiveRef.current && visibleSplitPanesRef.current.length > 1) {
+          e.preventDefault();
+          const panes = visibleSplitPanesRef.current;
+          const idx = panes.findIndex((p) => p.paneKey === effectiveRouterTargetRef.current);
+          const safeIdx = idx === -1 ? 0 : idx;
+          const nextIdx = e.shiftKey
+            ? (safeIdx - 1 + panes.length) % panes.length
+            : (safeIdx + 1) % panes.length;
+          selectSplitPane(panes[nextIdx].paneKey);
+          return;
+        }
         e.preventDefault();
         const idx = channels.findIndex((c) => entryKey(c) === activeKey);
         const safeIdx = idx === -1 ? 0 : idx;
@@ -1559,21 +1726,149 @@ export default function MultiChatWindow() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [channels, activeKey, selectChannel, removeChannel]);
+  }, [channels, activeKey, selectChannel, selectSplitPane, removeChannel]);
 
-  // Channels currently rendered. Tabs mode = just the active one. Split mode =
-  // first N from the list (channels beyond N stay JOINed in the background,
-  // ready to swap in without re-JOINing).
   const visibleChannels = useMemo<ChannelEntry[]>(() => {
     if (layoutMode === 1) {
       const active = channels.find((c) => entryKey(c) === activeKey);
-      // Fall back to the first channel when the active key is stale (e.g. after
-      // leaving blended mode, where no single tab was active) so Tabs view never
-      // renders blank with the connections still live in the background.
       return active ? [active] : channels.slice(0, 1);
     }
     return channels.slice(0, layoutMode);
   }, [channels, activeKey, layoutMode]);
+
+  const visibleSplitPanes = useMemo<VisibleSplitPane<ChannelEntry>[]>(
+    () =>
+      deriveVisibleSplitPanes({
+        modsMode,
+        isMentionsMode,
+        isBlendedMode,
+        layoutTree,
+        layoutMode,
+        activeKey,
+        channels,
+        visibleChannels,
+      }),
+    [modsMode, isMentionsMode, isBlendedMode, layoutTree, layoutMode, activeKey, channels, visibleChannels],
+  );
+  const isSplitMode = visibleSplitPanes.length >= 2;
+  const sharedInputActive = isSplitMode && sharedInputEnabled;
+  const effectiveRouterTargetPaneKey = useMemo(() => {
+    if (!isSplitMode) return null;
+    if (
+      layoutTree &&
+      effectiveFocusedLeafId &&
+      visibleSplitPanes.some((p) => p.paneKey === effectiveFocusedLeafId)
+    ) {
+      return effectiveFocusedLeafId;
+    }
+    if (
+      routerTargetPaneKey &&
+      visibleSplitPanes.some((p) => p.paneKey === routerTargetPaneKey)
+    ) {
+      return routerTargetPaneKey;
+    }
+    return visibleSplitPanes[0]?.paneKey ?? null;
+  }, [isSplitMode, layoutTree, effectiveFocusedLeafId, routerTargetPaneKey, visibleSplitPanes]);
+
+  const litLeafIds = useMemo(
+    () =>
+      sharedInputActive && routerLitRooms.size > 0
+        ? new Set(visibleSplitPanes.filter((p) => routerLitRooms.has(p.entryKey)).map((p) => p.paneKey))
+        : NO_LIT_ROOMS,
+    [sharedInputActive, routerLitRooms, visibleSplitPanes],
+  );
+
+  useEffect(() => {
+    visibleSplitPanesRef.current = visibleSplitPanes;
+    effectiveRouterTargetRef.current = effectiveRouterTargetPaneKey;
+    sharedInputActiveRef.current = sharedInputActive;
+    syncScrollEnabledRef.current = syncScrollEnabled;
+  }, [visibleSplitPanes, effectiveRouterTargetPaneKey, sharedInputActive, syncScrollEnabled]);
+
+  const scrollSyncCoordinatorRef = useRef<SplitScrollSyncCoordinator | null>(null);
+  useEffect(() => {
+    const coordinator = createSplitScrollSyncCoordinator({
+      isEnabled: () => syncScrollEnabledRef.current && visibleSplitPanesRef.current.length >= 2,
+      getHandles: () =>
+        visiblePaneHandles(
+          scrollSyncHandlesRef.current,
+          new Set(visibleSplitPanesRef.current.map((p) => p.paneKey)),
+        ),
+    });
+    scrollSyncCoordinatorRef.current = coordinator;
+    return () => {
+      coordinator.dispose();
+      if (scrollSyncCoordinatorRef.current === coordinator) {
+        scrollSyncCoordinatorRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleRegisterPaneScrollSync = useCallback(
+    (
+      paneKey: string,
+      handle: ChatScrollSyncHandle | null,
+      expected?: ChatScrollSyncHandle | null,
+    ) => {
+      registerScrollSyncHandle(scrollSyncHandlesRef.current, paneKey, handle, expected);
+    },
+    [],
+  );
+  const handleRegisterPaneComposerBridge = useCallback(
+    (
+      paneKey: string,
+      bridge: PaneComposerBridge | null,
+      expected?: PaneComposerBridge | null,
+    ) => {
+      registerScrollSyncHandle(composerBridgesRef.current, paneKey, bridge, expected);
+    },
+    [],
+  );
+  const getPaneComposerBridge = useCallback(
+    (paneKey: string) => composerBridgesRef.current.get(paneKey),
+    [],
+  );
+  const handlePaneExternalShareArmed = useCallback(
+    (paneKey: string) => {
+      selectSplitPane(paneKey);
+      splitRouterRef.current?.notifyShareArmed();
+    },
+    [selectSplitPane],
+  );
+  const handlePaneExternalShareDisarmed = useCallback(() => {
+    splitRouterRef.current?.notifyShareDisarmed();
+  }, []);
+  const handlePaneScrollTimestamp = useCallback(
+    (paneKey: string, anchorTs: number | null, atBottom: boolean) => {
+      scrollSyncCoordinatorRef.current?.onPaneScrollTimestamp(paneKey, anchorTs, atBottom);
+    },
+    [],
+  );
+  const handlePaneResumeLive = useCallback((paneKey: string) => {
+    scrollSyncCoordinatorRef.current?.onPaneResumeLive(paneKey);
+  }, []);
+  const handlePaneExternalReply = useCallback(
+    (paneKey: string, reply: ExternalReplyTarget) => {
+      const pane = visibleSplitPanesRef.current.find((p) => p.paneKey === paneKey);
+      if (!pane) return;
+      selectSplitPane(paneKey);
+      splitRouterRef.current?.setExternalReply({
+        messageId: reply.messageId,
+        username: reply.username,
+        paneKey,
+        channel: pane.entry,
+        row: reply.row,
+      });
+    },
+    [selectSplitPane],
+  );
+  const handlePaneExternalInsertText = useCallback(
+    (paneKey: string, text: string, mode: 'append' | 'replace') => {
+      selectSplitPane(paneKey);
+      splitRouterRef.current?.insertExternalText(text, mode);
+    },
+    [selectSplitPane],
+  );
 
   // Composite keys of the currently-rendered channels (provider-namespaced), so
   // the tab strip can mark the right tabs visible without bare-name collisions.
@@ -1630,12 +1925,12 @@ export default function MultiChatWindow() {
   const heading = useMemo(() => {
     if (channels.length === 0) return 'MultiChat';
     if (layoutMode > 1 || (layoutTree && leafCount(layoutTree) > 1)) {
-      return `MultiChat · ${channels.length} channel${channels.length === 1 ? '' : 's'}`;
+      return t('multi-chat-window-heading-split', { count: channels.length });
     }
     const active = channels.find((c) => entryKey(c) === activeKey);
     if (active) return active.channelName || active.channel;
     return 'MultiChat';
-  }, [channels, activeKey, layoutMode]);
+  }, [channels, activeKey, layoutMode, t]);
 
   // login -> proper display name, so the mod-logs header chips show real
   // capitalization for every open channel rather than the bare login. Map BOTH
@@ -1865,10 +2160,12 @@ export default function MultiChatWindow() {
       setChannels(sources);
       setActiveKey(sources[0] ? entryKey(sources[0]) : '');
       if (profile.layoutMode) setLayoutMode(profile.layoutMode);
-      // Loading the whole setup assumes the merged/blended feed (Brandon): you're
+      // Loading the whole setup assumes the merged/blended feed: you're
       // monitoring everything at once, not flipping single tabs.
       setIsBlendedMode(true);
+      setModsMode(false);
       if (typeof profile.showActivityFeed === 'boolean') setShowActivityFeed(profile.showActivityFeed);
+      setActivityFolded(false);
       if (typeof profile.showModLogs === 'boolean') setShowModLogs(profile.showModLogs);
       void hideMainApp();
       setLive(true);
@@ -1885,10 +2182,12 @@ export default function MultiChatWindow() {
   // Either way, drop to the standalone MultiChat surface.
   const startGoLiveSetup = useCallback(() => {
     goLiveEngagedRef.current = true;
+    setActivityFolded(false);
     setLive(true);
     if (channels.length > 0) {
       saveGoLive();
       setIsBlendedMode(true);
+      setModsMode(false);
       void hideMainApp();
       return;
     }
@@ -1899,6 +2198,7 @@ export default function MultiChatWindow() {
       ]);
       setActiveKey(makeKey('twitch', login));
     }
+    setModsMode(false);
     setAddProvider('kick');
     setAddError(null);
     setShowAdd(true);
@@ -1975,7 +2275,184 @@ export default function MultiChatWindow() {
     [channels, selectChannel, addChannel],
   );
 
+  const jumpStreamnookAlertHere = useCallback(
+    (alert: StreamnookUserAlert) => {
+      const room = alert.room.toLowerCase();
+      const open = channels.find((c) => mentionRoomKey(c.provider ?? 'twitch', c.channel) === room);
+      if (open) {
+        selectChannel(entryKey(open));
+        return;
+      }
+      setIsMentionsMode(false);
+      const provider: ProviderId = isProviderId(alert.provider) ? alert.provider : 'twitch';
+      void addChannel(alert.channel, provider);
+    },
+    [channels, selectChannel, addChannel],
+  );
+
+  const jumpStreamnookAlertRef = useRef(jumpStreamnookAlertHere);
+  useEffect(() => {
+    jumpStreamnookAlertRef.current = jumpStreamnookAlertHere;
+  }, [jumpStreamnookAlertHere]);
+
+  useEffect(() => {
+    const unlisten = listenWindowStreamnookUserAlert((alert) => {
+      if (!alert?.id || !alert?.open_key) return;
+      const { addToast, settings } = useAppStore.getState();
+      addToast(
+        formatStreamnookAlertText(alert, translate),
+        'info',
+        { label: translate('multi-chat-window-view'), onClick: () => jumpStreamnookAlertRef.current(alert) },
+        { skipIsland: true, alwaysShow: true },
+      );
+      if (!alert.silent) {
+        playNotificationSound('soft', settings.live_notifications?.sound_volume);
+      }
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const globalSearchOpenRef = useRef(false);
+  useEffect(() => {
+    globalSearchOpenRef.current = globalSearchOpen;
+  }, [globalSearchOpen]);
+  useEffect(() => {
+    return registerGlobalChatSearchController({
+      open: () => setGlobalSearchOpen(true),
+      close: () => setGlobalSearchOpen(false),
+      isOpen: () => globalSearchOpenRef.current,
+    });
+  }, []);
+  const globalSearchChannels = useMemo(
+    () =>
+      channels.map((c) => {
+        const provider = c.provider ?? 'twitch';
+        return {
+          key: sliceLookupKey(provider, c.channel),
+          label: c.channelName || c.channel,
+          provider,
+        };
+      }),
+    [channels],
+  );
+  const handleGlobalSearchSelectHit = useCallback(
+    (hit: ChatSearchHit) => {
+      routeMultiChatSearchHit(hit, {
+        isBlendedMode,
+        channels,
+        entryKey,
+        setModsMode,
+        setIsMentionsMode,
+        selectChannel,
+        requestSearchJump,
+      });
+    },
+    [isBlendedMode, channels, selectChannel],
+  );
+
+  // One chat and not live: its tab moves into the title bar and the row under it goes.
+  // With Go Live on, the row stays for its red switch.
+  const soloBar = channels.length === 1 && !live;
+  const soloMenuActions: ViewAction[] = [
+    {
+      id: 'main',
+      label: t('multi-chat-window-open-main'),
+      detail: t('multi-chat-window-open-main-detail'),
+      onPick: () => void showMainApp(),
+    },
+    {
+      id: 'restore',
+      label: t('multi-chat-window-watch-in-main'),
+      detail: t('multi-chat-window-watch-in-main-detail'),
+      onPick: () =>
+        void (async () => {
+          if (channels.length !== 1) return;
+          await watchInMain(channels[0]);
+          await closeWindow();
+        })(),
+    },
+    {
+      id: 'window',
+      label: t('multi-chat-window-new-window'),
+      detail: t('multi-chat-window-new-window-detail'),
+      onPick: () => void openMultiChatWindow({ newWindow: true }),
+    },
+    {
+      id: 'live',
+      label: t('multi-chat-window-go-live'),
+      detail: goLiveExists ? t('multi-chat-window-go-live-detail-load') : t('multi-chat-window-go-live-detail-setup'),
+      onPick: goLiveExists ? applyGoLive : startGoLiveSetup,
+    },
+  ];
+  const tabStrip = (
+    <TabStrip
+      inTitleBar={soloBar}
+      channels={channels}
+      liveByKey={sourceLive.byKey}
+      active={activeKey}
+      visibleSet={visibleSet}
+      layoutMode={layoutMode}
+      isBlendedMode={isBlendedMode}
+      isChatHidden={modsMode || isMentionsMode}
+      onSelect={selectChannel}
+      onRemove={removeChannel}
+      onWatchInMain={async (key) => {
+        const entry = channels.find((c) => entryKey(c) === key);
+        if (!entry) return;
+        await watchInMain(entry);
+        // Drop the tab — main now owns this channel. Popout's auto-hide-main
+        // event won't suppress main's chat anymore for it.
+        removeChannel(key);
+      }}
+      onMoveToNewWindow={async (key) => {
+        const entry = channels.find((c) => entryKey(c) === key);
+        if (!entry || (entry.provider ?? 'twitch') !== 'twitch') return;
+        await openMultiChatWindow({
+          newWindow: true,
+          channel: entry.channel,
+          channelId: entry.channelId ?? undefined,
+          channelName: entry.channelName,
+        });
+        removeChannel(key);
+      }}
+      onNewWindow={() => void openMultiChatWindow({ newWindow: true })}
+      onReorder={(source, target) => {
+        setChannels((prev) => {
+          const fromIdx = prev.findIndex((c) => entryKey(c) === source);
+          const toIdx = prev.findIndex((c) => entryKey(c) === target);
+          if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+          const next = [...prev];
+          const [moved] = next.splice(fromIdx, 1);
+          // Insert before the target's new index. After splicing the source
+          // out, the target's index shifts left by 1 if source was earlier
+          // in the list — compensate so the drop lands where the user
+          // visually aimed.
+          const insertAt = fromIdx < toIdx ? toIdx - 1 : toIdx;
+          next.splice(insertAt, 0, moved);
+          return next;
+        });
+      }}
+      onAddClick={() => {
+        setShowAdd(true);
+        setAddError(null);
+      }}
+      goLiveHasProfile={goLiveExists}
+      goLiveCanSave={channels.length > 0}
+      goLiveLive={live}
+      goLiveOpenChannels={channels}
+      onGoLiveLoad={applyGoLive}
+      onGoLiveSave={saveGoLive}
+      onGoLiveProfileChanged={refreshGoLive}
+      onGoLiveStartSetup={startGoLiveSetup}
+      onGoLiveExit={exitLive}
+    />
+  );
+
   return (
+    <ManageProfilesProvider onManageProfiles={openProfilesSettings}>
     <div className="flex h-screen flex-col bg-background text-textPrimary">
       {/* Badge clicks here open their card in this window, not main. */}
       <BadgeSpotlightHost />
@@ -1992,17 +2469,34 @@ export default function MultiChatWindow() {
           setLayoutTree(null);
           setIsBlendedMode(false);
           setIsMentionsMode(false);
+          setModsMode(false);
         }}
-        view={
-          isMentionsMode
-            ? 'mentions'
-            : isBlendedMode
-              ? 'blend'
-              : layoutTree
-                ? 'splits'
-                : layoutMode === 1
-                  ? 'tabs'
-                  : 'columns'
+        view={deriveMultiChatView({
+          modsMode,
+          isMentionsMode,
+          isBlendedMode,
+          hasLayoutTree: !!layoutTree,
+          layoutMode,
+        })}
+        modRoom={
+          moderatedTwitch.length > 0
+            ? {
+                unread: modUnreadTotal.unread,
+                mentions: modUnreadTotal.mentions,
+                channelCount: moderatedTwitch.length,
+                onPick: () => setModsMode(true),
+              }
+            : undefined
+        }
+        splitTools={
+          isSplitMode
+            ? {
+                sharedInput: sharedInputEnabled,
+                syncScroll: syncScrollEnabled,
+                onToggleSharedInput: toggleSharedInput,
+                onToggleSyncScroll: toggleSyncScroll,
+              }
+            : undefined
         }
         chatCount={channels.length}
         // Picking Custom splits shows the splits you already have (a feed on
@@ -2012,6 +2506,7 @@ export default function MultiChatWindow() {
         onPickSplits={() => {
           setIsBlendedMode(false);
           setIsMentionsMode(false);
+          setModsMode(false);
           if (layoutTree) return;
           const seeded = layoutMode === 1 ? fromColumns([null]) : fromColumns(visibleChannels.map(entryKey));
           setLayoutTree(seeded);
@@ -2020,10 +2515,12 @@ export default function MultiChatWindow() {
         onPickBlended={() => {
           setIsBlendedMode(true);
           setIsMentionsMode(false);
+          setModsMode(false);
         }}
         onPickMentions={() => {
           setIsMentionsMode(true);
           setIsBlendedMode(false);
+          setModsMode(false);
         }}
         canSplit={channels.length > 0}
         // Restore is only meaningful when this popout owns exactly one channel
@@ -2040,13 +2537,16 @@ export default function MultiChatWindow() {
         onMinimize={minimizeWindow}
         onMaximize={toggleMaximize}
         onOpenSettings={() => {
+          setSettingsSectionId(null);
           setSettingsTab('chat');
           setSettingsOpen(true);
         }}
         showModLogs={showModLogs}
         onToggleModLogs={() => setShowModLogs((v) => !v)}
-        showActivityFeed={showActivityFeed}
-        onToggleActivityFeed={() => setShowActivityFeed((v) => !v)}
+        showActivityFeed={activityOpen}
+        onToggleActivityFeed={toggleActivity}
+        tabs={soloBar ? tabStrip : undefined}
+        menuActions={soloBar ? soloMenuActions : undefined}
         onOpenMainApp={showMainApp}
         liveStats={sourceLive.stats}
       />
@@ -2056,68 +2556,11 @@ export default function MultiChatWindow() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         initialTab={settingsTab}
+        initialSectionId={settingsSectionId}
         keepPanesCollecting={keepPanesCollecting}
         onKeepPanesCollectingChange={updateKeepPanesCollecting}
       />
-      <TabStrip
-        channels={channels}
-        liveByKey={sourceLive.byKey}
-        active={activeKey}
-        visibleSet={visibleSet}
-        layoutMode={layoutMode}
-        isBlendedMode={isBlendedMode}
-        onSelect={selectChannel}
-        onRemove={removeChannel}
-        onWatchInMain={async (key) => {
-          const entry = channels.find((c) => entryKey(c) === key);
-          if (!entry) return;
-          await watchInMain(entry);
-          // Drop the tab — main now owns this channel. Popout's auto-hide-main
-          // event won't suppress main's chat anymore for it.
-          removeChannel(key);
-        }}
-        onMoveToNewWindow={async (key) => {
-          const entry = channels.find((c) => entryKey(c) === key);
-          if (!entry || (entry.provider ?? 'twitch') !== 'twitch') return;
-          await openMultiChatWindow({
-            newWindow: true,
-            channel: entry.channel,
-            channelId: entry.channelId ?? undefined,
-            channelName: entry.channelName,
-          });
-          removeChannel(key);
-        }}
-        onNewWindow={() => void openMultiChatWindow({ newWindow: true })}
-        onReorder={(source, target) => {
-          setChannels((prev) => {
-            const fromIdx = prev.findIndex((c) => entryKey(c) === source);
-            const toIdx = prev.findIndex((c) => entryKey(c) === target);
-            if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
-            const next = [...prev];
-            const [moved] = next.splice(fromIdx, 1);
-            // Insert before the target's new index. After splicing the source
-            // out, the target's index shifts left by 1 if source was earlier
-            // in the list — compensate so the drop lands where the user
-            // visually aimed.
-            const insertAt = fromIdx < toIdx ? toIdx - 1 : toIdx;
-            next.splice(insertAt, 0, moved);
-            return next;
-          });
-        }}
-        onAddClick={() => {
-          setShowAdd(true);
-          setAddError(null);
-        }}
-        goLiveHasProfile={goLiveExists}
-        goLiveCanSave={channels.length > 0}
-        goLiveLive={live}
-        goLiveOpenChannels={channels}
-        onGoLiveLoad={applyGoLive}
-        onGoLiveSave={saveGoLive}
-        onGoLiveProfileChanged={refreshGoLive}
-        onGoLiveStartSetup={startGoLiveSetup}
-        onGoLiveExit={exitLive}
-      />
+      {!soloBar && tabStrip}
       <AnimatePresence initial={false}>
         {showAdd && (
           <motion.div
@@ -2130,7 +2573,10 @@ export default function MultiChatWindow() {
           >
             <AddChannelPanel
               value={addInput}
-              onChange={setAddInput}
+              onChange={(value) => {
+                setAddInput(value);
+                setAddError(null);
+              }}
               provider={addProvider}
               onProviderChange={(p) => {
                 setAddProvider(p);
@@ -2153,53 +2599,45 @@ export default function MultiChatWindow() {
         )}
       </AnimatePresence>
       <div className="flex min-h-0 flex-1 flex-col">
-        {moderatedTwitch.length > 0 && (
+        {moderatedTwitch.length > 0 && modsMode && (
           <div className="flex items-center gap-2 border-b border-borderSubtle px-2 py-1.5">
-            <div
-              className="relative flex items-center rounded-full p-0.5"
-              style={{ background: 'rgba(255,255,255,0.06)', boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.07)' }}
-            >
-              {(
-                [
-                  { key: false, label: 'Chat' },
-                  { key: true, label: 'Mods' },
-                ] as const
-              ).map((seg) => (
-                <button
-                  key={String(seg.key)}
-                  type="button"
-                  onClick={() => setModsMode(seg.key)}
-                  className={`relative rounded-full px-3 py-[3px] text-[11px] font-semibold transition-colors ${modsMode === seg.key ? 'text-textPrimary' : 'text-textSecondary hover:text-textPrimary'}`}
-                >
-                  {modsMode === seg.key && (
-                    <motion.span
-                      layoutId="mc-modroom-toggle"
-                      className="absolute inset-0 rounded-full bg-white/[0.13]"
-                      style={{ boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.09)' }}
-                      transition={{ type: 'spring', stiffness: 480, damping: 28 }}
-                    />
-                  )}
-                  <span className="relative z-10">{seg.label}</span>
-                  {/* Aggregate unread across every moderated room; mentions turn it red. */}
-                  {seg.key === true && !modsMode && modUnreadTotal.unread > 0 && (
-                    <span
-                      className={`relative z-10 ml-1 inline-flex min-w-[14px] items-center justify-center rounded-full px-1 text-[8px] font-bold leading-[14px] ${
-                        modUnreadTotal.mentions > 0 ? 'bg-red-500/85 text-white' : 'bg-accent/25 text-accent'
-                      }`}
-                    >
-                      {modUnreadTotal.unread > 9 ? '9+' : modUnreadTotal.unread}
-                    </span>
-                  )}
-                </button>
-              ))}
+            <div className="chrome-glaze chrome-glaze--flat chat-header-capsule">
+              <button
+                type="button"
+                onClick={() => setModsMode(false)}
+                aria-label={t('multi-chat-window-back-to-chat')}
+                className="chat-header-pill chat-header-seg text-textPrimary hover:text-accent transition-colors"
+              >
+                <ChatCircle size={13} weight="fill" className="relative z-10" aria-hidden />
+                <span className="relative z-10">{t('multi-chat-window-chat')}</span>
+              </button>
             </div>
-            {modsMode && moderatedTwitch.length > 1 && (
+            {moderatedTwitch.length === 1 && modChannelEntry && (
+              <span className="flex items-center gap-1.5 rounded-md border border-borderSubtle bg-surface px-2.5 py-1 text-xs text-textPrimary">
+                {avatarMap[modChannelEntry.channel] && (
+                  <SevenTvAvatar
+                    cosmeticsId={modChannelEntry.channelId}
+                    px={16}
+                    src={avatarMap[modChannelEntry.channel]}
+                    alt=""
+                    className="h-4 w-4 shrink-0 rounded-full object-cover"
+                  />
+                )}
+                <span className="max-w-[140px] truncate font-medium">{modChannelEntry.channelName}</span>
+              </span>
+            )}
+            {moderatedTwitch.length > 1 && (
               <div ref={pickerRef} onPointerDownCapture={markInsidePicker} className="relative">
                 <button
+                  ref={pickerTriggerRef}
                   type="button"
                   onClick={() => setPickerOpen((v) => !v)}
-                  className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-textPrimary transition-colors hover:bg-surface-hover"
-                  style={{ background: 'rgba(255,255,255,0.05)', boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.07)' }}
+                  aria-haspopup="listbox"
+                  aria-expanded={pickerOpen}
+                  aria-label={t('multi-chat-window-switch-mod-room', {
+                    channel: modChannelEntry?.channelName ?? t('multi-chat-window-select-channel'),
+                  })}
+                  className="flex items-center gap-1.5 rounded-md border border-borderSubtle bg-surface px-2.5 py-1 text-xs text-textPrimary transition-colors hover:bg-surface-hover"
                 >
                   {modChannelEntry && avatarMap[modChannelEntry.channel] && (
                     <SevenTvAvatar
@@ -2210,7 +2648,7 @@ export default function MultiChatWindow() {
                       className="h-4 w-4 shrink-0 rounded-full object-cover"
                     />
                   )}
-                  <span className="max-w-[140px] truncate">{modChannelEntry?.channelName ?? 'Select channel'}</span>
+                  <span className="max-w-[140px] truncate">{modChannelEntry?.channelName ?? t('multi-chat-window-select-channel')}</span>
                   <svg
                     width="10"
                     height="10"
@@ -2219,113 +2657,115 @@ export default function MultiChatWindow() {
                     stroke="currentColor"
                     strokeWidth="2.5"
                     className={`shrink-0 transition-transform ${pickerOpen ? 'rotate-180' : ''}`}
+                    aria-hidden
                   >
                     <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
                   </svg>
                 </button>
                 {pickerOpen && (
-                  <>
-                    <div
-                      className="absolute left-0 top-full z-50 mt-1 min-w-[180px] overflow-hidden rounded-lg border border-borderSubtle py-1 shadow-lg"
-                      style={{ background: 'color-mix(in srgb, rgb(18 18 20) calc(98% + (1 - var(--glass-strength, 1)) * 2%), transparent)' }}
-                    >
-                      {moderatedTwitch.map((c) => {
-                        const active = c.channel === modChannelEntry?.channel;
-                        return (
-                          <button
-                            key={c.channel}
-                            type="button"
-                            onClick={() => {
-                              setModChannel(c.channel);
-                              setPickerOpen(false);
-                            }}
-                            className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-surface-hover ${active ? 'text-accent' : 'text-textPrimary'}`}
-                          >
-                            {avatarMap[c.channel] ? (
-                              <SevenTvAvatar
-                                cosmeticsId={c.channelId}
-                                px={20}
-                                motion="hover"
-                                src={avatarMap[c.channel]}
-                                alt=""
-                                className="h-5 w-5 shrink-0 rounded-full object-cover"
-                              />
-                            ) : (
-                              <span className="h-5 w-5 shrink-0 rounded-full bg-white/10" />
-                            )}
-                            <span className="flex-1 truncate">{c.channelName}</span>
-                            {(() => {
-                              const u = c.channelId ? modSessions[c.channelId]?.unread ?? 0 : 0;
-                              const mn = c.channelId ? modSessions[c.channelId]?.mentions ?? 0 : 0;
-                              return u > 0 ? (
-                                <span
-                                  className={`inline-flex min-w-[14px] shrink-0 items-center justify-center rounded-full px-1 text-[8px] font-bold leading-[14px] ${
-                                    mn > 0 ? 'bg-red-500/85 text-white' : 'bg-accent/25 text-accent'
-                                  }`}
-                                >
-                                  {u > 9 ? '9+' : u}
-                                </span>
-                              ) : null;
-                            })()}
-                            {active && (
-                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="shrink-0">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                              </svg>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
+                  <div
+                    role="listbox"
+                    aria-label={t('multi-chat-window-moderated-channels')}
+                    className="glass-flyout absolute left-0 top-full z-50 mt-1 min-w-[180px] max-h-[min(60vh,320px)] overflow-y-auto custom-scrollbar !p-1"
+                  >
+                    {moderatedTwitch.map((c) => {
+                      const active = c.channel === modChannelEntry?.channel;
+                      return (
+                        <button
+                          key={c.channel}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onClick={() => {
+                            setModChannel(c.channel);
+                            setPickerOpen(false);
+                          }}
+                          className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-hover ${active ? 'text-accent' : 'text-textPrimary'}`}
+                        >
+                          {avatarMap[c.channel] ? (
+                            <SevenTvAvatar
+                              cosmeticsId={c.channelId}
+                              px={20}
+                              motion="hover"
+                              src={avatarMap[c.channel]}
+                              alt=""
+                              className="h-5 w-5 shrink-0 rounded-full object-cover"
+                            />
+                          ) : (
+                            <span className="h-5 w-5 shrink-0 rounded-full bg-surface" aria-hidden />
+                          )}
+                          <span className="flex-1 truncate">{c.channelName}</span>
+                          {(() => {
+                            const u = c.channelId ? modSessions[c.channelId]?.unread ?? 0 : 0;
+                            const mn = c.channelId ? modSessions[c.channelId]?.mentions ?? 0 : 0;
+                            return u > 0 ? (
+                              <span
+                                className={`inline-flex min-w-[16px] shrink-0 items-center justify-center rounded-full px-1 py-0.5 text-[9px] font-bold leading-none tabular-nums ${
+                                  mn > 0 ? 'bg-red-500 text-white' : 'bg-accent-on-surface/15 text-accent-on-surface'
+                                }`}
+                                aria-hidden
+                              >
+                                {u > 9 ? '9+' : u}
+                              </span>
+                            ) : null;
+                          })()}
+                          {active && (
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="shrink-0" aria-hidden>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                            </svg>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}
-            {modsMode && (
-              <span className="ml-auto flex items-center gap-2">
-                {modStatus.connected && (
-                  <Tooltip
-                    side="bottom"
-                    content={
-                      modStatus.members.length > 0 ? (
-                        <div className="flex flex-col gap-1 py-0.5">
-                          {modStatus.members.map((mm) => (
-                            <span key={mm.userId} className="flex items-center gap-1.5 text-xs">
-                              <span
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${mm.active !== false ? 'bg-accent' : 'bg-white/25'}`}
-                              />
-                              <span className={mm.role === 'broadcaster' ? 'text-[#f0c674]' : 'text-textPrimary'}>
-                                {mm.login}
-                              </span>
+            <span className="ml-auto flex items-center gap-2">
+              {modStatus.connected && (
+                <Tooltip
+                  side="bottom"
+                  content={
+                    modStatus.members.length > 0 ? (
+                      <div className="flex flex-col gap-1 py-0.5">
+                        {modStatus.members.map((mm) => (
+                          <span key={mm.userId} className="flex items-center gap-1.5 text-xs">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${mm.active !== false ? 'bg-accent' : 'bg-textMuted/40'}`}
+                              aria-hidden
+                            />
+                            <span className={mm.role === 'broadcaster' ? 'text-warning' : 'text-textPrimary'}>
+                              {mm.login}
                             </span>
-                          ))}
-                        </div>
-                      ) : (
-                        'Just you'
-                      )
-                    }
-                  >
-                    <span className="cursor-default text-[11px] text-textSecondary">
-                      <span className="font-semibold text-textPrimary">{modStatus.memberCount || 1}</span> in the room
-                    </span>
-                  </Tooltip>
-                )}
-                {modStatus.encrypted && (
-                  <span
-                    className="inline-flex select-none items-center gap-1 rounded-full px-2 py-[3px] text-[11px] font-semibold text-emerald-300"
-                    style={{
-                      background: 'linear-gradient(180deg, rgba(16,185,129,0.16), rgba(16,185,129,0.08))',
-                      boxShadow: 'inset 0 0 0 1px rgba(16,185,129,0.28), inset 0 1px 0 rgba(255,255,255,0.06)',
-                    }}
-                  >
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="3" y="11" width="18" height="11" rx="2" />
-                      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                    </svg>
-                    Encrypted
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      t('multi-chat-window-just-you')
+                    )
+                  }
+                >
+                  <span className="cursor-default text-[11px] text-textSecondary">
+                    <Rich
+                      id="multi-chat-window-in-room"
+                      args={{ count: modStatus.memberCount || 1 }}
+                      tags={{
+                        b: (c) => <span className="font-semibold tabular-nums text-textPrimary">{c}</span>,
+                      }}
+                    />
                   </span>
-                )}
-              </span>
-            )}
+                </Tooltip>
+              )}
+              {modStatus.encrypted && (
+                <span className="inline-flex select-none items-center gap-1 rounded-full border border-success/30 bg-success/15 px-2 py-[3px] text-[11px] font-semibold text-success">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <rect x="3" y="11" width="18" height="11" rx="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
+                  {t('multi-chat-window-encrypted')}
+                </span>
+              )}
+            </span>
           </div>
         )}
         <div className="relative flex min-h-0 flex-1">
@@ -2369,12 +2809,12 @@ export default function MultiChatWindow() {
               tree={layoutTree}
               onChange={(next) => setLayoutTree(next)}
               options={channels.map((c) => ({ value: entryKey(c), label: c.channelName || c.channel }))}
-              activeLabel="Active tab"
+              activeLabel={t('multi-chat-window-active-tab')}
               focusedLeafId={effectiveFocusedLeafId}
-              onFocusLeaf={setFocusedLeafId}
+              litLeafIds={litLeafIds}
+              onFocusLeaf={selectSplitPane}
               renderLeaf={(l) => {
-                const key = l.key ?? activeKey;
-                const entry = channels.find((c) => entryKey(c) === key) ?? channels[0];
+                const entry = resolveLeafEntry(l, activeKey, channels);
                 if (!entry) return null;
                 const k = entryKey(entry);
                 return (
@@ -2392,44 +2832,119 @@ export default function MultiChatWindow() {
                           prev.map((e) => (entryKey(e) === k ? { ...e, filterId: id } : e)),
                         );
                       }}
+                      profileId={entry.profileId}
+                      onProfileIdChange={(nextId) => {
+                        setChannels((prev) =>
+                          prev.map((e) => {
+                            if (entryKey(e) !== k) return e;
+                            if (nextId === undefined) {
+                              const copy = { ...e };
+                              delete copy.profileId;
+                              return copy;
+                            }
+                            return { ...e, profileId: nextId };
+                          }),
+                        );
+                      }}
+                      paneKey={l.id}
+                      hideComposer={sharedInputActive}
+                      onPaneExternalReply={handlePaneExternalReply}
+                      onPaneExternalInsertText={handlePaneExternalInsertText}
+                      onPaneExternalShareArmed={handlePaneExternalShareArmed}
+                      onPaneExternalShareDisarmed={handlePaneExternalShareDisarmed}
+                      onRegisterPaneComposerBridge={handleRegisterPaneComposerBridge}
+                      onRegisterPaneScrollSync={handleRegisterPaneScrollSync}
+                      onPaneScrollTimestamp={
+                        syncScrollEnabled && isSplitMode ? handlePaneScrollTimestamp : undefined
+                      }
+                      onPaneResumeLive={handlePaneResumeLive}
                     />
                   </ErrorBoundary>
                 );
               }}
             />
           ) : visibleChannels.length === 0 ? null : (
-            // Render the visible channels side-by-side. Tabs mode renders one;
-            // split modes render 2–4 columns. Inactive/hidden channels stay
-            // reference-counted-acquired on the chatConnectionStore (via the
-            // window-level effect above) so their messages keep flowing in the
-            // background; switching tabs swaps which channel renders without
-            // re-JOINing IRC.
-            visibleChannels.map((entry, idx) => (
-              <div
-                key={entryKey(entry)}
-                className={`min-w-0 flex-1 ${idx > 0 ? 'border-l border-borderSubtle' : ''}`}
-              >
-                <ErrorBoundary componentName={`${entry.channelName} chat`} resetKeys={[entryKey(entry)]}>
-                  <MultiChatPane
-                    channel={entry.channel}
-                    channelId={entry.channelId}
-                    channelName={entry.channelName}
-                    provider={entry.provider}
-                    isActive={entryKey(entry) === activeKey}
-                    surfaceId={`pane:${entryKey(entry)}`}
-                    filterId={entry.filterId ?? null}
-                    onFilterIdChange={(id) => {
-                      const key = entryKey(entry);
-                      setChannels((prev) =>
-                        prev.map((e) => (entryKey(e) === key ? { ...e, filterId: id } : e)),
-                      );
-                    }}
-                  />
-                </ErrorBoundary>
-              </div>
-            ))
+            visibleChannels.map((entry, idx) => {
+              const paneKey = entryKey(entry);
+              const isTargetPane = effectiveRouterTargetPaneKey === paneKey;
+              const isLitPane = routerLitRooms.size > 0 ? routerLitRooms.has(paneKey) : isTargetPane;
+              return (
+                <div
+                  key={paneKey}
+                  onMouseDownCapture={isSplitMode ? () => selectSplitPane(paneKey) : undefined}
+                  className={`flex min-h-0 min-w-0 flex-1 flex-col ${idx > 0 ? 'border-l border-borderSubtle' : ''}`}
+                >
+                  {sharedInputActive && (
+                    <div
+                      aria-hidden
+                      data-split-target-bar={isLitPane ? 'active' : 'inactive'}
+                      className="h-[2px] w-full flex-shrink-0 transition-colors"
+                      style={{
+                        backgroundColor: isLitPane ? 'var(--color-accent)' : 'transparent',
+                      }}
+                    />
+                  )}
+                  <div className="min-h-0 min-w-0 flex-1">
+                    <ErrorBoundary componentName={`${entry.channelName} chat`} resetKeys={[paneKey]}>
+                      <MultiChatPane
+                        channel={entry.channel}
+                        channelId={entry.channelId}
+                        channelName={entry.channelName}
+                        provider={entry.provider}
+                        isActive={isSplitMode && sharedInputActive ? isTargetPane : paneKey === activeKey}
+                        surfaceId={`pane:${paneKey}`}
+                        namedAbove={!isSplitMode}
+                        filterId={entry.filterId ?? null}
+                        onFilterIdChange={(id) => {
+                          setChannels((prev) =>
+                            prev.map((e) => (entryKey(e) === paneKey ? { ...e, filterId: id } : e)),
+                          );
+                        }}
+                        profileId={entry.profileId}
+                        onProfileIdChange={(nextId) => {
+                          setChannels((prev) =>
+                            prev.map((e) => {
+                              if (entryKey(e) !== paneKey) return e;
+                              if (nextId === undefined) {
+                                const copy = { ...e };
+                                delete copy.profileId;
+                                return copy;
+                              }
+                              return { ...e, profileId: nextId };
+                            }),
+                          );
+                        }}
+                        paneKey={paneKey}
+                        hideComposer={sharedInputActive}
+                        onPaneExternalReply={handlePaneExternalReply}
+                        onPaneExternalInsertText={handlePaneExternalInsertText}
+                        onPaneExternalShareArmed={handlePaneExternalShareArmed}
+                        onPaneExternalShareDisarmed={handlePaneExternalShareDisarmed}
+                        onRegisterPaneComposerBridge={handleRegisterPaneComposerBridge}
+                        onRegisterPaneScrollSync={handleRegisterPaneScrollSync}
+                        onPaneScrollTimestamp={
+                          syncScrollEnabled && isSplitMode ? handlePaneScrollTimestamp : undefined
+                        }
+                        onPaneResumeLive={handlePaneResumeLive}
+                      />
+                    </ErrorBoundary>
+                  </div>
+                </div>
+              );
+            })
           )}
         </div>
+
+        {sharedInputActive && effectiveRouterTargetPaneKey && (
+          <SplitInputRouter
+            routerRef={splitRouterRef}
+            panes={visibleSplitPanes}
+            targetPaneKey={effectiveRouterTargetPaneKey}
+            onSelectPane={selectSplitPane}
+            getPaneBridge={getPaneComposerBridge}
+            onBroadcastLitChange={setRouterLitRooms}
+          />
+        )}
 
         {/* Mod-logs pane stacked below the chat. Its top edge is a 1px hairline
             that doubles as a drag handle for resizing. The pane already filters
@@ -2442,7 +2957,7 @@ export default function MultiChatWindow() {
             className="flex flex-shrink-0 flex-col overflow-hidden"
             style={{ height: modLogsHeight }}
           >
-            <Tooltip content="Drag to resize mod logs">
+            <Tooltip content={t('multi-chat-window-resize-mod-logs')}>
             <div
               onMouseDown={startModLogsResize}
               className="group flex h-1 w-full flex-shrink-0 cursor-ns-resize items-center justify-center"
@@ -2460,18 +2975,20 @@ export default function MultiChatWindow() {
         {showActivityFeed && channels.length > 0 && (
           <div
             className="flex flex-shrink-0 flex-col overflow-hidden"
-            style={{ height: activityHeight }}
+            style={activityOpen ? { height: activityHeight } : undefined}
           >
-            <Tooltip content="Drag to resize activity">
+            {activityOpen && <Tooltip content={t('multi-chat-window-resize-activity')}>
               <div
                 onMouseDown={startActivityResize}
                 className="group flex h-1 w-full flex-shrink-0 cursor-ns-resize items-center justify-center"
               >
                 <div className="h-px w-full bg-borderLight transition-colors group-hover:bg-accent" />
               </div>
-            </Tooltip>
+            </Tooltip>}
             <div className="min-h-0 flex-1 overflow-hidden">
               <ActivityFeedWidget
+                folded={!activityOpen}
+                onFoldedChange={setActivityFolded}
                 activeKeys={activityKeys}
                 currentKey={activeKey}
                 blended={isBlendedMode}
@@ -2487,12 +3004,19 @@ export default function MultiChatWindow() {
           OS menu instead of StreamNook's (cut/copy/paste + spelling). */}
       <InputContextMenuHost />
       <CommandPalette />
+      <GlobalChatSearchModal
+        open={globalSearchOpen}
+        onClose={() => setGlobalSearchOpen(false)}
+        openChannels={globalSearchChannels}
+        onSelectHit={handleGlobalSearchSelectHit}
+      />
       <ClipModal />
       <VodModal />
       {/* Load ui plugins in this window too: the mod-logs pane consumes their
           dock-slot contributions (e.g. a docked reference-list column). */}
       <PluginUiHost />
     </div>
+    </ManageProfilesProvider>
   );
 }
 
@@ -2522,6 +3046,7 @@ function GoLiveControl({
   onStartSetup: () => void;
   onExitLive: () => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -2585,10 +3110,10 @@ function GoLiveControl({
       <Tooltip
         content={
           live
-            ? "You're live (main app closed). Click to bring it back"
+            ? t('multi-chat-window-live-tip')
             : hasProfile
-              ? 'Go live: load my sources + close the main app'
-              : 'Set up your Go Live channels'
+              ? t('multi-chat-window-go-live-tip')
+              : t('multi-chat-window-go-live-setup-tip')
         }
       >
         <button
@@ -2608,14 +3133,14 @@ function GoLiveControl({
               <path d="M16.24 7.76a6 6 0 0 1 0 8.49M7.76 16.24a6 6 0 0 1 0-8.49M19.07 4.93a10 10 0 0 1 0 14.14M4.93 19.07a10 10 0 0 1 0-14.14" />
             </svg>
           )}
-          {live ? 'Live Chat' : 'Go Live'}
+          {live ? t('multi-chat-window-live-chat') : t('multi-chat-window-go-live')}
         </button>
       </Tooltip>
-      <Tooltip content="Go Live options" disabled={open}>
+      <Tooltip content={t('multi-chat-window-go-live-options')} disabled={open}>
         <button
           type="button"
           onClick={openMenu}
-          aria-label="Go Live options"
+          aria-label={t('multi-chat-window-go-live-options')}
           className={`flex items-center py-1 pl-1 pr-1.5 transition-colors ${tone}`}
           style={{ backdropFilter: 'none', WebkitBackdropFilter: 'none' }}
         >
@@ -2626,8 +3151,8 @@ function GoLiveControl({
       </Tooltip>
       {open && pos && createPortal(
           <div
-            className="glass-flyout fixed z-[1001] w-56 rounded-xl"
-            style={{ top: pos.top, left: pos.left }}
+            className="glass-flyout fixed z-[1001] w-56 overflow-y-auto custom-scrollbar rounded-xl"
+            style={{ top: pos.top, left: pos.left, maxHeight: Math.max(120, window.innerHeight - pos.top - 8) }}
           >
             {view === 'edit' ? (
               <div>
@@ -2635,7 +3160,7 @@ function GoLiveControl({
                   <button
                     type="button"
                     onClick={() => setView('menu')}
-                    aria-label="Back"
+                    aria-label={t('common-back')}
                     className="text-textMuted transition-colors hover:text-white"
                   >
                     <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round">
@@ -2643,11 +3168,11 @@ function GoLiveControl({
                     </svg>
                   </button>
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
-                    Edit sources
+                    {t('multi-chat-window-edit-sources')}
                   </span>
                 </div>
                 {savedSources.length === 0 ? (
-                  <div className="px-2 py-2 text-[11px] text-textMuted">No sources saved yet.</div>
+                  <div className="px-2 py-2 text-[11px] text-textMuted">{t('multi-chat-window-no-sources')}</div>
                 ) : (
                   savedSources.map((s) => (
                     <div key={entryKey(s)} className="flex items-center gap-2 rounded-lg px-2 py-2 text-xs">
@@ -2656,7 +3181,7 @@ function GoLiveControl({
                       <button
                         type="button"
                         onClick={() => removeSource(entryKey(s))}
-                        aria-label="Remove"
+                        aria-label={t('common-remove')}
                         className="flex-shrink-0 text-textMuted transition-colors hover:text-red-400"
                       >
                         <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
@@ -2669,7 +3194,7 @@ function GoLiveControl({
                 {addable.length > 0 ? (
                   <>
                     <div className="mt-1 px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/50">
-                      Add from open chats
+                      {t('multi-chat-window-add-from-open')}
                     </div>
                     {addable.map((c) => (
                       <button
@@ -2688,14 +3213,14 @@ function GoLiveControl({
                   </>
                 ) : (
                   <div className="px-2 py-1.5 text-[12px] leading-relaxed text-textMuted">
-                    Open a channel with the + button to add it to your setup.
+                    {t('multi-chat-window-open-channel-hint')}
                   </div>
                 )}
               </div>
             ) : (
               <>
                 <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">
-                  Go Live setup
+                  {t('multi-chat-window-go-live-setup')}
                 </div>
                 <button
                   type="button"
@@ -2709,7 +3234,7 @@ function GoLiveControl({
                   <svg width={13} height={13} viewBox="0 0 24 24" fill="currentColor">
                     <path d="M8 5v14l11-7z" />
                   </svg>
-                  Load my sources
+                  {t('multi-chat-window-load-sources')}
                 </button>
                 <button
                   type="button"
@@ -2725,7 +3250,7 @@ function GoLiveControl({
                     <polyline points="17 21 17 13 7 13 7 21" />
                     <polyline points="7 3 7 8 15 8" />
                   </svg>
-                  {hasProfile ? 'Update with current setup' : 'Save current as my setup'}
+                  {hasProfile ? t('multi-chat-window-update-setup') : t('multi-chat-window-save-setup')}
                 </button>
                 <button
                   type="button"
@@ -2737,7 +3262,7 @@ function GoLiveControl({
                     <path d="M12 20h9" />
                     <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
                   </svg>
-                  Edit sources
+                  {t('multi-chat-window-edit-sources')}
                 </button>
               </>
             )}
@@ -2770,6 +3295,8 @@ interface TitleBarProps {
   layoutMode: LayoutMode;
   /** What the panes show, for the View menu. */
   view: MultiChatView;
+  modRoom?: ViewModRoom;
+  splitTools?: ViewSplitTools;
   chatCount: number;
   canSplit: boolean;
   canRestore: boolean;
@@ -2788,12 +3315,19 @@ interface TitleBarProps {
   onToggleActivityFeed: () => void;
   onOpenMainApp: () => void;
   liveStats: SourceLive[];
+  /** One chat open: its tab and the add button sit here, in place of the heading and
+   *  of a whole row under this bar that held one tab. */
+  tabs?: ReactNode;
+  /** What a narrow window with its tab in this bar has no room for, for the View menu. */
+  menuActions?: ViewAction[];
 }
 
 function TitleBar({
   heading,
   layoutMode,
   view,
+  modRoom,
+  splitTools,
   chatCount,
   onPickBlended,
   onPickMentions,
@@ -2812,7 +3346,10 @@ function TitleBar({
   onToggleActivityFeed,
   onOpenMainApp,
   liveStats,
+  tabs,
+  menuActions,
 }: TitleBarProps) {
+  const t = useT();
   // Track maximized state so the corner-control icon swaps between
   // CornersOut (maximize) and CornersIn (restore) — same behavior as
   // the main app's TitleBar.
@@ -2821,6 +3358,8 @@ function TitleBar({
   const compact = width < COMPACT_TITLE_BAR_BELOW;
   // Only while the View menu is there to carry it instead.
   const viewersInMenu = compact && canSplit;
+  // The tab needs the room the window actions would take; they are in the menu.
+  const actionsInMenu = compact && !!tabs;
   const watching = totalViewers(liveStats);
   const anyLive = liveStats.some((s) => s.isLive);
   useEffect(() => {
@@ -2836,7 +3375,8 @@ function TitleBar({
           if (cancelled) return;
           setIsMaximized(await win.isMaximized());
         });
-        unlistenResize = unlisten;
+        if (cancelled) unlisten();
+        else unlistenResize = unlisten;
       } catch (err) {
         Logger.warn('[MultiChatWindow] isMaximized tracking failed:', err);
       }
@@ -2860,17 +3400,18 @@ function TitleBar({
           controls on the right always stay inside it. */}
       <div
         data-tauri-drag-region
-        className="pointer-events-none flex min-w-0 items-center gap-2"
+        className={`flex min-w-0 items-center gap-2 ${tabs ? '' : 'pointer-events-none'}`}
       >
-        <img
+        {!actionsInMenu && <img
           src={streamNookLogoUrl}
           alt="StreamNook"
           className="h-4 w-4 flex-shrink-0 object-contain"
           draggable={false}
-        />
+        />}
+        {tabs}
         {/* A narrow window has room for a letter or two of it, and the active
             tab right below already names the chat. */}
-        {!(compact && canSplit) && (
+        {!tabs && !(compact && canSplit) && (
           <span className="truncate text-xs font-semibold tracking-wide text-textSecondary">
             {heading}
           </span>
@@ -2879,14 +3420,15 @@ function TitleBar({
 
       {/* min-w-0: a viewer count wider than expected gives way here instead of
           pushing the window's buttons out of the window. */}
-      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center justify-center overflow-hidden px-2">
-        {!viewersInMenu && <ViewerCounter stats={liveStats} />}
+      <div data-tauri-drag-region className={`flex min-w-0 flex-1 items-center justify-center overflow-hidden ${actionsInMenu ? 'basis-0 shrink-[999]' : 'px-2'}`}>
+        {/* With one chat open its own header, right below, has the count. */}
+        {!viewersInMenu && !tabs && <ViewerCounter stats={liveStats} />}
       </div>
 
       {/* One View menu instead of a row of seven toggles: the row did not fit a
           new window's 402 px and pushed the window's own buttons out of it. */}
       {canSplit && (
-        <div className="mr-2 flex-shrink-0">
+        <div className={`flex-shrink-0 ${actionsInMenu ? 'ml-1.5 mr-1' : 'mr-2'}`}>
           <MultiChatViewPicker
             view={view}
             columns={layoutMode === 1 ? 2 : layoutMode}
@@ -2896,7 +3438,10 @@ function TitleBar({
             onSplits={onPickSplits}
             onBlend={onPickBlended}
             onMentions={onPickMentions}
+            modRoom={modRoom}
+            splitTools={splitTools}
             watching={viewersInMenu && anyLive ? watching : null}
+            actions={actionsInMenu ? menuActions : undefined}
             panels={
               compact
                 ? {
@@ -2911,7 +3456,7 @@ function TitleBar({
         </div>
       )}
 
-      <div className="flex flex-shrink-0 items-center gap-2" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+      <div className={`flex flex-shrink-0 items-center ${actionsInMenu ? 'gap-0.5' : 'gap-2'}`} style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
         {/* Grouped action icons, wearing the same chrome glaze as the core app's
             title bar so the popout reads as first-class chrome rather than a
             looser one-off.
@@ -2927,7 +3472,7 @@ function TitleBar({
             pair whenever it is hidden, which is most of the time. The divider is
             the same one the layout cluster above already uses. */}
         <div className="chrome-glaze chrome-glaze--flat titlebar-icon-group">
-          <Tooltip content="Open main app" delay={200}>
+          {!actionsInMenu && <Tooltip content={t('multi-chat-window-open-main')} delay={200}>
             <button
               type="button"
               onClick={onOpenMainApp}
@@ -2936,9 +3481,9 @@ function TitleBar({
             >
               <House size={17} />
             </button>
-          </Tooltip>
-          {canRestore && (
-            <Tooltip content="Restore to main app" delay={200}>
+          </Tooltip>}
+          {canRestore && !actionsInMenu && (
+            <Tooltip content={t('multi-chat-window-restore-to-main')} delay={200}>
               <button
                 type="button"
                 onClick={onRestore}
@@ -2949,12 +3494,57 @@ function TitleBar({
               </button>
             </Tooltip>
           )}
-          <span className="mx-0.5 h-4 w-px bg-borderSubtle" aria-hidden />
+          {!actionsInMenu && <span className="mx-0.5 h-4 w-px bg-borderSubtle" aria-hidden />}
           {/* On a narrow window these two live in the View menu instead. With
               no chat open there is no View menu, and nothing for them to show. */}
           {!(compact && canSplit) && (
             <>
-              <Tooltip content={showModLogs ? 'Hide mod logs' : 'Show mod logs'} delay={200}>
+              {!compact && splitTools && (
+                <>
+                  <Tooltip
+                    content={
+                      splitTools.sharedInput
+                        ? t('multi-chat-window-shared-composer-off')
+                        : t('multi-chat-window-shared-composer-on')
+                    }
+                    delay={200}
+                  >
+                    <button
+                      type="button"
+                      onClick={splitTools.onToggleSharedInput}
+                      data-tauri-drag-region="false"
+                      aria-label={t('multi-chat-window-shared-composer')}
+                      aria-pressed={splitTools.sharedInput}
+                      className={`titlebar-icon-btn ${splitTools.sharedInput ? 'is-active' : ''}`}
+                    >
+                      <ChatText size={17} aria-hidden />
+                    </button>
+                  </Tooltip>
+                  <Tooltip
+                    content={
+                      splitTools.syncScroll
+                        ? t('multi-chat-window-sync-scroll-off')
+                        : t('multi-chat-window-sync-scroll-on')
+                    }
+                    delay={200}
+                  >
+                    <button
+                      type="button"
+                      onClick={splitTools.onToggleSyncScroll}
+                      data-tauri-drag-region="false"
+                      aria-label={t('multi-chat-window-sync-scroll')}
+                      aria-pressed={splitTools.syncScroll}
+                      className={`titlebar-icon-btn ${splitTools.syncScroll ? 'is-active' : ''}`}
+                    >
+                      <ArrowsDownUp size={17} aria-hidden />
+                    </button>
+                  </Tooltip>
+                </>
+              )}
+              <Tooltip
+                content={showModLogs ? t('multi-chat-window-hide-mod-logs') : t('multi-chat-window-show-mod-logs')}
+                delay={200}
+              >
                 <button
                   type="button"
                   onClick={onToggleModLogs}
@@ -2965,7 +3555,10 @@ function TitleBar({
                   <ShieldCheck size={17} />
                 </button>
               </Tooltip>
-              <Tooltip content={showActivityFeed ? 'Hide activity' : 'Show activity'} delay={200}>
+              <Tooltip
+                content={showActivityFeed ? t('multi-chat-window-hide-activity') : t('multi-chat-window-show-activity')}
+                delay={200}
+              >
                 <button
                   type="button"
                   onClick={onToggleActivityFeed}
@@ -2978,7 +3571,7 @@ function TitleBar({
               </Tooltip>
             </>
           )}
-          <Tooltip content="Chat settings" delay={200}>
+          <Tooltip content={t('multi-chat-window-chat-settings')} delay={200}>
             <button
               type="button"
               onClick={onOpenSettings}
@@ -2994,8 +3587,8 @@ function TitleBar({
             the core app so they read as window chrome rather than app actions.
             Same caption geometry as the main window: this is a real window with
             a real corner, and the two bars are the same 40px over the same px-3. */}
-        <div className="flex items-center titlebar-window-controls -mr-3">
-          <Tooltip content="Minimize" delay={200}>
+        <div className={`flex items-center titlebar-window-controls -mr-3 ${actionsInMenu ? '[&_.titlebar-window-btn]:!w-10' : ''}`}>
+          <Tooltip content={t('multi-chat-window-minimize')} delay={200}>
             <button
               type="button"
               onClick={onMinimize}
@@ -3005,7 +3598,10 @@ function TitleBar({
               <Minus size={14} />
             </button>
           </Tooltip>
-          <Tooltip content={isMaximized ? 'Restore' : 'Maximize'} delay={200}>
+          <Tooltip
+            content={isMaximized ? t('multi-chat-window-restore') : t('multi-chat-window-maximize')}
+            delay={200}
+          >
             <button
               type="button"
               onClick={onMaximize}
@@ -3015,7 +3611,7 @@ function TitleBar({
               {isMaximized ? <CornersIn size={14} /> : <CornersOut size={14} />}
             </button>
           </Tooltip>
-          <Tooltip content="Close" delay={200}>
+          <Tooltip content={t('common-close')} delay={200}>
             <button
               type="button"
               onClick={onClose}
@@ -3044,6 +3640,7 @@ interface TabStripProps {
    *  "the focused one" — render them all inactive so the strip doesn't look
    *  like several channels are pinned down at once. */
   isBlendedMode: boolean;
+  isChatHidden: boolean;
   onSelect: (channel: string) => void;
   onRemove: (channel: string) => void;
   onWatchInMain: (channel: string) => void;
@@ -3062,6 +3659,8 @@ interface TabStripProps {
   onGoLiveProfileChanged: () => void;
   onGoLiveStartSetup: () => void;
   onGoLiveExit: () => void;
+  /** The one chat's tab drawn inside the title bar instead of a row of its own. */
+  inTitleBar?: boolean;
 }
 
 interface TabContextMenuState {
@@ -3070,9 +3669,7 @@ interface TabContextMenuState {
   y: number;
 }
 
-// Tab strip mirrors `MultiNookChatSwitcher`'s chips so the popout's channel
-// switcher looks and feels identical to the in-app MultiNook switcher. Active
-// tab: the filled accent capsule; inactive: the flat chrome glaze (the title
+// Active tab: the filled accent capsule; inactive: the flat chrome glaze (the title
 // bar's material) with secondary text → primary on hover.
 
 function TabStrip({
@@ -3082,6 +3679,7 @@ function TabStrip({
   visibleSet,
   layoutMode,
   isBlendedMode,
+  isChatHidden,
   onSelect,
   onRemove,
   onWatchInMain,
@@ -3098,9 +3696,17 @@ function TabStrip({
   onGoLiveProfileChanged,
   onGoLiveStartSetup,
   onGoLiveExit,
+  inTitleBar = false,
 }: TabStripProps) {
+  const t = useT();
+  const compact = useWindowWidth() < COMPACT_TITLE_BAR_BELOW;
+  // A narrow title bar has room for the tab and the add button; the rest is in
+  // the View menu.
+  const bare = inTitleBar && compact;
+  const barButton = inTitleBar ? 'h-[30px] w-[30px]' : 'h-8 w-8 portrait:h-9 portrait:w-9';
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
+  const [isDraggingTab, setIsDraggingTab] = useState(false);
 
   // Close the context menu on outside click / Escape — matches the pattern
   // used by StreamContextMenu in the main app.
@@ -3113,11 +3719,95 @@ function TabStrip({
     return () => window.removeEventListener('keydown', onKey);
   }, [contextMenu]);
 
+  const tabs = (
+    <div className={`flex items-center gap-1.5 ${inTitleBar ? 'min-w-0' : 'min-w-max'}`}>
+    {channels.map((c) => {
+      // Provider-namespaced identity — bare `c.channel` collides when the
+      // same name is open on two providers (Twitch + Kick "TheBurntPeanut").
+      const key = entryKey(c);
+      // In tabs mode the single active tab is highlighted; in split mode
+      // every channel currently rendered as a column shows as active so
+      // the strip mirrors which channels are visible. Blended view focuses
+      // none of them — the feed is merged — so all tabs read as inactive.
+      const isActive =
+        isChatHidden || isBlendedMode
+          ? false
+          : layoutMode === 1
+            ? key === active
+            : visibleSet.has(key);
+      // In split mode all visible tabs are "seen" continuously; in tabs
+      // mode only the active tab is seen. Blended view shows every source's
+      // messages in the merged feed, so all are "seen" (no unread badges).
+      const isVisible =
+        isChatHidden
+          ? false
+          : isBlendedMode
+            ? true
+            : layoutMode === 1
+              ? key === active
+              : visibleSet.has(key);
+      return (
+        <TabButton
+          key={key}
+          entry={c}
+          live={liveByKey.get(key)}
+          isActive={isActive && !inTitleBar}
+          inTitleBar={inTitleBar}
+          isVisible={isVisible}
+          isDragOver={dragOver === key}
+          isDraggingTab={isDraggingTab}
+          contextMenuOpen={contextMenu !== null}
+          onSelect={() => onSelect(key)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setContextMenu({ channel: key, x: e.clientX, y: e.clientY });
+          }}
+          onRemove={() => onRemove(key)}
+          onDragStart={(e) => {
+            setIsDraggingTab(true);
+            e.dataTransfer.setData('application/multichat-tab', key);
+            e.dataTransfer.effectAllowed = 'move';
+          }}
+          onDragEnd={() => {
+            setIsDraggingTab(false);
+            setDragOver(null);
+          }}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('application/multichat-tab')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              setDragOver(key);
+            }
+          }}
+          onDragLeave={() => {
+            setDragOver((prev) => (prev === key ? null : prev));
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            const source = e.dataTransfer.getData('application/multichat-tab');
+            setIsDraggingTab(false);
+            setDragOver(null);
+            if (source && source !== key) onReorder(source, key);
+          }}
+        />
+      );
+    })}
+    </div>
+  );
+
   return (
-    <div className="flex flex-shrink-0 items-center gap-2 border-b border-borderSubtle bg-glass/30 px-3 py-2.5 portrait:py-3.5 shadow-sm backdrop-blur-sm">
+    <div
+      data-tab-strip={inTitleBar ? 'title-bar' : 'row'}
+      className={
+        inTitleBar
+          ? 'flex min-w-0 items-center gap-1.5'
+          : 'flex flex-shrink-0 items-center gap-2 border-b border-borderSubtle bg-glass/30 px-3 py-2.5 portrait:py-3.5 shadow-sm backdrop-blur-sm'
+      }
+    >
       {/* Permanent, pinned-left Go Live control: one click loads the streamer's
           saved sources + filters (blended) and flips to a red "Live Chat". */}
-      <GoLiveControl
+      {!bare && <GoLiveControl
         hasProfile={goLiveHasProfile}
         canSave={goLiveCanSave}
         live={goLiveLive}
@@ -3127,84 +3817,22 @@ function TabStrip({
         onProfileChanged={onGoLiveProfileChanged}
         onStartSetup={onGoLiveStartSetup}
         onExitLive={onGoLiveExit}
-      />
-      <div className="h-5 w-px flex-shrink-0 bg-borderSubtle" aria-hidden />
+      />}
+      {!inTitleBar && <div className="h-5 w-px flex-shrink-0 bg-borderSubtle" aria-hidden />}
       {/* Only the tabs scroll. The new-window and add buttons sit outside the
           scroller, so a narrow window (a new one is 402 px) can't push "+" off
           its right edge. While the tabs fit, the buttons still follow the last
           tab, because the scroller takes only the width its tabs need. */}
-      <TabScroller activeKey={active} count={channels.length}>
-        <div className="flex min-w-max items-center gap-1.5">
-        {channels.map((c) => {
-          // Provider-namespaced identity — bare `c.channel` collides when the
-          // same name is open on two providers (Twitch + Kick "TheBurntPeanut").
-          const key = entryKey(c);
-          // In tabs mode the single active tab is highlighted; in split mode
-          // every channel currently rendered as a column shows as active so
-          // the strip mirrors which channels are visible. Blended view focuses
-          // none of them — the feed is merged — so all tabs read as inactive.
-          const isActive =
-            isBlendedMode
-              ? false
-              : layoutMode === 1
-                ? key === active
-                : visibleSet.has(key);
-          // In split mode all visible tabs are "seen" continuously; in tabs
-          // mode only the active tab is seen. Blended view shows every source's
-          // messages in the merged feed, so all are "seen" (no unread badges).
-          const isVisible =
-            isBlendedMode
-              ? true
-              : layoutMode === 1
-                ? key === active
-                : visibleSet.has(key);
-          return (
-            <TabButton
-              key={key}
-              entry={c}
-              live={liveByKey.get(key)}
-              isActive={isActive}
-              isVisible={isVisible}
-              isDragOver={dragOver === key}
-              onSelect={() => onSelect(key)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setContextMenu({ channel: key, x: e.clientX, y: e.clientY });
-              }}
-              onRemove={() => onRemove(key)}
-              onDragStart={(e) => {
-                e.dataTransfer.setData('application/multichat-tab', key);
-                e.dataTransfer.effectAllowed = 'move';
-              }}
-              onDragOver={(e) => {
-                if (e.dataTransfer.types.includes('application/multichat-tab')) {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  setDragOver(key);
-                }
-              }}
-              onDragLeave={() => {
-                setDragOver((prev) => (prev === key ? null : prev));
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                const source = e.dataTransfer.getData('application/multichat-tab');
-                setDragOver(null);
-                if (source && source !== key) onReorder(source, key);
-              }}
-            />
-          );
-        })}
-        </div>
-      </TabScroller>
+      {inTitleBar ? tabs : (
+        <TabScroller activeKey={active} count={channels.length}>{tabs}</TabScroller>
+      )}
       <div className="flex flex-shrink-0 items-center gap-1.5">
-        <Tooltip content="New MultiChat window. Each window uses its own memory; splitting this one costs nothing extra." side="bottom">
+        {!bare && <Tooltip content={t('multi-chat-window-new-window-tip')} side="bottom">
           <button
             type="button"
             onClick={onNewWindow}
-            aria-label="New MultiChat window"
-            className="chrome-glaze chrome-glaze--flat chrome-glaze--control flex h-8 w-8 portrait:h-9 portrait:w-9 items-center justify-center text-textSecondary hover:text-accent"
+            aria-label={t('multi-chat-window-new-window-label')}
+            className={`chrome-glaze chrome-glaze--flat chrome-glaze--control flex ${barButton} items-center justify-center text-textSecondary hover:text-accent`}
             style={{
               transition: 'color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease',
             }}
@@ -3214,12 +3842,12 @@ function TabStrip({
               <path d="M8 5V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-1" />
             </svg>
           </button>
-        </Tooltip>
+        </Tooltip>}
         <button
           type="button"
           onClick={onAddClick}
-          aria-label="Add channel"
-          className="chrome-glaze chrome-glaze--flat chrome-glaze--control flex h-8 w-8 portrait:h-9 portrait:w-9 items-center justify-center text-textSecondary hover:text-accent"
+          aria-label={t('multi-chat-window-add-channel')}
+          className={`chrome-glaze chrome-glaze--flat chrome-glaze--control flex ${barButton} items-center justify-center text-textSecondary hover:text-accent`}
           // Same blur-compositing fix as the tabs: `--flat` has no live
           // backdrop-filter, and transition only cheap properties (never `all`).
           style={{
@@ -3269,12 +3897,18 @@ interface TabButtonProps {
   /** Undefined or not yet known: no dot and no live word. */
   live?: SourceLive;
   isActive: boolean;
+  /** The only chat, in the title bar: nothing to be active against, so it wears the
+   *  bar's glaze, and a long name gives way to the window's own buttons. */
+  inTitleBar?: boolean;
   isVisible: boolean;
   isDragOver: boolean;
+  isDraggingTab: boolean;
+  contextMenuOpen: boolean;
   onSelect: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
   onRemove: () => void;
   onDragStart: (e: React.DragEvent) => void;
+  onDragEnd: () => void;
   onDragOver: (e: React.DragEvent) => void;
   onDragLeave: () => void;
   onDrop: (e: React.DragEvent) => void;
@@ -3289,17 +3923,23 @@ function TabButton({
   entry,
   live,
   isActive,
+  inTitleBar = false,
   isVisible,
   isDragOver,
+  isDraggingTab,
+  contextMenuOpen,
   onSelect,
   onContextMenu,
   onRemove,
   onDragStart,
+  onDragEnd,
   onDragOver,
   onDragLeave,
   onDrop,
 }: TabButtonProps) {
-  const mentionCount = useChannelMentionCount(entry.provider ?? 'twitch', entry.channel);
+  const t = useT();
+  const provider = entry.provider ?? 'twitch';
+  const mentionCount = useChannelMentionCount(provider, entry.channel);
   // Track the mention count as of when this tab was last visible. Seeded at mount
   // so a remount never lights the badge for old mentions. We ADJUST state during
   // render (React's supported alternative to an effect for syncing state to a prop)
@@ -3318,7 +3958,8 @@ function TabButton({
   return (
     <div
       data-tab-key={entryKey(entry)}
-      className={`group relative transition-opacity ${
+      data-tauri-drag-region="false"
+      className={`group relative min-w-0 transition-opacity ${
         isDragOver ? 'opacity-60' : ''
       }`}
       // Drop target only — drag-source role is on the inner <button> below.
@@ -3328,17 +3969,40 @@ function TabButton({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      <Tooltip content={state ? `${label} · ${state}` : label}>
+      <MultiChatTabHover
+        entry={entry}
+        live={live}
+        unread={unread}
+        isVisible={isVisible}
+        disabled={contextMenuOpen || isDraggingTab}
+      >
       <button
         type="button"
-        aria-label={[label, state, unread > 0 && !isVisible ? `${unreadLabel} unread` : null]
+        aria-label={[
+          label,
+          provider !== 'twitch' ? PROVIDERS[provider].label : null,
+          state === 'Live'
+            ? t('multi-chat-window-live')
+            : state === 'Offline'
+              ? t('multi-chat-window-offline')
+              : null,
+          unread > 0 && !isVisible ? t('multi-chat-window-tab-unread', { shown: unreadLabel }) : null,
+        ]
           .filter(Boolean)
           .join(', ')}
         draggable
         onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onMouseDown={(e) => {
+          // Activate on left press so slight pointer drift on a `draggable` tab
+          // button never swallows clicks in WebView2 after typing in chat (SN-810).
+          if (e.button === 0 && !isActive) onSelect();
+        }}
         onClick={onSelect}
         onContextMenu={onContextMenu}
-        className={`relative flex items-center justify-center px-7 py-2 portrait:py-2.5 text-xs portrait:text-sm font-bold tracking-wide ${
+        className={`relative flex min-w-0 max-w-full items-center justify-center text-xs font-bold tracking-wide ${
+          inTitleBar ? 'h-[30px] pl-7 pr-[18px] !text-textPrimary' : 'px-7 py-2 portrait:py-2.5 portrait:text-sm'
+        } ${
           isActive
             ? `${ACCENT_BUTTON} !text-xs portrait:!text-sm font-extrabold`
             : 'chrome-glaze chrome-glaze--flat chrome-glaze--control text-textSecondary hover:text-textPrimary'
@@ -3354,8 +4018,8 @@ function TabButton({
           transition: 'color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease',
         }}
       >
-        <ProviderLogo
-          provider={entry.provider ?? 'twitch'}
+        <ProviderMark
+          provider={provider}
           size={14}
           className="absolute left-2 top-1/2 -translate-y-1/2"
         />
@@ -3369,23 +4033,26 @@ function TabButton({
         {unread > 0 && !isVisible && (
           <span
             className="absolute right-[12px] top-1/2 grid h-[14px] min-w-[14px] translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-accent px-[3px] text-[9px] font-bold leading-none text-background transition-opacity group-hover:opacity-0"
-            aria-label={`${unread} unread message${unread === 1 ? '' : 's'}`}
+            aria-label={t('multi-chat-window-unread-mentions', { count: unread })}
           >
             {unreadLabel}
           </span>
         )}
-        <span
+        {/* In the title bar the window's own close button is right there; the tab's
+            menu still has Close tab. */}
+        {!inTitleBar && <span
           role="button"
-          aria-label={`Remove ${entry.channel}`}
+          aria-label={t('multi-chat-window-remove-channel', { channel: entry.channel })}
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             onRemove();
           }}
-          // Always there, a step quieter than the name, so the tab reads as
-          // balanced (logo left, remove right) instead of the name looking
-          // off center until a hover shows the X. It gives its slot to the
-          // unread count, which steps aside for it on hover.
-          className={`absolute right-2 top-1/2 grid h-3.5 w-3.5 -translate-y-1/2 place-items-center rounded-full text-textMuted transition-all hover:bg-error/20 hover:text-error group-hover:opacity-100 ${
+          className={`absolute right-2 top-1/2 grid h-3.5 w-3.5 -translate-y-1/2 place-items-center rounded-full transition-all group-hover:opacity-100 ${
+            isActive
+              ? 'text-white/75 hover:bg-white/15 hover:text-white'
+              : 'text-textMuted hover:bg-error/20 hover:text-error'
+          } ${
             unread > 0 && !isVisible ? 'opacity-0' : 'opacity-60'
           }`}
         >
@@ -3393,9 +4060,9 @@ function TabButton({
             <line x1="1.5" y1="1.5" x2="6.5" y2="6.5" />
             <line x1="6.5" y1="1.5" x2="1.5" y2="6.5" />
           </svg>
-        </span>
+        </span>}
       </button>
-      </Tooltip>
+      </MultiChatTabHover>
       {isDragOver && (
         <span
           className="pointer-events-none absolute inset-y-0 -left-1 w-0.5 rounded-full bg-accent"
@@ -3427,6 +4094,7 @@ function TabContextMenu({
   onMoveToNewWindow,
   onRemove,
 }: TabContextMenuProps) {
+  const t = useT();
   // Clamp position to viewport so the menu never opens partially off-screen
   // (matches StreamContextMenu's collision-detection pattern).
   const MENU_WIDTH = 200;
@@ -3458,8 +4126,8 @@ function TabContextMenu({
       }}
     >
       <div
-        className="absolute w-48 glass-flyout rounded-xl flex flex-col animate-in fade-in zoom-in-95 duration-150"
-        style={{ top: y, left: x }}
+        className="absolute w-48 overflow-y-auto custom-scrollbar glass-flyout rounded-xl flex flex-col animate-in fade-in zoom-in-95 duration-150"
+        style={{ top: y, left: x, maxHeight: Math.max(120, window.innerHeight - y - 8) }}
         onPointerDown={(e) => e.stopPropagation()}
       >
         <div className="px-2 py-2 border-b border-white/[0.06] mb-1 text-[11px] font-semibold uppercase tracking-wider text-white/50">
@@ -3473,7 +4141,7 @@ function TabContextMenu({
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
             <polygon points="6 4 12 8 6 12 6 4" fill="currentColor" />
           </svg>
-          <span>Watch in main app</span>
+          <span>{t('multi-chat-window-watch-in-main')}</span>
         </button>
         {canMoveToNewWindow && (
           <button
@@ -3485,7 +4153,7 @@ function TabContextMenu({
               <rect x="3" y="5" width="13" height="13" rx="2" />
               <path d="M8 5V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-1" />
             </svg>
-            <span>Move to new window</span>
+            <span>{t('multi-chat-window-move-to-new-window')}</span>
           </button>
         )}
         <button
@@ -3497,7 +4165,7 @@ function TabContextMenu({
             <line x1="4" y1="4" x2="12" y2="12" />
             <line x1="12" y1="4" x2="4" y2="12" />
           </svg>
-          <span>Close tab</span>
+          <span>{t('multi-chat-window-close-tab')}</span>
         </button>
       </div>
     </div>,
@@ -3543,6 +4211,7 @@ function AddChannelPanel({
   error,
   busy,
 }: AddChannelPanelProps) {
+  const t = useT();
   const followedStreams = useAppStore((s) => s.followedStreams);
   const [providerMenuOpen, setProviderMenuOpen] = useState(false);
   // The dropdown is PORTALED to document.body so it escapes the add-bar's
@@ -3653,13 +4322,13 @@ function AddChannelPanel({
   const isTwitch = provider === 'twitch';
   // Show the "add arbitrary channel" affordance for any query that doesn't exactly
   // match a followed channel (Twitch) — or any non-empty query (other providers).
-  const showArbitraryAdd = isTwitch ? !!query && !exactFollowedMatch : query.length > 0;
+  const showArbitraryAdd = !error && (isTwitch ? !!query && !exactFollowedMatch : query.length > 0);
 
   return (
     // Only Twitch shows the (tall, scrollable) live-following list, so cap + grow
     // there. The other providers are add-by-name: the panel sizes to its input row
     // + hint, instead of leaving a big blank area where the list would be.
-    <div className={`flex flex-col border-b border-borderSubtle bg-glass-raised/0 backdrop-blur-sm ${isTwitch ? 'max-h-[60%]' : ''}`}>
+    <div className={`flex flex-col border-b border-borderSubtle bg-glass-raised/0 backdrop-blur-sm ${isTwitch ? 'max-h-[60vh]' : ''}`}>
       <div className="flex items-center gap-2 px-3 py-2">
         <div ref={providerWrapRef} onPointerDownCapture={markInsideProviderMenu} className="relative">
           <button
@@ -3675,7 +4344,7 @@ function AddChannelPanel({
             disabled={busy}
             aria-haspopup="listbox"
             aria-expanded={providerMenuOpen}
-            aria-label="Source platform"
+            aria-label={t('multi-chat-window-source-platform')}
             className="flex items-center gap-1.5 rounded-md border border-borderSubtle bg-background py-1.5 pl-2.5 pr-2 text-xs font-semibold text-textPrimary transition-colors hover:border-accent focus:border-accent focus:outline-none disabled:opacity-60"
           >
             <ProviderLogo provider={provider} size={14} />
@@ -3732,8 +4401,8 @@ function AddChannelPanel({
           disabled={busy}
           placeholder={
             provider === 'twitch'
-              ? 'Search your following, or type any channel name'
-              : `Type a ${PROVIDERS[provider].label} channel name`
+              ? t('multi-chat-window-search-placeholder')
+              : t('multi-chat-window-type-placeholder', { platform: PROVIDERS[provider].label })
           }
           className="flex-1 rounded-md border border-borderSubtle bg-background px-3 py-1.5 text-xs text-textPrimary placeholder:text-textMuted focus:border-accent focus:outline-none disabled:opacity-60"
         />
@@ -3743,28 +4412,33 @@ function AddChannelPanel({
           disabled={busy}
           className="chrome-glaze chrome-glaze--flat chrome-glaze--control px-2.5 py-1.5 text-xs text-textSecondary transition-colors hover:text-textPrimary"
         >
-          Cancel
+          {t('common-cancel')}
         </button>
       </div>
 
-      {error && <div className="px-3 pb-1.5 text-[11px] text-error">{error}</div>}
+      {error && (
+        <div className="flex items-start gap-1.5 px-3 pb-1.5 text-[11px] text-error">
+          <WarningCircle size={14} weight="bold" className="mt-px shrink-0" aria-hidden />
+          <span>{error}</span>
+        </div>
+      )}
 
       <div className={`overflow-y-auto scrollbar-thin px-1 pb-2 ${isTwitch ? 'min-h-0 flex-1' : ''}`}>
-        {isTwitch && filtered.length === 0 && offline.length === 0 && !showArbitraryAdd && (
+        {!error && isTwitch && filtered.length === 0 && offline.length === 0 && !showArbitraryAdd && (
           <div className="px-3 py-4 text-center text-[11px] text-textMuted">
             {followedStreams.length === 0
-              ? 'No live channels in your following right now. Type a channel name and press Enter.'
-              : `No follows match "${query}". Press Enter to add anyway.`}
+              ? t('multi-chat-window-no-live-follows')
+              : t('multi-chat-window-no-follow-match', { query })}
           </div>
         )}
 
         {isTwitch && filtered.length > 0 && offline.length > 0 && (
-          <div className="px-3 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wider text-textMuted">Live</div>
+          <div className="px-3 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wider text-textMuted">{t('multi-chat-window-live')}</div>
         )}
 
-        {!isTwitch && !showArbitraryAdd && (
+        {!error && !isTwitch && !showArbitraryAdd && (
           <div className="px-3 py-4 text-center text-[11px] text-textMuted">
-            Type a {PROVIDERS[provider].label} channel name and press Enter.
+            {t('multi-chat-window-type-hint', { platform: PROVIDERS[provider].label })}
           </div>
         )}
 
@@ -3797,22 +4471,22 @@ function AddChannelPanel({
                   </span>
                   {isAdded && (
                     <span className="rounded bg-surface px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-textMuted">
-                      Added
+                      {t('multi-chat-window-added')}
                     </span>
                   )}
                 </div>
                 <div className="truncate text-[11px] text-textSecondary">
-                  {stream.game_name || 'Just chatting'}
+                  {stream.game_name || t('multi-chat-window-just-chatting')}
                   {typeof stream.viewer_count === 'number' && (
                     <span className="ml-2 text-textMuted">
-                      · {stream.viewer_count.toLocaleString()} viewers
+                      · {t('multi-chat-window-viewers', { count: stream.viewer_count })}
                     </span>
                   )}
                 </div>
               </div>
               <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-error">
                 <span className="h-1.5 w-1.5 rounded-full bg-error animate-pulse sn-decor" />
-                Live
+                {t('multi-chat-window-live')}
               </span>
             </button>
           );
@@ -3820,7 +4494,7 @@ function AddChannelPanel({
 
         {offline.length > 0 && (
           <>
-            <div className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-textMuted">Offline</div>
+            <div className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-textMuted">{t('multi-chat-window-offline')}</div>
             {offline.map((item) => (
               <button
                 key={`offline-${item.login}`}
@@ -3860,7 +4534,7 @@ function AddChannelPanel({
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-semibold text-textSecondary">{item.displayName}</div>
-                  <div className="truncate text-[11px] text-textMuted">{lastLiveLabel(item.lastLiveAt)}</div>
+                  <div className="truncate text-[11px] text-textMuted">{lastLiveLabel(item.lastLiveAt, t)}</div>
                 </div>
               </button>
             ))}
@@ -3882,15 +4556,15 @@ function AddChannelPanel({
             </div>
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-semibold text-textPrimary">
-                Add {isTwitch ? `#${query}` : `${query}`}
+                {t('multi-chat-window-add-name', { name: isTwitch ? `#${query}` : query })}
                 {!isTwitch && (
                   <span className="ml-1.5 text-[11px] font-semibold" style={{ color: PROVIDERS[provider].color }}>
-                    on {PROVIDERS[provider].label}
+                    {t('multi-chat-window-on-platform', { platform: PROVIDERS[provider].label })}
                   </span>
                 )}
               </div>
               <div className="truncate text-[11px] text-textSecondary">
-                Open chat for this channel even if they're not in your following or not live.
+                {t('multi-chat-window-add-anyway-hint')}
               </div>
             </div>
           </button>
@@ -3947,6 +4621,7 @@ function EmptyState({
   onApplyGoLive: () => void;
   onStartSetup: () => void;
 }) {
+  const t = useT();
   const providers: ProviderId[] = ['twitch', 'kick', 'youtube', 'tiktok'];
   return (
     // Outer fills the chat area (w-full) so the card sits dead-center, not at the
@@ -3965,10 +4640,9 @@ function EmptyState({
           draggable={false}
         />
         <div className="flex flex-col gap-1.5">
-          <h2 className="text-xl font-bold tracking-tight text-textPrimary">All your chats, one place</h2>
+          <h2 className="text-xl font-bold tracking-tight text-textPrimary">{t('multi-chat-window-empty-title')}</h2>
           <p className="max-w-[300px] text-xs leading-relaxed text-textMuted">
-            Read Twitch, Kick, YouTube, and TikTok chat side by side, or blend them into a single
-            live feed.
+            {t('multi-chat-window-empty-body')}
           </p>
         </div>
         {/* The platforms at a glance — conveys the multi-platform point at a look. */}
@@ -3983,29 +4657,29 @@ function EmptyState({
           onClick={onAddClick}
           className="w-full rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-background transition-colors hover:bg-accent-hover"
         >
-          + Add a stream
+          {t('multi-chat-window-add-stream')}
         </button>
         {/* Path 2: the streamer's own "Go Live" setup. With a saved profile, one click
             loads it; first time, it starts the guided setup (seeds your Twitch). */}
         <div className="w-full border-t border-borderSubtle pt-4">
           <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-textMuted">
-            About to stream?
+            {t('multi-chat-window-about-to-stream')}
           </div>
           <button
             type="button"
             onClick={hasGoLive ? onApplyGoLive : onStartSetup}
-            className="flex w-full items-center justify-center gap-2 rounded-md bg-accent/15 px-4 py-2 text-sm font-semibold text-accent transition-colors hover:bg-accent/25"
+            className="flex w-full items-center justify-center gap-2 rounded-md bg-accent/15 px-4 py-2 text-sm font-semibold text-accent-on-surface transition-colors hover:bg-accent/25"
           >
             <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
               <circle cx="12" cy="12" r="2" />
               <path d="M16.24 7.76a6 6 0 0 1 0 8.49M7.76 16.24a6 6 0 0 1 0-8.49M19.07 4.93a10 10 0 0 1 0 14.14M4.93 19.07a10 10 0 0 1 0-14.14" />
             </svg>
-            Go Live
+            {t('multi-chat-window-go-live')}
           </button>
           <div className="mt-1.5 text-[11px] leading-relaxed text-textMuted">
             {hasGoLive
-              ? 'Loads your saved channels + filters, blended.'
-              : "We'll start with your Twitch — add your other platforms, then save the setup."}
+              ? t('multi-chat-window-go-live-hint-saved')
+              : t('multi-chat-window-go-live-hint-new')}
           </div>
         </div>
       </motion.div>

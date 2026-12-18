@@ -2,6 +2,9 @@
 // answers from the sets it already holds, then the provider's per-emote API,
 // and caches per emote; this is the typed bridge and nothing more.
 import { invoke } from '@tauri-apps/api/core';
+import { sevenTvEmoteUrl } from '../utils/staticEmoteUrl';
+import type { LegendaryMark } from '../utils/legendaryName';
+import type { TranslateFn } from '../i18n';
 
 export interface EmoteCredit {
   provider: 'twitch' | '7tv' | 'bttv' | 'ffz';
@@ -13,6 +16,9 @@ export interface EmoteCredit {
   originalName?: string;
   /** "Sub emote", "Global emote", "Channel emote", ... */
   kindLabel?: string;
+  /** Rust's hover card lines in the app's language ("Art by Seabii", "pokimane · Sub emote"). */
+  hoverLine?: string;
+  hoverDetail?: string;
   /** Click card only: the people to credit, artist first. */
   creators?: EmoteCreator[];
   /** Click card only: the emote's own page on its provider (not Twitch). */
@@ -23,6 +29,8 @@ export interface EmoteCredit {
   pageLabel?: string;
   /** Click card only, when the provider answered and credits nobody. */
   emptyLine?: string;
+  /** A Legendary emote's rarity and family; absent on every other emote. */
+  legendary?: LegendaryMark;
 }
 
 /** Where a creator chip goes. Rust builds every link from validated ids. */
@@ -59,6 +67,8 @@ interface WireCredit {
   artist_name?: string;
   original_name?: string;
   kind_label?: string;
+  hover_line?: string;
+  hover_detail?: string;
   creators?: {
     role: EmoteCreator['role'];
     name: string;
@@ -71,6 +81,7 @@ interface WireCredit {
   subtitle?: string;
   page_label?: string;
   empty_line?: string;
+  legendary?: LegendaryMark;
 }
 
 /** The providers Rust can credit. Kick and YouTube emotes have no lookup. */
@@ -96,6 +107,8 @@ export async function fetchEmoteCredit(q: EmoteCreditQuery): Promise<EmoteCredit
       artistName: c.artist_name,
       originalName: c.original_name,
       kindLabel: c.kind_label,
+      hoverLine: c.hover_line,
+      hoverDetail: c.hover_detail,
       creators: c.creators?.map((p) => ({
         role: p.role,
         name: p.name,
@@ -108,6 +121,7 @@ export async function fetchEmoteCredit(q: EmoteCreditQuery): Promise<EmoteCredit
       subtitle: c.subtitle,
       pageLabel: c.page_label,
       emptyLine: c.empty_line,
+      legendary: c.legendary,
     };
   } catch {
     return null;
@@ -123,38 +137,21 @@ const PROVIDER_LABEL: Record<string, string> = {
   youtube: 'YouTube',
 };
 
-export function emoteProviderLabel(provider: string): string {
-  return PROVIDER_LABEL[provider] ?? 'Emote';
+export function emoteProviderLabel(provider: string, t: TranslateFn): string {
+  return PROVIDER_LABEL[provider] ?? t('emote-credit-fallback-provider');
 }
 
-/** The two lines for a credit, as plain strings. */
-export function creditLines(provider: string, credit: EmoteCredit | null): [string, string] {
-  const label = emoteProviderLabel(provider);
+export function creditLines(provider: string, credit: EmoteCredit | null, t: TranslateFn): [string, string] {
+  const label = emoteProviderLabel(provider, t);
   if (!credit) return [label, ''];
-  const kind = credit.kindLabel ?? '';
-  const alias = credit.originalName ? `Alias of ${credit.originalName}` : '';
-  if (provider === 'twitch') {
-    // A Twitch emote's owner is the channel it belongs to; the artist, where
-    // Twitch records one, is who drew it.
-    if (credit.artistName) {
-      return [`Art by ${credit.artistName}`, [credit.ownerName, kind || label].filter(Boolean).join(' · ')];
-    }
-    if (credit.ownerName) return [`From ${credit.ownerName}`, [label, kind].filter(Boolean).join(' · ')];
-    return [label, kind];
-  }
-  if (credit.artistName) {
-    const by = credit.ownerName && credit.ownerName !== credit.artistName ? `Added by ${credit.ownerName}` : '';
-    return [`Art by ${credit.artistName}`, [alias || by, label].filter(Boolean).join(' · ')];
-  }
-  if (credit.ownerName) return [`by ${credit.ownerName}`, [alias || kind, label].filter(Boolean).join(' · ')];
-  return [label, [alias, kind].filter(Boolean).join(' · ')];
+  return [credit.hoverLine || label, credit.hoverDetail ?? credit.kindLabel ?? ''];
 }
 
 /** The biggest image each provider serves for an emote, for the click card. */
 export function emoteLargeUrl(provider: string, id: string, url: string): string {
   switch (provider) {
     case '7tv':
-      return `https://cdn.7tv.app/emote/${id}/4x.avif`;
+      return sevenTvEmoteUrl(id, '4x');
     case 'twitch':
       return url.replace(/\/[123]\.0$/, '/3.0');
     case 'bttv':

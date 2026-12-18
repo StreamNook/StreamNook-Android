@@ -74,17 +74,17 @@ import { thirdPartyBadgeRef } from '../utils/badgeSpotlight';
 import { armedFor, moderateWithToast } from '../services/moderation';
 import { TwitchCardModerate } from './profile/TwitchCardModerate';
 import { CardWatchSection } from './profile/CardWatchSection';
-import { initialProfileCardPosition } from './profile/cardPlacement';
+import { estimateProfileCardHeight, initialProfileCardPosition, placeRememberedInWindow, readInWindowSpot, rememberInWindowSpot } from './profile/cardPlacement';
 import { ARMED_DANGER_CLASS, useConfirmPress } from '../hooks/useConfirmPress';
+import { t as translate, useT } from '../i18n';
+import { useFormat, type AppFormatter } from '../i18n/format';
 
-// messageHistory arrives from two sources:
-//   1. The frontend's in-session userMessageHistory Map (full ParsedMessage shape
-//      with username/color/badges/tags). Used by the inline-popup fallback path.
-//   2. The Rust user_message_history_service via get_user_message_history,
-//      which returns a compact UserMessageSummary { id, content, timestamp, color }.
-//      Used by the popout window path (the default).
-// The reader below prefers top-level `id`/`timestamp` when present and falls back
-// to the IRC tags map for the frontend-cache shape.
+/** Messages kept from while the card is open: what Rust keeps per chatter. */
+const LIVE_MESSAGES_KEPT = 200;
+
+// messageHistory comes from the Rust user_message_history_service, as compact
+// UserMessageSummary rows { id, content, timestamp, color }. The reader below
+// prefers top-level `id`/`timestamp` and falls back to the IRC tags map.
 interface ParsedMessage {
   username?: string;
   content: string;
@@ -111,8 +111,6 @@ interface ChatLogsResult {
   mod_logs_status: ModLogsStatus;
 }
 
-/** One stat row, rendered only when there is a value. Keeps the platform panels
- *  from growing empty cells for data a platform doesn't publish. */
 const ProviderStatRow = ({ label, value }: { label: string; value: string | null }) =>
   value ? (
     <div className="flex items-baseline justify-between gap-3 text-[11px]">
@@ -243,7 +241,6 @@ interface SevenTVCosmetics {
   profile_picture?: SevenTvPicture | null;
 }
 
-// v4 API Paint structure with layers
 interface SevenTVPaint {
   id: string;
   name: string;
@@ -301,24 +298,23 @@ interface SevenTVBadge {
   selected: boolean;
 }
 
-const formatDate = (ds: string) => new Date(ds).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+const formatDate = (ds: string, fmt: AppFormatter) => fmt.date(new Date(ds), { year: 'numeric', month: 'short', day: 'numeric' });
 
 // Compact relative-time helper. Returns short forms like "3d ago" / "5w ago" /
 // "2mo ago" / "1y ago" that fit cleanly in the tight stats panel. Falls back to
 // the absolute date if anything fails.
-const formatRelative = (ds: string) => {
+const formatRelative = (ds: string, fmt: AppFormatter) => {
   try {
     const date = new Date(ds);
     const diffMs = Date.now() - date.getTime();
     const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-    if (days < 1) return 'today';
-    if (days < 7) return `${days}d ago`;
-    if (days < 30) return `${Math.floor(days / 7)}w ago`;
-    if (days < 365) return `${Math.floor(days / 30)}mo ago`;
-    const years = Math.floor(days / 365);
-    return years === 1 ? '1y ago' : `${years}y ago`;
+    if (days < 1) return fmt.relative(0, 'day', 'narrow');
+    if (days < 7) return fmt.relative(-days, 'day', 'narrow');
+    if (days < 30) return fmt.relative(-Math.floor(days / 7), 'week', 'narrow');
+    if (days < 365) return fmt.relative(-Math.floor(days / 30), 'month', 'narrow');
+    return fmt.relative(-Math.floor(days / 365), 'year', 'narrow');
   } catch {
-    return formatDate(ds);
+    return formatDate(ds, fmt);
   }
 };
 
@@ -339,6 +335,7 @@ const RoleActionButton = ({
   userId: string;
   successText: string;
 }) => {
+  const t = useT();
   const [busy, setBusy] = useState(false);
   return (
     <Tooltip content={tooltip} side="top">
@@ -353,7 +350,7 @@ const RoleActionButton = ({
             useAppStore.getState().addToast(successText, 'success');
           } catch (err) {
             Logger.error(`[UserProfileCard] ${command} failed:`, err);
-            useAppStore.getState().addToast(typeof err === 'string' ? err : `Could not ${label.toLowerCase()}`, 'error');
+            useAppStore.getState().addToast(typeof err === 'string' ? err : t('user-profile-card-role-failed'), 'error');
           } finally {
             setBusy(false);
           }
@@ -366,10 +363,10 @@ const RoleActionButton = ({
   );
 };
 
-/** Muted "(6y ago)" appended to an absolute date, when the user wants both. */
 const RelativeSuffix = ({ iso, show }: { iso: string | null | undefined; show: boolean }) => {
+  const fmt = useFormat();
   if (!show || !iso) return null;
-  return <span className="ml-1 text-textSecondary font-normal">({formatRelative(iso)})</span>;
+  return <span className="ml-1 text-textSecondary font-normal">({formatRelative(iso, fmt)})</span>;
 };
 
 interface IVRData {
@@ -401,14 +398,6 @@ interface NicknameEditorProps {
   twitchColor: string;
 }
 
-// Normalize whatever shape the IRC color comes in as into a valid #RRGGBB
-// hex string that <input type="color"> will accept. Empty / malformed input
-// falls back to Twitch's default purple.
-// The free, universal StreamNook badge (is_default in the cosmetics catalog).
-// StreamNookBadge renders this as its fallback when a member has no cosmetic
-// explicitly equipped, so the inactive-thumbnail list must exclude it to avoid
-// rendering the same Member badge twice.
-
 /** The in-app card's width, and a StreamNook member's wider card. Must match
  *  the `w-[440px]` / `w-[760px]` on the card root and the popout window sizes
  *  in utils/openProfilePopup.ts. */
@@ -430,9 +419,7 @@ function normalizeHex(input: string | null | undefined): string {
 // isn't lowercase: the BTTV Pro badge is tagged 'BTTV' on the client so that
 // `${provider}:${id}` reproduces BTTV_PRO_LOADOUT_KEY, which is already persisted
 // in members' loadouts as "BTTV:bttv-pro" and can't be renamed without orphaning
-// it. We group the badges under these per-provider headers instead of one flat
-// "Other" pile so each badge keeps its provenance, mirroring the Attainables
-// "Chat Clients" gallery. Any provider not listed here falls through to a
+// it. Any provider not listed here falls through to a
 // catch-all "Other" group, so a new Rust-side provider can't silently vanish.
 // In the fixed provider order chat draws badges in (Rust's THIRD_PARTY_ORDER).
 const THIRD_PARTY_PROVIDER_GROUPS: { key: string; label: string }[] = [
@@ -447,16 +434,18 @@ const THIRD_PARTY_PROVIDER_GROUPS: { key: string; label: string }[] = [
   { key: 'chatsen', label: 'Chatsen' },
   { key: 'chatty', label: 'Chatty' },
   { key: 'dankchat', label: 'DankChat' },
+  { key: 'badgehq', label: 'BadgeHQ' },
+  { key: 'chatlee', label: 'Chatlee' },
 ];
 const providerGroupKey = (provider: unknown): string =>
   typeof provider === 'string' ? provider.toLowerCase() : '';
 
-// Inline editor for the nickname + color overrides we expose on each user.
 // Follows the stored override, so a popout card that is still loading settings
 // shows the saved nickname once they arrive, and an edit made in another window
 // shows up here. Nickname saves on blur or Enter; color saves on the native
 // color picker's change event.
 const NicknameEditor: React.FC<NicknameEditorProps> = ({ userId, username, displayName, twitchColor }) => {
+  const t = useT();
   const storedNickname = useAppStore(
     (s) => s.settings.chat_customization?.user_overrides?.[userId]?.nickname ?? '',
   );
@@ -474,7 +463,6 @@ const NicknameEditor: React.FC<NicknameEditorProps> = ({ userId, username, displ
   const pickerValue = normalizeHex(savedColor || twitchColor);
   const hasColorOverride = savedColor.trim().length > 0;
 
-  // A different chatter starts fresh from what is stored for them.
   useEffect(() => {
     setIsEditing(false);
     setDraft(storedNickname);
@@ -539,24 +527,23 @@ const NicknameEditor: React.FC<NicknameEditorProps> = ({ userId, username, displ
 
   return (
     <div className="space-y-1">
-      {/* Nickname row */}
       {!isEditing ? (
-        <div className="flex items-center gap-2 px-1 py-1 text-xs text-textSecondary">
-          <span className="text-textMuted">Nickname:</span>
+        <div className="flex items-center gap-2 px-3 py-1 text-xs text-textSecondary">
+          <span className="text-textMuted">{t('user-profile-card-nickname')}</span>
           {savedNickname ? (
             <>
               <span className="text-textPrimary font-medium">{savedNickname}</span>
               <button
                 onClick={() => setIsEditing(true)}
                 className="ml-auto p-1 hover:text-textPrimary transition-colors"
-                aria-label="Edit nickname"
+                aria-label={t('user-profile-card-nickname-edit')}
               >
                 <Pencil size={12} />
               </button>
               <button
                 onClick={clearNickname}
                 className="p-1 hover:text-error transition-colors"
-                aria-label="Clear nickname"
+                aria-label={t('user-profile-card-nickname-clear')}
               >
                 <X size={12} />
               </button>
@@ -567,13 +554,13 @@ const NicknameEditor: React.FC<NicknameEditorProps> = ({ userId, username, displ
               className="ml-auto inline-flex items-center gap-1 text-textSecondary hover:text-textPrimary transition-colors"
             >
               <Pencil size={12} />
-              <span>Set nickname</span>
+              <span>{t('user-profile-card-nickname-set')}</span>
             </button>
           )}
         </div>
       ) : (
-        <div className="flex items-center gap-2 px-1 py-1">
-          <span className="text-xs text-textMuted">Nickname:</span>
+        <div className="flex items-center gap-2 px-3 py-1">
+          <span className="text-xs text-textMuted">{t('user-profile-card-nickname')}</span>
           <input
             ref={inputRef}
             type="text"
@@ -598,30 +585,31 @@ const NicknameEditor: React.FC<NicknameEditorProps> = ({ userId, username, displ
         </div>
       )}
 
-      {/* Color row */}
-      <div className="flex items-center gap-2 px-1 py-1 text-xs text-textSecondary">
-        <span className="text-textMuted">Color:</span>
-        <input
-          type="color"
-          value={pickerValue}
-          onChange={(e) => commitColor(e.target.value)}
-          className="w-7 h-7 rounded cursor-pointer bg-transparent border border-borderSubtle"
-          aria-label="Override chat color"
-        />
-        {hasColorOverride ? (
-          <>
-            <span className="font-mono text-textPrimary">{savedColor}</span>
+      <div className="flex items-center gap-2 px-3 py-1 text-xs text-textSecondary">
+        <span className="text-textMuted">{t('user-profile-card-color')}</span>
+        <span className="ml-auto inline-flex items-center gap-2">
+          {hasColorOverride ? (
+            <span className="text-textPrimary tabular-nums">{savedColor}</span>
+          ) : (
+            <span className="tabular-nums">{fallbackColor}<span className="text-textMuted/70 ml-1">(Twitch)</span></span>
+          )}
+          <input
+            type="color"
+            value={pickerValue}
+            onChange={(e) => commitColor(e.target.value)}
+            className="w-5 h-5 rounded cursor-pointer bg-transparent border border-borderSubtle"
+            aria-label={t('user-profile-card-color-override')}
+          />
+          {hasColorOverride && (
             <button
               onClick={resetColor}
-              className="ml-auto p-1 hover:text-error transition-colors"
-              aria-label="Reset color"
+              className="p-1 hover:text-error transition-colors"
+              aria-label={t('user-profile-card-color-reset')}
             >
               <X size={12} />
             </button>
-          </>
-        ) : (
-          <span className="font-mono">{fallbackColor}<span className="text-textMuted/70 ml-1">(Twitch)</span></span>
-        )}
+          )}
+        </span>
       </div>
     </div>
   );
@@ -643,6 +631,7 @@ const ChatFilterActions = ({
   provider: ProviderId;
   channel: string;
 }) => {
+  const t = useT();
   const cf = useAppStore((s) => s.settings.chat_filters);
   const scope = channel ? ({ provider, channel } as const) : null;
   const hiddenHere = scope ? isHiddenInScope(cf, username, scope) : false;
@@ -660,10 +649,10 @@ const ChatFilterActions = ({
     <div className="pt-3 border-t border-borderSubtle">
       <div className="flex items-center gap-1.5 mb-2.5">
         <EyeOff size={13} className="text-textSecondary" />
-        <span className="text-[10px] uppercase font-bold text-textSecondary tracking-wider">Chat Filters</span>
+        <span className="text-[10px] uppercase font-bold text-textSecondary tracking-wider">{t('user-profile-card-chat-filters')}</span>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <Tooltip content={`Only affects your own chat, only in this channel`} side="top">
+        <Tooltip content={t('user-profile-card-hide-here-tip')} side="top">
           <button
             onClick={() => scope && toggle('channel')}
             disabled={!scope}
@@ -671,23 +660,23 @@ const ChatFilterActions = ({
               hiddenHere ? 'text-white bg-accent/20 border-accent/30' : 'text-white/70 hover:text-white'
             }`}
           >
-            {hiddenHere ? 'Unhide here' : 'Hide in this channel'}
+            {hiddenHere ? t('user-profile-card-unhide-here') : t('user-profile-card-hide-here')}
           </button>
         </Tooltip>
-        <Tooltip content={`Only affects your own chat, in every channel`} side="top">
+        <Tooltip content={t('user-profile-card-hide-everywhere-tip')} side="top">
           <button
             onClick={() => toggle('global')}
             className={`w-full py-1.5 glass-button text-xs font-semibold rounded flex items-center justify-center transition-colors border ${
               hiddenGlobal ? 'text-white bg-accent/20 border-accent/30' : 'text-white/70 hover:text-white'
             }`}
           >
-            {hiddenGlobal ? 'Unhide everywhere' : 'Hide everywhere'}
+            {hiddenGlobal ? t('user-profile-card-unhide-everywhere') : t('user-profile-card-hide-everywhere')}
           </button>
         </Tooltip>
       </div>
       {(hiddenHere || hiddenGlobal) && (
         <p className="mt-2 text-[11px] text-textSecondary">
-          New messages from {displayName || username} won't appear in your chat.
+          {t('user-profile-card-hidden-note', { name: displayName || username })}
         </p>
       )}
     </div>
@@ -715,6 +704,8 @@ const UserProfileCard = ({
   provider = 'twitch',
   profilePreview = null,
 }: UserProfileCardProps) => {
+  const t = useT();
+  const fmt = useFormat();
   const [profileData, setProfileData] = useState<UserProfileComplete | null>(null);
   // Per-platform card data. Only one is ever populated; the shell is shared.
   const [kickProfile, setKickProfile] = useState<KickProfile | null>(null);
@@ -728,9 +719,26 @@ const UserProfileCard = ({
   // Keyed by the chatter they describe, so switching chatters needs no reset:
   // a stale entry simply stops matching.
   const [early, setEarly] = useState<{ userId: string; twitch?: TwitchUserProfile; seventv?: SevenTVCosmetics }>({ userId: '' });
+  const [resolvedColor, setResolvedColor] = useState<{ userId: string; color: string } | null>(null);
   const earlyTwitch = early.userId === userId ? early.twitch ?? null : null;
   const earlySeventv = early.userId === userId ? early.seventv ?? null : null;
-  // Which chatter's Twitch profile has fully settled (both halves answered).
+
+  // When opened via /user or /usercard without a cached chat color, look up the
+  // user's actual Twitch chat color instead of forcing default purple (SN-856).
+  useEffect(() => {
+    if (provider !== 'twitch' || color || !userId) return;
+    let cancelled = false;
+    invoke<Record<string, string>>('get_user_chat_colors', { userIds: [userId] })
+      .then((colors) => {
+        if (cancelled) return;
+        const found = colors?.[userId]?.trim();
+        if (found) setResolvedColor({ userId, color: found });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, color, userId]);
   const [settledFor, setSettledFor] = useState<string | null>(null);
   // What chat already resolved for this chatter (the worn paint and 7TV
   // badge), so the name is painted on the first frame.
@@ -752,16 +760,16 @@ const UserProfileCard = ({
   // profile body, with badges and stats; on lands on the chat history in one
   // click. Either way the header switches between the two. The history fetch is
   // keyed on this, so opening on messages also starts fetching on mount instead
-  // of waiting for a second click.
-  const [showMessages, setShowMessages] = useState(
-    () => useAppStore.getState().settings.chat_design?.user_card_opens_messages === true,
-  );
+  // of waiting for a second click. Subscribed, so settings that arrive after
+  // mount still pick the opening half until the user picks one here.
+  const [picked, setPicked] = useState<boolean | null>(null);
+  const opensMessages = useAppStore((s) => s.settings.chat_design?.user_card_opens_messages === true);
+  const showMessages = picked ?? opensMessages;
+  const setShowMessages = setPicked;
   // Which rows this card shows. Subscribed (not a one-shot read) so toggling a
   // row in Settings updates an open card.
   const cardPrefs = useAppStore((s) => s.settings.user_card);
-  // The viewer's badge order (SN-296): the badge panel's groups follow it.
   const badgeRank = useBadgeOrder();
-  // Pronouns (opt-in) and the private note, both served by Rust.
   const [pronouns, setPronouns] = useState<string | null>(null);
   useEffect(() => {
     if (!cardPrefs?.show_pronouns || !username) return;
@@ -857,7 +865,7 @@ const UserProfileCard = ({
           )
         : false;
 
-  // In-session messages that arrive WHILE the card is open, polled from the Rust
+  // In-session messages that arrive WHILE the card is open, pushed by the Rust
   // history service so the timeline stays live (works across the popout-window
   // boundary — the service is a shared backend singleton). Same shape as the
   // messageHistory prop; deduped against it by id in the render.
@@ -871,10 +879,9 @@ const UserProfileCard = ({
   const [historicalMessages, setHistoricalMessages] = useState<{ timestamp: string; content: string; id?: string }[]>([]);
   const [historicalLoading, setHistoricalLoading] = useState(false);
   const [deepLoading, setDeepLoading] = useState(false);
-  // Fetch guard as a REF, not state: if it were state and in the effect's deps,
-  // setting it would re-run the effect, whose cleanup sets `cancelled = true`,
-  // which then discards the in-flight fetch result. (That was the bug where deep
-  // history loaded but never rendered.) A ref set doesn't trigger a re-render.
+  // Fetch guard as a REF, not state: as state in the effect's deps, setting it
+  // would re-run the effect, whose cleanup sets `cancelled = true` and discards
+  // the in-flight fetch result.
   const historicalAttemptedRef = useRef(false);
   const [historicalChannelLogged, setHistoricalChannelLogged] = useState(true);
   // Why Twitch's own deep archive contributed what it did. Twitch only serves it
@@ -883,11 +890,7 @@ const UserProfileCard = ({
   // loud — otherwise a bare panel reads as StreamNook being broken.
   const [modLogsStatus, setModLogsStatus] = useState<ModLogsStatus | null>(null);
 
-  // Re-render when the StreamNook registry updates so the #N chip appears as soon as it loads
   useSyncExternalStore(subscribeStreamNookRegistryVersion, getStreamNookRegistryVersion, getStreamNookRegistryVersion);
-  // Re-render when the cosmetics registry updates so this user's owned-but-not-active
-  // StreamNook badges appear / refresh as ownership changes (e.g. a grant from a
-  // streamnook.app purchase lands while the popup is open).
   useSyncExternalStore(subscribeCosmeticsVersion, getCosmeticsVersion, getCosmeticsVersion);
   // `userId` is the id ON THE CHATTER'S PLATFORM, and `provider` says which. For
   // a Kick chatter that is a bare Kick number, from the same range Twitch ids
@@ -921,15 +924,13 @@ const UserProfileCard = ({
   // number (MemberReveal); clicking it opens this.
   const isMemberCard = isStreamNookMember && !!cardMemberId;
   const memberView = useMemberProfile(isMemberCard ? cardMemberId : null, profilePreview, !!profilePreview);
-  // An equipped frame is the member card's border (see ProfileFrame).
   const frameUrl = useProfileFrameUrl(isMemberCard ? cardMemberId : null);
   const framed = isMemberCard && !!frameUrl;
   // The <StreamNookBadge> slot below always renders the member's PRIMARY mark:
   // their active cosmetic when it has art (bundled or cloud-served, the same
   // resolution StreamNookBadge uses), otherwise the default "StreamNook Member"
   // badge. Whatever that slot shows must be excluded from the other thumbnails,
-  // or it renders twice (the double-Member-badge bug for members who never
-  // equipped one).
+  // or it renders twice.
   const shownPrimarySlug =
     activeStreamNookSlug && resolveCosmeticAsset(getCosmeticBySlug(activeStreamNookSlug), { chatSize: true })
       ? activeStreamNookSlug
@@ -963,14 +964,12 @@ const UserProfileCard = ({
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [cardPosition, setCardPosition] = useState({ x: 0, y: 0 });
   const cardRef = useRef<HTMLDivElement>(null);
+  const draggedToRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Scroll-driven collapsing header. As the body scrolls, the banner shrinks +
-  // darkens and the avatar scales down and tucks up toward the now-compact
-  // header, so it gives way to content instead of staying fixed. Pure
-  // framer-motion useScroll -> useTransform (GPU transforms + one animated
-  // height, no scroll listeners). The expanded (scrollY 0) values are pinned to
-  // the original layout so nothing changes until you actually scroll, and
-  // prefers-reduced-motion keeps everything in the expanded state.
+  // Scroll-driven collapsing header: the banner shrinks and darkens and the avatar
+  // tucks up so the header gives way to content. The expanded (scrollY 0) values
+  // are pinned to the original layout so nothing changes until you actually scroll,
+  // and prefers-reduced-motion keeps everything in the expanded state.
   const scrollBodyRef = useRef<HTMLDivElement>(null);
   // Whether the message timeline is pinned to the newest entry. True while the
   // user is at/near the bottom so live messages keep it scrolled to the latest;
@@ -978,7 +977,7 @@ const UserProfileCard = ({
   const stickBottomRef = useRef(true);
   const prefersReducedMotion = useReducedMotion();
   const { scrollY } = useScroll({ container: scrollBodyRef });
-  const HEADER_COLLAPSE_PX = 90; // body scroll distance to fully collapse
+  const HEADER_COLLAPSE_PX = 90;
   // Collapse runs off a single 0->1 progress so two triggers can share it: the
   // body scrolling, and the recent-messages view opening (which forces a full
   // collapse so the message list gets the room — the avatar no longer overhangs
@@ -994,7 +993,6 @@ const UserProfileCard = ({
   const bannerHeight = useTransform(collapseProgress, [0, 1], [96, 56]);
   const bannerZoom = useTransform(collapseProgress, [0, 1], [1, 1.1]);
   const bannerScrim = useTransform(collapseProgress, [0, 1], [0, 0.45]);
-  // Banner image blurs as it collapses so the compact name row reads on top of it.
   const bannerBlur = useTransform(collapseProgress, [0, 1], ['blur(0px)', 'blur(5px)']);
   // 0.6 shrink + a -44px lift lands the 80px avatar centered vertically in the
   // 56px collapsed banner (transform-origin keeps it pinned to the left edge).
@@ -1011,13 +1009,10 @@ const UserProfileCard = ({
   // pull content up while the overhang still needs that space.
   const bodyPadTop = useTransform(messagesForce, [0, 1], [48, 12]);
 
-  // Follow state
   const [isFollowing, setIsFollowing] = useState<boolean | null>(null);
   const [followLoading, setFollowLoading] = useState(false);
-  // Share confirmation (copies streamnook.app/w/<login>).
   const [shareCopied, setShareCopied] = useState(false);
 
-  // Get channel context
   const getChannelContext = useCallback(() => {
     if (propChannelId && propChannelName) {
       return { channelId: propChannelId, channelName: propChannelName };
@@ -1051,13 +1046,21 @@ const UserProfileCard = ({
     () => [...historicalMessages, ...messageHistory, ...liveMessages].map((m) => m.content ?? ''),
     [historicalMessages, messageHistory, liveMessages],
   );
-  const timelineEmotes = useTextEmotes({ provider: emoteProvider, channel: emoteChannelName }, timelineTexts, channelEmotes);
+  const showPersonalEmotes = useAppStore((s) => s.settings?.chat_design?.show_personal_emotes !== false);
+  const timelineEmotes = useTextEmotes(
+    {
+      provider: emoteProvider,
+      channel: emoteChannelName,
+      userId: emoteProvider === 'twitch' ? userId : undefined,
+      showPersonalEmotes,
+    },
+    timelineTexts,
+    channelEmotes,
+  );
 
-  // Load cached cosmetics INSTANTLY (synchronous), then fetch fresh data
   useEffect(() => {
     const { channelId, channelName } = getChannelContext();
 
-    // 1. Try to load from memory cache IMMEDIATELY (no await, synchronous)
     const cached = getProfileFromMemoryCache(userId);
     if (cached) {
       Logger.debug('[UserProfileCard] Instant load from cache:', cached);
@@ -1074,9 +1077,8 @@ const UserProfileCard = ({
         setIsLoadingProfile(true);
         // 7TV cosmetics are a 7TV-ACCOUNT property, not a Twitch one: a linked Kick
         // connection resolves the same paint and badges the person wears anywhere
-        // else. This branch fetched only the platform profile, so a Kick chatter
-        // rendered painted in chat and flat on their own card. Started HERE rather
-        // than awaited after the profile so the card does not get slower.
+        // else. Started HERE rather than awaited after the profile so the card does
+        // not get slower.
         //
         // Kick and YouTube, matching the chat row: 7TV knows YouTube as GOOGLE and
         // resolves a raw channel id, so `chatUserStore.addUser` resolves both, and
@@ -1170,8 +1172,6 @@ const UserProfileCard = ({
     };
   }, [userId, username, getChannelContext, wornBadgeKeys, isModerator, viewerIsBroadcaster]);
 
-  // Resolve the BetterTTV Pro loyalty badge in parallel (non-blocking). Pops
-  // into the BetterTTV badge group when/if it resolves; silent for non-Pro users.
   // BetterTTV Pro belongs to a Twitch account, so the lookup uses the member's
   // Twitch id (cardMemberId) and is skipped for a Kick or YouTube chatter nobody
   // has claimed.
@@ -1286,7 +1286,9 @@ const UserProfileCard = ({
       if (cancelled || event.payload.user_key !== key) return;
       const msg = event.payload.message;
       if (!msg?.id) return;
-      setLiveMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : prev.concat(msg)));
+      setLiveMessages((prev) =>
+        prev.some((m) => m.id === msg.id) ? prev : prev.concat(msg).slice(-LIVE_MESSAGES_KEPT),
+      );
     });
     return () => {
       cancelled = true;
@@ -1311,9 +1313,7 @@ const UserProfileCard = ({
     if (el) el.scrollTop = el.scrollHeight;
   }, [showMessages, historicalMessages, messageHistory, liveMessages]);
 
-  // Compute selected paint from cached cosmetics (for instant display)
   const selectedPaint = useMemo(() => {
-    // Prefer cached cosmetics for instant paint display
     const sources = [
       cachedProfile?.seventvCosmetics?.paints,
       profileData?.seventv_cosmetics?.paints,
@@ -1328,15 +1328,15 @@ const UserProfileCard = ({
   }, [cachedProfile?.seventvCosmetics, profileData?.seventv_cosmetics, earlySeventv, wornCosmetics]);
 
   const adjustNameColor = useNameColorAdjust();
-  const shownColor = adjustNameColor(color) ?? color;
+  const effectiveColor =
+    color || (resolvedColor?.userId === userId ? resolvedColor.color : '') || '#9147FF';
+  const shownColor = adjustNameColor(effectiveColor) ?? effectiveColor;
   const usernameStyle = useMemo(() =>
     selectedPaint ? computePaintStyle(selectedPaint as any, shownColor) : { color: shownColor },
     [selectedPaint, shownColor]
   );
 
-  // Reactive caching for 7TV cosmetics displayed in profile
   useEffect(() => {
-    // Cache 7TV badges
     const badges = cachedProfile?.seventvCosmetics?.badges || profileData?.seventv_cosmetics?.badges || [];
     badges.forEach((badge: any) => {
       if (badge?.id && !badge.localUrl) {
@@ -1345,7 +1345,6 @@ const UserProfileCard = ({
       }
     });
     
-    // Cache paint image layers
     if (selectedPaint?.data?.layers) {
       selectedPaint.data.layers.forEach((layer: any) => {
         if (layer.ty?.__typename === 'PaintLayerTypeImage' && layer.ty.images) {
@@ -1359,16 +1358,15 @@ const UserProfileCard = ({
   }, [cachedProfile?.seventvCosmetics?.badges, profileData?.seventv_cosmetics?.badges, selectedPaint]);
 
   useEffect(() => {
-    // cardWidth MUST match the `w-[402px]` className on the card root below
-    // (matches DEFAULT_CHAT_WIDTH from App.tsx, same as the popout window).
-    // When this literal drifts out of sync with the className the math places
-    // the left edge based on the wrong width — too-large value pushes the
-    // modal far to the left of the cursor (looks like "opens super far away"),
-    // too-small overhangs the cursor on the right. Tailwind JIT requires the
-    // literal in the class string so we can't extract a shared constant — keep
-    // both in lockstep manually.
     const cardWidth = isMemberCard ? MEMBER_CARD_WIDTH : PROFILE_CARD_WIDTH;
-    setCardPosition(initialProfileCardPosition(position, cardWidth, { height: window.innerHeight }, showMessages, isMemberCard));
+    const remembered = window.location.hash.startsWith('#/profile')
+      ? null
+      : placeRememberedInWindow(
+          readInWindowSpot(),
+          { width: cardWidth, height: estimateProfileCardHeight(window.innerHeight, showMessages, isMemberCard) },
+          { width: window.innerWidth, height: window.innerHeight },
+        );
+    setCardPosition(remembered ?? initialProfileCardPosition(position, cardWidth, { height: window.innerHeight }, showMessages, isMemberCard));
   }, [position, showMessages, isMemberCard]);
 
   // The guess above is only a first place. A card's real height runs well past
@@ -1411,12 +1409,18 @@ const UserProfileCard = ({
       const cardWidth = cardRef.current?.offsetWidth || PROFILE_CARD_WIDTH;
       const cardHeight = cardRef.current?.offsetHeight || 400;
       const padding = 10;
-      setCardPosition({
+      const next = {
         x: Math.max(padding, Math.min(e.clientX - dragOffset.x, window.innerWidth - cardWidth - padding)),
         y: Math.max(padding, Math.min(e.clientY - dragOffset.y, window.innerHeight - cardHeight - padding))
-      });
+      };
+      draggedToRef.current = next;
+      setCardPosition(next);
     };
-    const handleMouseUp = () => setIsDragging(false);
+    const handleMouseUp = () => {
+      setIsDragging(false);
+      if (draggedToRef.current && !window.location.hash.startsWith('#/profile')) rememberInWindowSpot(draggedToRef.current);
+      draggedToRef.current = null;
+    };
     if (isDragging) {
       document.addEventListener('mousemove', handleMouseMove);
       document.addEventListener('mouseup', handleMouseUp);
@@ -1438,7 +1442,6 @@ const UserProfileCard = ({
   // An unfollow asks for a second press (SN-264), as on the player's heart.
   const { armed: unfollowArmed, press: pressUnfollow, disarm: disarmUnfollow } = useConfirmPress();
 
-  // Handle follow/unfollow action via GQL mutations
   const handleFollowAction = useCallback(async () => {
     if (isFollowing && !pressUnfollow()) return;
     setFollowLoading(true);
@@ -1459,15 +1462,18 @@ const UserProfileCard = ({
       // Closing Twitch's approval sheet leaves things as they were, quietly.
       if (isApprovalClosed(err)) return;
       Logger.error(`[UserProfileCard] ${action} error:`, err);
-      useAppStore.getState().addToast(`Couldn't ${action} ${username}. Try again.`, 'error');
+      useAppStore
+        .getState()
+        .addToast(
+          translate(isFollowing ? 'user-profile-card-unfollow-failed' : 'user-profile-card-follow-failed', { name: username }),
+          'error',
+        );
     } finally {
       setFollowLoading(false);
     }
   }, [userId, username, isFollowing, pressUnfollow]);
 
-  // Categorized badges - prefer cached profile for instant display
   const { twitchBadges, seventvBadges, thirdPartyBadges, totalBadgeCount } = useMemo(() => {
-    // Use cached profile for instant display, fallback to rust profile data
     const twitchFromCache = cachedProfile?.twitchBadges || [];
     const twitchFromRust = profileData?.badges?.display_badges || [];
     const earnedFromRust = profileData?.badges?.earned_badges || [];
@@ -1511,7 +1517,6 @@ const UserProfileCard = ({
       description: b.description
     }));
 
-    // 7TV badges - prefer cached
     const seventvFromCache = cachedProfile?.seventvCosmetics?.badges || [];
     const seventvFromRust = profileData?.seventv_cosmetics?.badges || earlySeventv?.badges || [];
     const seventvFromChat =
@@ -1534,7 +1539,6 @@ const UserProfileCard = ({
       };
     });
 
-    // Third-party badges (FFZ, Chatterino, Homies) - prefer cached
     const thirdPartyFromCache = cachedProfile?.thirdPartyBadges || [];
     const thirdPartyFromRust = profileData?.badges?.third_party_badges || [];
     const thirdPartyMap = new Map<string, any>();
@@ -1551,7 +1555,6 @@ const UserProfileCard = ({
         : undefined,
       title: b.title,
       provider: b.provider,
-      // For the badge spotlight card.
       description: b.description,
       link: b.link,
     }));
@@ -1610,6 +1613,12 @@ const UserProfileCard = ({
   // we prefer it for the handle and every Twitch-facing action (links, mod
   // commands, whisper). Falls back to the passed value while the profile loads.
   const login = twitchProfile?.login || username;
+  // YouTube channels address by @handle or UC... id; raw display names can have
+  // spaces or 11-char strings that collide with video IDs (SN-715).
+  const shareLogin =
+    provider === 'youtube'
+      ? (youtubeProfile?.handle || youtubeProfile?.channel_id || userId || login)
+      : login;
 
   // The platform's own profile image. A 7TV profile picture is drawn over it
   // by SevenTvAvatar below, and this stays its fallback.
@@ -1643,11 +1652,11 @@ const UserProfileCard = ({
         backgroundPosition: 'center',
       } as const;
     }
-    const accent = color || '#9146FF';
+    const accent = effectiveColor;
     return {
       backgroundImage: `linear-gradient(135deg, ${accent}40 0%, ${accent}10 50%, color-mix(in srgb, var(--color-accent) 13%, transparent) 100%)`,
     } as const;
-  }, [twitchProfile?.banner_image_url, twitchProfile?.offline_image_url, kickProfile?.banner_url, youtubeProfile?.banner_url, color]);
+  }, [twitchProfile?.banner_image_url, twitchProfile?.offline_image_url, kickProfile?.banner_url, youtubeProfile?.banner_url, effectiveColor]);
 
   type TimelineEntry = { ts: number; content: string; id?: string };
 
@@ -1692,7 +1701,6 @@ const UserProfileCard = ({
     }
 
     const seenIds = new Set<string>();
-    // Index timestamps by content so the fallback dedupe is O(1) amortized instead of O(N^2).
     const seenByContent = new Map<string, number[]>();
     const entries: TimelineEntry[] = [];
     for (const e of rawEntries) {
@@ -1776,7 +1784,7 @@ const UserProfileCard = ({
   const identityChips = (
     <>
       {twitchProfile?.broadcaster_type === 'partner' && (
-        <Tooltip content="Verified Partner" side="top">
+        <Tooltip content={t('user-profile-card-verified-partner')} side="top">
           <span className="inline-flex flex-shrink-0">
             <svg className="w-[18px] h-[18px]" viewBox="0 0 16 16" fill="#9146FF">
               <path fillRule="evenodd" d="M12.5 3.5 8 2 3.5 3.5 2 8l1.5 4.5L8 14l4.5-1.5L14 8l-1.5-4.5ZM7 11l4.5-4.5L10 5 7 8 5.5 6.5 4 8l3 3Z" clipRule="evenodd" />
@@ -1784,7 +1792,7 @@ const UserProfileCard = ({
           </span>
         </Tooltip>
       )}
-      {selectedPaint && <PaintChip paint={selectedPaint as never} color={color} />}
+      {selectedPaint && <PaintChip paint={selectedPaint as never} color={effectiveColor} />}
       {seventvUserId && cardPrefs?.show_seventv_link !== false && <SevenTvProfileButton seventvUserId={seventvUserId} />}
     </>
   );
@@ -1796,7 +1804,13 @@ const UserProfileCard = ({
   const memberActionBar = (
     <div className="flex items-stretch gap-1.5">
       <Tooltip
-        content={unfollowArmed ? `Press again to unfollow ${displayName}` : isFollowing ? `Unfollow ${displayName}` : `Follow ${displayName}`}
+        content={
+          unfollowArmed
+            ? t('user-profile-card-unfollow-armed-tip', { name: displayName })
+            : isFollowing
+              ? t('user-profile-card-unfollow-tip', { name: displayName })
+              : t('user-profile-card-follow-tip', { name: displayName })
+        }
         side="top"
       >
         <button
@@ -1813,16 +1827,16 @@ const UserProfileCard = ({
           ) : (
             <UserPlus size={14} className="text-success" />
           )}
-          {unfollowArmed ? 'Unfollow?' : isFollowing ? 'Unfollow' : 'Follow'}
+          {unfollowArmed ? t('user-profile-card-unfollow-confirm') : isFollowing ? t('user-profile-card-unfollow') : t('user-profile-card-follow')}
         </button>
       </Tooltip>
       <button onClick={handleWhisper} className={memberActionBtn}>
         <MessageCircle size={14} className="text-accent" />
-        Whisper
+        {t('user-profile-card-whisper')}
       </button>
       <button onClick={() => setShowMessages(true)} className={memberActionBtn}>
         <History size={14} className="text-accent" />
-        Messages
+        {t('user-profile-card-messages')}
       </button>
       <button
         onClick={() => {
@@ -1831,7 +1845,7 @@ const UserProfileCard = ({
         }}
         className={memberActionBtn}
       >
-        Join chat
+        {t('user-profile-card-join-chat')}
       </button>
       <ExternalAnchor href={`https://www.twitch.tv/${login}`} className={memberActionBtn}>
         Twitch
@@ -1839,7 +1853,7 @@ const UserProfileCard = ({
       <button
         onClick={async () => {
           try {
-            await navigator.clipboard.writeText(await shareLinkFor({ user_login: login }));
+            await navigator.clipboard.writeText(await shareLinkFor({ provider, user_login: shareLogin }));
             setShareCopied(true);
             window.setTimeout(() => setShareCopied(false), 1400);
           } catch (err) {
@@ -1849,11 +1863,10 @@ const UserProfileCard = ({
         className={`${memberActionBtn} ${shareCopied ? 'text-success' : ''}`}
       >
         {shareCopied ? <Check size={14} className="text-success" /> : <Share2 size={14} className="text-accent" />}
-        {shareCopied ? 'Copied' : 'Share'}
+        {shareCopied ? t('common-copied') : t('common-share')}
       </button>
     </div>
   );
-  // Section headings on a member card, matching the overview's own.
   const memberHeading = (label: string, count?: number) => (
     <h4 className="mb-2.5 flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-[0.14em] text-textPrimary">
       {label}
@@ -1861,8 +1874,6 @@ const UserProfileCard = ({
     </h4>
   );
 
-  // Every badge the person has, grouped by provider. A member card shows it
-  // near the top, under their relics; the plain card further down.
   const badgesPanel = (
     <>
             {/* Badges, provider-grouped inside one panel, no inner scroll.
@@ -1872,7 +1883,7 @@ const UserProfileCard = ({
                 Twitch, 7TV, third-party, then StreamNook. */}
             {visibleTotalBadgeCount === 0 && streamNookBadgeCount === 0 && profileLoading && provider === 'twitch' && (
               <div aria-hidden="true">
-                <p className="text-[11px] text-textSecondary uppercase tracking-wider font-semibold mb-2">Badges</p>
+                <p className="text-[11px] text-textSecondary uppercase tracking-wider font-semibold mb-2">{t('user-profile-card-badges')}</p>
                 <div className="glass-panel rounded-md px-3 py-3 flex items-center gap-1.5">
                   {[0, 1, 2, 3, 4].map((i) => (
                     <span key={i} className="w-5 h-5 rounded bg-white/[0.06] animate-pulse" />
@@ -1883,16 +1894,13 @@ const UserProfileCard = ({
             {(visibleTotalBadgeCount > 0 || streamNookBadgeCount > 0) && (
               <div className={isMemberCard ? 'settings-card p-3.5' : ''} style={memberSectionStyle}>
                 {isMemberCard ? (
-                  memberHeading('Badges', visibleTotalBadgeCount + streamNookBadgeCount)
+                  memberHeading(t('user-profile-card-badges'), visibleTotalBadgeCount + streamNookBadgeCount)
                 ) : (
                   <p className="text-[11px] text-textSecondary uppercase tracking-wider font-semibold mb-2">
-                    Badges <span className="text-textSecondary/60 tabular-nums">{visibleTotalBadgeCount + streamNookBadgeCount}</span>
+                    {t('user-profile-card-badges')} <span className="text-textSecondary/60 tabular-nums">{visibleTotalBadgeCount + streamNookBadgeCount}</span>
                   </p>
                 )}
                 <div className={isMemberCard ? 'flex flex-wrap gap-2' : 'glass-panel rounded-md px-3 py-3 space-y-3'}>
-                {/* The groups follow the viewer's badge order (SN-296): under
-                    the default order Twitch, 7TV, the chat clients, Other,
-                    StreamNook, as before. */}
                 {orderBadgeGroups(
                   [
                     {
@@ -1924,9 +1932,6 @@ const UserProfileCard = ({
                       )),
                     },
                     ...(() => {
-                      // Third-party chat-client badges, grouped per provider so each
-                      // badge shows its source (FrankerFaceZ / BetterTTV / Chatterino
-                      // / …) instead of a single undifferentiated "Other" row.
                       const renderThirdPartyItem = (b: any, i: number) => (
                         <Tooltip key={`3p-${b.id}-${i}`} content={b.title} side="top">
                           <img
@@ -2004,14 +2009,20 @@ const UserProfileCard = ({
     </>
   );
 
-  // Follow, whisper, share, and the recent-messages toggle.
   const actionsBlock = (
     <>
-            {/* Actions: 2x2 grid + messages toggle */}
             <div className="space-y-2">
             <div className="grid grid-cols-2 gap-2">
               <Tooltip
-                content={followLoading ? 'Processing...' : unfollowArmed ? `Press again to unfollow ${displayName}` : isFollowing ? `Unfollow ${displayName}` : `Follow ${displayName}`}
+                content={
+                  followLoading
+                    ? t('user-profile-card-processing')
+                    : unfollowArmed
+                      ? t('user-profile-card-unfollow-armed-tip', { name: displayName })
+                      : isFollowing
+                        ? t('user-profile-card-unfollow-tip', { name: displayName })
+                        : t('user-profile-card-follow-tip', { name: displayName })
+                }
                 side="top"
               >
                 <button
@@ -2029,17 +2040,17 @@ const UserProfileCard = ({
                   {followLoading ? (
                     <>
                       <Loader2 size={14} className="animate-spin text-accent" />
-                      <span>Working...</span>
+                      <span>{t('user-profile-card-working')}</span>
                     </>
                   ) : isFollowing ? (
                     <>
                       <UserMinus size={14} className="text-error" />
-                      <span>{unfollowArmed ? 'Unfollow?' : 'Unfollow'}</span>
+                      <span>{unfollowArmed ? t('user-profile-card-unfollow-confirm') : t('user-profile-card-unfollow')}</span>
                     </>
                   ) : (
                     <>
                       <UserPlus size={14} className="text-success" />
-                      <span>Follow</span>
+                      <span>{t('user-profile-card-follow')}</span>
                     </>
                   )}
                 </button>
@@ -2049,7 +2060,7 @@ const UserProfileCard = ({
                 className="glass-button text-white text-xs py-2.5 px-3 rounded-md text-center hover:bg-accent/20 transition-colors flex items-center justify-center gap-1.5 w-full"
               >
                 <MessageCircle size={14} className="text-accent" />
-                Whisper
+                {t('user-profile-card-whisper')}
               </button>
               <button
                 onClick={() => {
@@ -2058,20 +2069,18 @@ const UserProfileCard = ({
                 }}
                 className="glass-button text-white text-xs py-2.5 px-3 rounded-md text-center hover:bg-accent/20 transition-colors w-full"
               >
-                Join Chat
+                {t('user-profile-card-join-chat-title')}
               </button>
               <ExternalAnchor
                 href={`https://www.twitch.tv/${login}`}
                 className="glass-button text-white text-xs py-2.5 px-3 rounded-md text-center hover:bg-accent/20 transition-colors flex items-center justify-center w-full"
               >
-                Open on Twitch
+                {t('user-profile-card-open-twitch')}
               </ExternalAnchor>
-              {/* Share. Copies the streamnook.app/w/<channel> link; icon and label
-                  pop to a check on copy. Full width under the action grid. */}
               <button
                 onClick={async () => {
                   try {
-                    await navigator.clipboard.writeText(await shareLinkFor({ user_login: login }));
+                    await navigator.clipboard.writeText(await shareLinkFor({ provider, user_login: shareLogin }));
                     setShareCopied(true);
                     window.setTimeout(() => setShareCopied(false), 1400);
                   } catch (err) {
@@ -2083,22 +2092,20 @@ const UserProfileCard = ({
                 <span key={shareCopied ? 'copied' : 'share'} className="inline-flex animate-in zoom-in-50 duration-200">
                   {shareCopied ? <Check size={14} className="text-success" /> : <Share2 size={14} className="text-accent" />}
                 </span>
-                {shareCopied ? 'Link copied!' : 'Share'}
+                {shareCopied ? t('user-profile-card-link-copied') : t('common-share')}
               </button>
             </div>
 
-            {/* Trigger for the messages takeover. Chevron points UP because
-                clicking expands the messages region upward into the body
-                above. No count badge — the local in-session buffer is just
-                one of three sources we pull from, so showing its count would
-                be misleading (often 0 even when Justlog / robotty have
-                plenty of history). */}
+            {/* Chevron points UP because clicking expands the messages region
+                upward into the body above. No count badge: the local in-session
+                buffer is one of three sources, so its count would mislead (often
+                0 even when Justlog / robotty have plenty of history). */}
             <button
               onClick={() => setShowMessages(true)}
               className="w-full glass-button text-white text-xs py-2 px-3 rounded-md text-center transition-colors flex items-center justify-center gap-1.5 hover:bg-accent/15"
             >
               <ChevronUp size={14} />
-              Show recent messages
+              {t('user-profile-card-show-messages')}
             </button>
           </div>
     </>
@@ -2159,7 +2166,7 @@ const UserProfileCard = ({
             {isBanned && (
               <div className="absolute inset-0 flex items-end justify-center bg-black/45">
                 <span className="mb-1 rounded px-1.5 py-px bg-error/90 text-[9px] font-bold tracking-wider text-white">
-                  BANNED
+                  {t('user-profile-card-banned')}
                 </span>
               </div>
             )}
@@ -2185,7 +2192,7 @@ const UserProfileCard = ({
           <button
             onClick={onClose}
             className="absolute top-2.5 right-2.5 z-10 p-1.5 glass-button text-textSecondary hover:text-textPrimary rounded-full"
-            aria-label="Close profile"
+            aria-label={t('user-profile-card-close')}
           >
             <X size={16} strokeWidth={2.25} aria-hidden />
           </button>
@@ -2223,52 +2230,60 @@ const UserProfileCard = ({
                 className="glass-button inline-flex items-center gap-1 rounded-full py-0.5 pl-1.5 pr-2.5 text-[11px] font-medium text-textSecondary hover:text-textPrimary transition-colors"
               >
                 <ChevronLeft size={13} />
-                Back to profile
+                {t('user-profile-card-back-to-profile')}
               </button>
               <span className="text-[10px] text-textSecondary uppercase tracking-wider font-semibold">
-                Chat history{(historicalLoading || deepLoading) ? ' · loading…' : ''}
+                {(historicalLoading || deepLoading) ? t('user-profile-card-history-loading') : t('user-profile-card-history')}
               </span>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* Single scroll body. One padded container, vertical rhythm via space-y, no section dividers. */}
         <div
-          // glass-exempt: the atmosphere card body; an atmosphere keeps its own glass.
-          ref={scrollBodyRef}
-          className={`relative z-[1] flex-1 overflow-y-auto min-h-0 scrollbar-thin ${
-            isMemberCard && memberView.effectiveTheme?.atmosphere?.kind === 'nookmas-scene'
-              ? 'bg-[rgba(9,9,13,0.32)] sn-nookmas-profile-body'
-              : isMemberCard && memberView.hasAtmosphere
-                ? 'bg-[rgba(10,10,14,0.58)] backdrop-blur-[44px]'
-                : ''
-          }`}
+          className="relative z-[1] flex-1 min-h-0 flex flex-col"
           style={
             isMemberCard && memberView.hasAtmosphere && memberView.effectiveTheme?.atmosphere?.kind !== 'nookmas-scene'
               ? ({ '--glass-strength': '0.45' } as React.CSSProperties)
               : undefined
           }
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            // Re-pin only when parked within a line or two of the bottom, so
-            // scrolling up to read older history stops the live auto-scroll.
-            stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-          }}
         >
+          {/* Keep backdrop blur / atmospheric scrim on a non-scrolling sibling layer
+              behind the scroller so WebView2 never loses composited wheel scrolling
+              on member profile cards (SN-518). */}
+          {isMemberCard && memberView.effectiveTheme?.atmosphere?.kind === 'nookmas-scene' ? (
+            <div aria-hidden className="pointer-events-none absolute inset-0 bg-[rgba(9,9,13,0.32)]" />
+          ) : isMemberCard && memberView.hasAtmosphere ? (
+            <div
+              // glass-exempt: the atmosphere card body; an atmosphere keeps its own glass.
+              aria-hidden
+              className="pointer-events-none absolute inset-0 bg-[rgba(10,10,14,0.58)] backdrop-blur-[44px]"
+            />
+          ) : null}
+          <div
+            ref={scrollBodyRef}
+            className={`relative z-[1] flex-1 overflow-y-auto min-h-0 scrollbar-thin ${
+              isMemberCard && memberView.effectiveTheme?.atmosphere?.kind === 'nookmas-scene'
+                ? 'sn-nookmas-profile-body'
+                : ''
+            }`}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              // Re-pin only when parked within a line or two of the bottom, so
+              // scrolling up to read older history stops the live auto-scroll.
+              stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+            }}
+          >
           <motion.div
             className={`px-4 space-y-4 ${
-              isMemberCard && memberView.effectiveTheme?.atmosphere?.kind === 'nookmas-scene' ? 'pb-40' : 'pb-4'
+              !showMessages && isMemberCard && memberView.effectiveTheme?.atmosphere?.kind === 'nookmas-scene' ? 'pb-40' : 'pb-4'
             }`}
             style={{ paddingTop: isMemberCard ? 14 : prefersReducedMotion ? 48 : bodyPadTop }}
           >
-            {/* Takeover animation. When showMessages flips true, the profile
-                body (identity + stats + badges + actions) slides UP and out and
-                the messages view slides in — a "curtain reveal" feel.
-                AnimatePresence with `mode="wait"` ensures the exit completes
-                before the enter starts. The wrapper clips so the slide stays
-                inside the body instead of leaking under the header, where the
-                collapsed compact name carries the identity. `clip`, not
-                `hidden`: a hidden overflow is a scroll container. */}
+            {/* `mode="wait"` makes the exit complete before the enter starts. The
+                wrapper clips so the slide stays inside the body instead of leaking
+                under the header, where the collapsed compact name carries the
+                identity. `clip`, not `hidden`: a hidden overflow is a scroll
+                container. */}
             <div className="relative overflow-clip">
               <AnimatePresence mode="wait" initial={false}>
                 {showMessages ? (
@@ -2291,28 +2306,27 @@ const UserProfileCard = ({
                         // made those two look identical.
                         let reason: string;
                         if (modLogsStatus === 'no_access') {
-                          reason = "Twitch only shares a viewer's past messages with moderators of this channel.";
+                          reason = t('user-profile-card-reason-no-access');
                         } else if (modLogsStatus === 'auth_required') {
-                          reason = 'Reconnect your Twitch account to load messages from Twitch history.';
+                          reason = t('user-profile-card-reason-reconnect');
                         } else if (modLogsStatus === 'failed') {
-                          reason = 'Could not reach Twitch for older messages.';
+                          reason = t('user-profile-card-reason-failed');
                         } else if (historicalChannelLogged) {
-                          reason = 'New messages from this user will appear here.';
+                          reason = t('user-profile-card-reason-new-messages');
                         } else {
-                          reason = 'No historical messages available for this channel.';
+                          reason = t('user-profile-card-reason-none');
                         }
                         return (
                           <div className="px-2">
                             <div className="flex flex-col items-center justify-center py-12 text-center">
                               <MessageCircle size={32} className="text-textSecondary/30 mb-2" />
-                              <p className="text-sm text-textSecondary">No messages found</p>
+                              <p className="text-sm text-textSecondary">{t('user-profile-card-no-messages')}</p>
                               <p className="text-xs text-textSecondary/60 mt-1">{reason}</p>
                             </div>
                           </div>
                         );
                       }
 
-                      // Group entries by calendar day for the timeline separators.
                       const dayKey = (ts: number) => {
                         const d = new Date(ts);
                         return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
@@ -2321,9 +2335,9 @@ const UserProfileCard = ({
                       const todayKey = dayKey(Date.now());
                       const yesterdayKey = dayKey(Date.now() - 86_400_000);
                       const dayLabel = (ts: number, key: string): string => {
-                        if (key === todayKey) return 'Today';
-                        if (key === yesterdayKey) return 'Yesterday';
-                        return new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+                        if (key === todayKey) return t('user-profile-card-today');
+                        if (key === yesterdayKey) return t('user-profile-card-yesterday');
+                        return fmt.date(new Date(ts), { month: 'short', day: 'numeric', year: 'numeric' });
                       };
                       let currentKey = '';
                       for (const e of entries) {
@@ -2362,7 +2376,7 @@ const UserProfileCard = ({
                                     <span className="text-[10px] text-textSecondary/60 tabular-nums shrink-0 mt-px">
                                       {formatTime(e.ts)}
                                     </span>
-                                    <span className="text-[13px] font-semibold shrink-0" style={{ color }}>
+                                    <span className="text-[13px] font-semibold shrink-0" style={{ color: shownColor }}>
                                       {displayName}:
                                     </span>
                                     <span className="text-[13px] text-textPrimary break-words leading-snug min-w-0">
@@ -2409,7 +2423,7 @@ const UserProfileCard = ({
                     {identityChips}
                   </div>
                   <p className="text-sm text-textSecondary mt-0.5">
-                    {provider === 'youtube' ? (youtubeProfile?.handle ?? `@${login}`) : `@${login}`}
+                    {provider === 'youtube' ? (youtubeProfile?.handle ?? `@${login.replace(/^@+/, '')}`) : `@${login.replace(/^@+/, '')}`}
                   </p>
                 </>
               )}
@@ -2434,22 +2448,22 @@ const UserProfileCard = ({
                 better no row than a wrong one. */}
             {provider === 'kick' && kickProfile && (
               <div className="glass-panel rounded-md px-3 py-2 space-y-1">
-                <ProviderStatRow label="Joined Kick" value={kickProfile.created_at ? formatDate(kickProfile.created_at) : null} />
-                <ProviderStatRow label="Following since" value={kickProfile.following_since ? formatDate(kickProfile.following_since) : null} />
+                <ProviderStatRow label={t('user-profile-card-joined-kick')} value={kickProfile.created_at ? formatDate(kickProfile.created_at, fmt) : null} />
+                <ProviderStatRow label={t('user-profile-card-following-since')} value={kickProfile.following_since ? formatDate(kickProfile.following_since, fmt) : null} />
                 <ProviderStatRow
-                  label="Subscribed"
-                  value={kickProfile.subscribed_for > 0 ? `${kickProfile.subscribed_for} month${kickProfile.subscribed_for === 1 ? '' : 's'}` : null}
+                  label={t('user-profile-card-subscribed')}
+                  value={kickProfile.subscribed_for > 0 ? t('user-profile-card-months', { count: kickProfile.subscribed_for }) : null}
                 />
                 <ProviderStatRow
-                  label="Followers"
-                  value={kickProfile.followers_count != null ? kickProfile.followers_count.toLocaleString() : null}
+                  label={t('user-profile-card-followers')}
+                  value={kickProfile.followers_count != null ? fmt.number(kickProfile.followers_count) : null}
                 />
-                {kickProfile.is_banned && <ProviderStatRow label="Status" value="Banned in this channel" />}
+                {kickProfile.is_banned && <ProviderStatRow label={t('user-profile-card-status')} value={t('user-profile-card-banned-here')} />}
               </div>
             )}
             {provider === 'youtube' && youtubeProfile && (
               <div className="glass-panel rounded-md px-3 py-2 space-y-1">
-                <ProviderStatRow label="Subscribers" value={youtubeProfile.subscriber_count ?? null} />
+                <ProviderStatRow label={t('user-profile-card-subscribers')} value={youtubeProfile.subscriber_count ?? null} />
               </div>
             )}
 
@@ -2463,7 +2477,7 @@ const UserProfileCard = ({
                   >
                     {b.image_url && <img src={b.image_url} alt="" className="w-3.5 h-3.5" />}
                     {b.text}
-                    {b.months ? ` · ${b.months}mo` : ''}
+                    {b.months ? ` ${t('user-profile-card-badge-months', { months: b.months })}` : ''}
                   </span>
                 ))}
               </div>
@@ -2482,13 +2496,10 @@ const UserProfileCard = ({
                 }}
                 className="glass-button w-full py-2 text-sm font-medium rounded-lg"
               >
-                Open on {providerLabel(provider)}
+                {t('user-profile-card-open-on', { provider: providerLabel(provider) })}
               </button>
             )}
 
-            {/* Relationship: a single compact stats panel + the sub/mod/vip pills.
-                Each row only renders if we have the data, so the panel grows
-                organically without empty cells. */}
             <div className="space-y-2">
               {(() => {
                 // The sub standing in this room, and its gift action, live on one
@@ -2522,50 +2533,52 @@ const UserProfileCard = ({
                       <div className="glass-panel rounded-md px-3 py-2 space-y-1">
                         {rows.joinDate && (
                           <div className="flex items-baseline justify-between gap-3 text-[11px]">
-                            <span className="text-textSecondary">Joined {providerLabel(provider)}</span>
+                            <span className="text-textSecondary">{t('user-profile-card-joined', { provider: providerLabel(provider) })}</span>
                             <span className="text-textPrimary font-medium tabular-nums">
-                              {formatDate(twitchProfile!.created_at)}
+                              {formatDate(twitchProfile!.created_at, fmt)}
                               <RelativeSuffix iso={twitchProfile!.created_at} show={showRelative} />
                             </span>
                           </div>
                         )}
                         {rows.followage && (ivrData!.following_since || ivrData!.status_hidden) ? (
                           <div className="flex items-baseline justify-between gap-3 text-[11px]">
-                            <span className="text-textSecondary">Following since</span>
+                            <span className="text-textSecondary">{t('user-profile-card-following-since')}</span>
                             {ivrData!.status_hidden ? (
-                              <span className="text-textSecondary italic">Hidden</span>
+                              <span className="text-textSecondary italic">{t('user-profile-card-hidden')}</span>
                             ) : (
                               <span className="text-textPrimary font-medium tabular-nums">
-                                {formatDate(ivrData!.following_since!)}
+                                {formatDate(ivrData!.following_since!, fmt)}
                                 <RelativeSuffix iso={ivrData!.following_since!} show={showRelative} />
                               </span>
                             )}
                           </div>
                         ) : rows.followage && (
                           <div className="flex items-baseline justify-between gap-3 text-[11px]">
-                            <span className="text-textSecondary">Following</span>
-                            <span className="text-textSecondary italic">Not following</span>
+                            <span className="text-textSecondary">{t('user-profile-card-following')}</span>
+                            <span className="text-textSecondary italic">{t('user-profile-card-not-following')}</span>
                           </div>
                         )}
                         {rows.followsCount && (
                           <div className="flex items-baseline justify-between gap-3 text-[11px]">
-                            <span className="text-textSecondary">Follows</span>
-                            <span className="text-textPrimary font-medium tabular-nums">{ivrData!.follows_count!.toLocaleString()} channels</span>
+                            <span className="text-textSecondary">{t('user-profile-card-follows')}</span>
+                            <span className="text-textPrimary font-medium tabular-nums">
+                              {t('user-profile-card-follows-channels', { count: ivrData!.follows_count!, shown: fmt.number(ivrData!.follows_count!) })}
+                            </span>
                           </div>
                         )}
                         {rows.chatterCount && (
-                          <Tooltip content="People currently in this user's own chat" side="top">
+                          <Tooltip content={t('user-profile-card-chatters-tip')} side="top">
                             <div className="flex items-baseline justify-between gap-3 text-[11px] cursor-default">
-                              <span className="text-textSecondary">Chatters</span>
-                              <span className="text-textPrimary font-medium tabular-nums">{ivrData!.chatter_count!.toLocaleString()}</span>
+                              <span className="text-textSecondary">{t('user-profile-card-chatters')}</span>
+                              <span className="text-textPrimary font-medium tabular-nums">{fmt.number(ivrData!.chatter_count!)}</span>
                             </div>
                           </Tooltip>
                         )}
                         {rows.lastLive && (
-                          <Tooltip content={ivrData!.last_broadcast_title ?? formatDate(ivrData!.last_broadcast_at!)} side="top">
+                          <Tooltip content={ivrData!.last_broadcast_title ?? formatDate(ivrData!.last_broadcast_at!, fmt)} side="top">
                             <div className="flex items-baseline justify-between gap-3 text-[11px] cursor-default">
-                              <span className="text-textSecondary">Last live</span>
-                              <span className="text-textPrimary font-medium tabular-nums">{formatRelative(ivrData!.last_broadcast_at!)}</span>
+                              <span className="text-textSecondary">{t('user-profile-card-last-live')}</span>
+                              <span className="text-textPrimary font-medium tabular-nums">{formatRelative(ivrData!.last_broadcast_at!, fmt)}</span>
                             </div>
                           </Tooltip>
                         )}
@@ -2583,9 +2596,9 @@ const UserProfileCard = ({
                     {cardPrefs?.show_notes !== false && (
                       <div className="glass-tile px-2.5 py-2">
                         <div className="mb-1 flex items-center justify-between">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-textSecondary">Private note</span>
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-textSecondary">{t('user-profile-card-note')}</span>
                           <span className="text-[10px] text-textSecondary/70">
-                            {noteSaved === 'saving' ? 'Saving…' : noteSaved === 'saved' ? 'Saved' : note ? 'Only you see this' : ''}
+                            {noteSaved === 'saving' ? t('user-profile-card-note-saving') : noteSaved === 'saved' ? t('common-saved') : note ? t('user-profile-card-note-private') : ''}
                           </span>
                         </div>
                         <textarea
@@ -2594,7 +2607,7 @@ const UserProfileCard = ({
                           onBlur={() => void saveNote()}
                           onClick={(e) => e.stopPropagation()}
                           rows={note.length > 60 ? 3 : 1}
-                          placeholder="Add a note about this person…"
+                          placeholder={t('user-profile-card-note-placeholder')}
                           className="glass-input w-full resize-none px-2.5 py-1.5 text-xs leading-snug text-textPrimary placeholder-textSecondary/60 focus:outline-none"
                           spellCheck={false}
                         />
@@ -2604,22 +2617,22 @@ const UserProfileCard = ({
                       <div className="flex flex-wrap gap-1.5">
                         {ivrData?.is_mod && (
                           <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-success/10 border border-success/20 text-[11px] text-success">
-                            <span className="font-semibold">Moderator</span>
+                            <span className="font-semibold">{t('user-profile-card-moderator')}</span>
                             {ivrData.mod_since && (
                               <span className="text-success/70">
-                                since {formatIVRDate(ivrData.mod_since)}
-                                {showRelative && ` (${formatRelative(ivrData.mod_since)})`}
+                                {t('user-profile-card-since', { date: formatIVRDate(ivrData.mod_since, t, fmt) })}
+                                {showRelative && ` (${formatRelative(ivrData.mod_since, fmt)})`}
                               </span>
                             )}
                           </span>
                         )}
                         {ivrData?.is_vip && (
                           <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-highlight-pink/10 border border-highlight-pink/20 text-[11px] text-highlight-pink">
-                            <span className="font-semibold">VIP</span>
+                            <span className="font-semibold">{t('user-profile-card-vip')}</span>
                             {ivrData.vip_since && (
                               <span className="text-pink-300/70">
-                                since {formatIVRDate(ivrData.vip_since)}
-                                {showRelative && ` (${formatRelative(ivrData.vip_since)})`}
+                                {t('user-profile-card-since', { date: formatIVRDate(ivrData.vip_since, t, fmt) })}
+                                {showRelative && ` (${formatRelative(ivrData.vip_since, fmt)})`}
                               </span>
                             )}
                           </span>
@@ -2647,7 +2660,7 @@ const UserProfileCard = ({
                 userId={overrideKey(userId, provider || 'twitch')}
                 username={username}
                 displayName={displayName}
-                twitchColor={color}
+                twitchColor={effectiveColor}
               />
             )}
 
@@ -2675,13 +2688,13 @@ const UserProfileCard = ({
               <div className="pt-3 border-t border-error/20">
                 <div className="flex items-center gap-1.5 mb-2.5">
                   <svg className="w-3.5 h-3.5 text-error" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-                  <span className="text-[10px] uppercase font-bold text-error tracking-wider">Moderator Actions</span>
+                  <span className="text-[10px] uppercase font-bold text-error tracking-wider">{t('user-profile-card-mod-actions')}</span>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   {([
-                    { label: 'Timeout', kind: 'timeout', title: 'Time out (YouTube sets the length)' },
-                    { label: 'Hide', kind: 'ban', title: 'Hide this user from chat permanently' },
-                    { label: 'Unhide', kind: 'unban', title: 'Let this user back into chat' },
+                    { label: t('user-profile-card-yt-timeout'), kind: 'timeout', title: t('user-profile-card-yt-timeout-tip') },
+                    { label: t('common-hide'), kind: 'ban', title: t('user-profile-card-yt-hide-tip') },
+                    { label: t('user-profile-card-yt-unhide'), kind: 'unban', title: t('user-profile-card-yt-unhide-tip') },
                   ] as const).map((action) => (
                     <Tooltip key={action.label} content={action.title} side="top">
                       <button
@@ -2712,7 +2725,7 @@ const UserProfileCard = ({
                             : 'hover:bg-warning/20 hover:border-warning/30'
                         }`}
                       >
-                        {providerBanArmed && action.kind === 'ban' ? 'Press again to hide' : action.label}
+                        {providerBanArmed && action.kind === 'ban' ? t('user-profile-card-yt-hide-armed') : action.label}
                       </button>
                     </Tooltip>
                   ))}
@@ -2728,14 +2741,14 @@ const UserProfileCard = ({
               <div className="pt-3 border-t border-error/20">
                 <div className="flex items-center gap-1.5 mb-2.5">
                   <svg className="w-3.5 h-3.5 text-error" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-                  <span className="text-[10px] uppercase font-bold text-error tracking-wider">Moderator Actions</span>
+                  <span className="text-[10px] uppercase font-bold text-error tracking-wider">{t('user-profile-card-mod-actions')}</span>
                 </div>
                 <div className="grid grid-cols-4 gap-2">
                   {([
-                    { label: '10m', minutes: 10, title: 'Time out for 10 minutes', danger: false },
-                    { label: '24h', minutes: 1440, title: 'Time out for 24 hours', danger: false },
-                    { label: 'Ban', minutes: null, title: 'Ban permanently', danger: true },
-                    { label: 'Unban', minutes: undefined, title: 'Remove a ban or timeout', danger: false },
+                    { label: '10m', minutes: 10, title: t('user-profile-card-kick-timeout-10m'), danger: false },
+                    { label: '24h', minutes: 1440, title: t('user-profile-card-kick-timeout-24h'), danger: false },
+                    { label: t('user-profile-card-kick-ban'), minutes: null, title: t('user-profile-card-kick-ban-tip'), danger: true },
+                    { label: t('user-profile-card-kick-unban'), minutes: undefined, title: t('user-profile-card-kick-unban-tip'), danger: false },
                   ] as const).map((action) => (
                     <Tooltip key={action.label} content={action.title} side="top">
                       <button
@@ -2766,7 +2779,7 @@ const UserProfileCard = ({
                             : 'hover:bg-warning/20 hover:border-warning/30'
                         }`}
                       >
-                        {providerBanArmed && action.danger ? 'Press again to ban' : action.label}
+                        {providerBanArmed && action.danger ? t('user-profile-card-kick-ban-armed') : action.label}
                       </button>
                     </Tooltip>
                   ))}
@@ -2788,8 +2801,8 @@ const UserProfileCard = ({
                 blockedNote={
                   blockedTarget
                     ? targetIsBroadcaster
-                      ? "This is the channel's owner, so there's nothing to action here."
-                      : 'Twitch does not let one moderator action another. Only the broadcaster can.'
+                      ? t('user-profile-card-blocked-owner')
+                      : t('user-profile-card-blocked-mod')
                     : null
                 }
                 onPreFillCommand={onPreFillCommand}
@@ -2800,20 +2813,20 @@ const UserProfileCard = ({
                   viewerIsBroadcaster && !targetIsBroadcaster ? (
                     <div className="mt-2 grid grid-cols-2 gap-2">
                       <RoleActionButton
-                        label={targetIsModerator ? 'Unmod' : 'Mod'}
-                        tooltip={targetIsModerator ? `Remove ${login} as a moderator` : `Make ${login} a moderator`}
+                        label={targetIsModerator ? t('user-profile-card-unmod') : t('user-profile-card-mod')}
+                        tooltip={targetIsModerator ? t('user-profile-card-unmod-tip', { name: login }) : t('user-profile-card-mod-tip', { name: login })}
                         command={targetIsModerator ? 'remove_channel_moderator' : 'add_channel_moderator'}
                         broadcasterId={broadcasterId}
                         userId={userId}
-                        successText={targetIsModerator ? `Removed ${login} as moderator` : `${login} is now a moderator`}
+                        successText={targetIsModerator ? t('user-profile-card-unmod-done', { name: login }) : t('user-profile-card-mod-done', { name: login })}
                       />
                       <RoleActionButton
-                        label={ivrData?.is_vip ? 'Remove VIP' : 'VIP'}
-                        tooltip={ivrData?.is_vip ? `Remove VIP from ${login}` : `Give ${login} VIP`}
+                        label={ivrData?.is_vip ? t('user-profile-card-unvip') : t('user-profile-card-vip')}
+                        tooltip={ivrData?.is_vip ? t('user-profile-card-unvip-tip', { name: login }) : t('user-profile-card-vip-tip', { name: login })}
                         command={ivrData?.is_vip ? 'remove_channel_vip' : 'add_channel_vip'}
                         broadcasterId={broadcasterId}
                         userId={userId}
-                        successText={ivrData?.is_vip ? `Removed VIP from ${login}` : `${login} is now a VIP`}
+                        successText={ivrData?.is_vip ? t('user-profile-card-unvip-done', { name: login }) : t('user-profile-card-vip-done', { name: login })}
                       />
                     </div>
                   ) : null
@@ -2833,6 +2846,7 @@ const UserProfileCard = ({
               </AnimatePresence>
             </div>
           </motion.div>
+          </div>
         </div>
       </div>
     </>

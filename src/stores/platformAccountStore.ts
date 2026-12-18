@@ -5,16 +5,10 @@ import { useAppStore } from './AppStore';
 import { useFollowsStore } from './followsStore';
 import { Logger } from '../utils/logger';
 import { useAccountRosterStore, type AccountRoster, type RosterAccount } from './accountRosterStore';
+import { t as translate } from '../i18n';
 
 /**
  * Connection state for the platforms that have an account you can connect.
- *
- * This replaces six separate `setInterval(check, 5000)` effects — two in
- * ChatWidget (once per Kick/YouTube pane), two in BlendedChatPane, two in
- * ConnectionsSettings. Every one of them polled `kick_is_connected` /
- * `youtube_is_connected`, which are pure in-memory reads: they answer "do we hold
- * a token", never "does it still work". So they burned an IPC round trip each,
- * per pane, forever, and could not detect the one thing worth detecting.
  *
  * There are NO intervals here. Connection state changes for exactly four reasons,
  * and all four are observable:
@@ -34,8 +28,6 @@ import { useAccountRosterStore, type AccountRoster, type RosterAccount } from '.
 export interface PlatformAccountState {
   connected: boolean;
   name: string | null;
-  /** The signed-in account's own picture, so Accounts can show WHO is connected
-   *  and not merely THAT something is. */
   avatarUrl: string | null;
   /** The id this platform's chat stamps on the account's messages. Null until it
    *  resolves, and permanently null for a YouTube account with no channel. */
@@ -50,9 +42,7 @@ export interface PlatformAccountState {
    *  roster answers it is false, so nothing for a platform the build cannot
    *  watch ever shows on a phone. */
   canWatch: boolean;
-  /** A connect/disconnect is in flight. Blocks a second one. */
   busy: boolean;
-  /** What the connect flow is doing right now, shown instead of the subtitle. */
   step: string | null;
 }
 
@@ -62,14 +52,10 @@ interface PlatformAccountStore {
   /** Signed in only to play age-restricted LIVEs; TikTok chat stays read-only
    *  whether or not this is connected. */
   tiktok: PlatformAccountState;
-  /** Re-read connection state from the backend for every platform. */
   refresh: () => Promise<void>;
-  /** Apply a roster Rust pushed on `account-roster-changed`. */
   applyRoster: (roster: AccountRoster) => void;
-  /** The one connect action for a platform. */
   connect: (provider: PlatformId) => Promise<void>;
   disconnect: (provider: PlatformId) => Promise<void>;
-  /** Re-read YouTube subscriptions without reconnecting. */
   resyncYoutube: () => Promise<void>;
 }
 
@@ -85,27 +71,19 @@ const IDLE: PlatformAccountState = {
   step: null,
 };
 
-/** How long a terminal step message stays up before the row returns to normal. */
 const STEP_CLEAR_MS = 6000;
-/** Progress messages, as opposed to outcome messages. Only these get cleared when
- *  the flow finishes — an outcome ("Sign-in was not completed") owns its own
- *  lifetime and must not be wiped the instant it appears. */
-const PROGRESS_STEPS = ['Waiting for you to sign in…', 'Getting your channels…'];
 
 /**
  * What to tell the user when a connect did not finish.
  *
  * Prefers the backend's OWN sentence. It is the only thing that knows which step
- * failed, and the flat "Sign-in was not completed" this replaced described every
- * outcome identically, including the one where the sign-in window never opened,
- * which is indistinguishable from a dead button. Anything that does not read as
- * a sentence for a person falls back to the generic line rather than putting an
- * error code on screen.
+ * failed. Anything that does not read as a sentence for a person falls back to
+ * the generic line rather than putting an error code on screen.
  */
 const signInReason = (e: unknown): string => {
   const raw = String((e as { message?: string } | null)?.message ?? e).trim();
-  if (!raw || raw === 'undefined' || raw.length > 160) return 'Sign-in was not completed';
-  if (/cancel/i.test(raw)) return 'Sign-in was cancelled';
+  if (!raw || raw === 'undefined' || raw.length > 160) return translate('platform-account-store-signin-incomplete');
+  if (/cancel/i.test(raw)) return translate('platform-account-store-signin-cancelled');
   return raw.charAt(0).toUpperCase() + raw.slice(1);
 };
 
@@ -113,7 +91,6 @@ export const usePlatformAccountStore = create<PlatformAccountStore>((set, get) =
   const patch = (provider: PlatformId, next: Partial<PlatformAccountState>) =>
     set((s) => ({ [provider]: { ...s[provider], ...next } }) as Partial<PlatformAccountStore>);
 
-  /** Show a message, then clear it — but only if nothing else has changed it. */
   const transientStep = (provider: PlatformId, message: string) => {
     patch(provider, { step: message });
     setTimeout(() => {
@@ -125,7 +102,6 @@ export const usePlatformAccountStore = create<PlatformAccountStore>((set, get) =
   // connected (so member cosmetics follow into those chats) is Rust's, on every
   // roster it builds (services/linked_accounts.rs).
 
-  /** Take one platform's row from the roster Rust built. */
   const applyRow = (provider: PlatformId, row: RosterAccount | undefined) => {
     if (!row) return;
     const connected = row.status === 'connected';
@@ -156,8 +132,6 @@ export const usePlatformAccountStore = create<PlatformAccountStore>((set, get) =
     });
   };
 
-  /** The roster carries every platform at once, so one read serves all three
-   *  rows and the title bar alike. */
   const applyRoster = (roster: AccountRoster) => {
     useAccountRosterStore.getState().setRoster(roster);
     for (const provider of ['kick', 'youtube', 'tiktok'] as const) {
@@ -174,8 +148,6 @@ export const usePlatformAccountStore = create<PlatformAccountStore>((set, get) =
     }
   };
 
-  /** Kept by name for the connect/disconnect flows; the roster answers for
-   *  every platform in one read, so there is nothing per-provider left to ask. */
   const refreshOne = (_provider: PlatformId) => refreshAll();
 
   return {
@@ -188,10 +160,9 @@ export const usePlatformAccountStore = create<PlatformAccountStore>((set, get) =
 
     connect: async (provider) => {
       if (get()[provider].busy || !get()[provider].canSignIn) return;
-      patch(provider, { busy: true, step: 'Waiting for you to sign in…' });
-      // Set when the flow already said why it did not finish, so the check
-      // after the roster read never says it a second time.
+      patch(provider, { busy: true, step: translate('platform-account-store-waiting-sign-in') });
       let reported = false;
+      let hasOutcomeStep = false;
       try {
         if (provider === 'kick') {
           // ONE window takes consent and then promotes the login into a kick.com
@@ -200,27 +171,26 @@ export const usePlatformAccountStore = create<PlatformAccountStore>((set, get) =
           // rather than inferred from this call succeeding.
           await useFollowsStore.getState().syncKick(true);
         } else if (provider === 'tiktok') {
-          // The sign-in IS the whole connection: there is no follow list to read.
           await platformAccounts.beginTiktokSession();
         } else {
           // Two calls, one action: the sign-in only makes the channels READABLE,
           // so without the second the Following tab stays empty and connecting
           // looks like it did nothing.
           await platformAccounts.beginYoutubeSession();
-          patch(provider, { step: 'Getting your channels…' });
+          patch(provider, { step: translate('platform-account-store-getting-channels') });
           try {
             await useFollowsStore.getState().syncYouTube();
           } catch (e) {
             // Reading the channels failing does not un-sign-you-in, so it is
             // reported on its own rather than failing the whole connection.
             Logger.warn('[platform] youtube channels could not be read:', e);
-            transientStep(provider, 'Signed in, but no channels came back');
+            hasOutcomeStep = true;
+            transientStep(provider, translate('platform-account-store-no-channels'));
           }
         }
         // Clear only if we're still showing progress; an outcome message set by
         // the inner catch above must survive to be read.
-        const step = get()[provider].step;
-        if (step && PROGRESS_STEPS.includes(step)) patch(provider, { step: null });
+        if (!hasOutcomeStep) patch(provider, { step: null });
       } catch (e) {
         Logger.warn(`[platform] ${provider} sign-in failed:`, e);
         const reason = signInReason(e);
@@ -237,7 +207,7 @@ export const usePlatformAccountStore = create<PlatformAccountStore>((set, get) =
       // returns without error, yet holds no token, so the row would fall back
       // to "Not signed in" with nothing said about why.
       if (provider === 'kick' && !reported && !get().kick.connected) {
-        const reason = 'Sign-in was not completed';
+        const reason = translate('platform-account-store-signin-incomplete');
         transientStep(provider, reason);
         useAppStore.getState().addToast(reason, 'error');
       }
@@ -259,21 +229,19 @@ export const usePlatformAccountStore = create<PlatformAccountStore>((set, get) =
       } catch (e) {
         Logger.warn(`[platform] ${provider} disconnect failed:`, e);
       }
-      // The backend clears its own imported follows and emits
-      // `platform-account-changed`; re-read rather than assuming.
       await Promise.all([refreshOne(provider), useFollowsStore.getState().hydrate()]);
       patch(provider, { busy: false, step: null });
     },
 
     resyncYoutube: async () => {
       if (get().youtube.busy) return;
-      patch('youtube', { busy: true, step: 'Checking your channels…' });
+      patch('youtube', { busy: true, step: translate('platform-account-store-checking-channels') });
       try {
         const { imported } = await useFollowsStore.getState().syncYouTube();
-        transientStep('youtube', `${imported} channel${imported === 1 ? '' : 's'}`);
+        transientStep('youtube', translate('platform-account-store-channels-imported', { count: imported }));
       } catch (e) {
         Logger.warn('[platform] youtube resync failed:', e);
-        transientStep('youtube', 'Could not read your channels');
+        transientStep('youtube', translate('platform-account-store-channels-failed'));
       }
       patch('youtube', { busy: false });
     },

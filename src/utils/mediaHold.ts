@@ -1,22 +1,13 @@
-// One media hold (D22).
-//
-// While a clip plays in the clip modal, the clip editor is open in the main window, or the Recap
-// story's thank-you video plays, the watched stream and every MultiNook tile stay quiet. Every
-// player reads the hold from here, mutes while it is on, and gets the viewer's own mute back when
-// it ends. A hold is never the viewer's choice, so nothing it does is saved as one: not the solo
-// player's `video_player.muted` setting, not a tile's `muted` or `heldMuted`.
-//
-// The hold has no state of its own. It is computed from the stores that own each part: the clip
-// modal (AppStore `clipModal`), the clip editor (`useClipSessionStore`) and the Recap story's
-// `recapAudioHeld` (AppStore; cleared by `closeRecapStory`, by the story's own effect cleanup and
-// by its ErrorBoundary closing the story), so it can never outlive what set it.
+// One media hold (D22): while a clip plays, the clip editor is open in the main window, or the
+// Recap thank-you video plays, the watched stream and every MultiNook tile stay quiet. A hold is
+// never the viewer's choice, so nothing it does is saved as a mute. It is computed from the stores
+// that own each part, so it can never outlive what set it.
 
 import { useAppStore } from '../stores/AppStore';
 import { useClipSessionStore } from '../stores/clipSessionStore';
 import { isMainWindow } from './platform';
 import type { MultiNookSlot } from '../types';
 
-/** The AppStore fields the hold reads. */
 interface AppHoldFields {
   clipModal: { shareOnly?: boolean } | null;
   recapAudioHeld: boolean;
@@ -38,7 +29,6 @@ export function isMediaHeld(): boolean {
   return appHolds(useAppStore.getState()) || (editorOpen(useClipSessionStore.getState()) && isMainWindow());
 }
 
-/** `isMediaHeld()` for render: the component re-renders when the hold turns on or off. */
 export function useMediaHeld(): boolean {
   const app = useAppStore(appHolds);
   const editor = useClipSessionStore(editorOpen);
@@ -60,7 +50,6 @@ export function soloStartMuted(savedMuted: boolean): boolean {
   return true;
 }
 
-/** The solo player muted its element for a hold. */
 export function noteSoloHoldMute(): void {
   soloHoldMuted = true;
 }
@@ -73,31 +62,41 @@ export function releaseSoloHoldMute(): boolean | null {
   return useAppStore.getState().settings.video_player.muted;
 }
 
-/** Saves the solo player's volume and mute (every player path's `volumechange`). While a hold is
- *  on, or the hold's mute is still on the element, the viewer's saved mute stays as it is; the
- *  volume is saved either way. */
-export function persistPlayerVolume(volume: number, muted: boolean): void {
+const OWN_ECHO_WINDOW_MS = 2000;
+const recentPersistedMutes: { muted: boolean; at: number }[] = [];
+
+/** True when a saved mute arriving through settings is the echo of one this player just wrote.
+ *  The echo is older than the viewer's latest wheel or click, so applying it would undo that. */
+export function isOwnMuteEcho(settingsMuted: boolean, now = Date.now()): boolean {
+  return recentPersistedMutes.some((p) => p.muted === settingsMuted && now - p.at <= OWN_ECHO_WINDOW_MS);
+}
+
+/** Saves the solo player's mute state (every player path's `volumechange`).
+ *  `settings.video_player.volume` is the user's configured Start volume
+ *  (Settings > Player > Playback) and must NOT be overwritten by mid-stream
+ *  volume adjustments (SN-900). While a hold is on, or the hold's mute is still
+ *  on the element, the viewer's saved mute stays as it is. */
+export function persistPlayerVolume(_volume: number, muted: boolean): void {
   const { settings, updateSettings } = useAppStore.getState();
   const current = settings.video_player;
   const keepMuted = soloHoldMuted || isMediaHeld() ? current.muted : muted;
-  if (current.volume !== volume || current.muted !== keepMuted) {
-    updateSettings({ ...settings, video_player: { ...current, volume, muted: keepMuted } });
+  recentPersistedMutes.push({ muted: keepMuted, at: Date.now() });
+  if (recentPersistedMutes.length > 8) recentPersistedMutes.shift();
+  if (current.muted !== keepMuted) {
+    updateSettings({ ...settings, video_player: { ...current, muted: keepMuted } });
   }
 }
 
-/** A MultiNook tile player's `volumechange`, read from the player when the event arrives. */
 export interface TileVolumeEvent {
   volume: number;
   muted: boolean;
 }
 
-/** What the tile knows when its `volumechange` arrives. */
 export interface TileVolumeState {
   /** `isMediaHeld()` when the event arrives, never a value captured earlier. */
   held: boolean;
   /** The tile's slot, fresh from the store; undefined once the tile is gone. */
   slot: Pick<MultiNookSlot, 'isMinimized'> | undefined;
-  /** The toolbar's mute-all. */
   isAllMuted: boolean;
   /** The last mute the tile's hook applied to the player (`appliedMutedRef`). */
   appliedMuted: boolean;
@@ -105,7 +104,6 @@ export interface TileVolumeState {
 
 /** What to save. The hook applies it in this order: `appliedMuted`, `liftAllMuted`, `patch`. */
 export interface TileVolumeSync {
-  /** Slot fields to save, or null to save nothing. */
   patch: Partial<MultiNookSlot> | null;
   /** A hands-on unmute while mute-all is on: lift mute-all. */
   liftAllMuted: boolean;
@@ -113,7 +111,6 @@ export interface TileVolumeSync {
   appliedMuted: boolean;
 }
 
-/** Saves a tile's `volumechange` as the viewer's only when it was theirs. */
 export function syncTileVolume(event: TileVolumeEvent, state: TileVolumeState): TileVolumeSync {
   const nothing: TileVolumeSync = { patch: null, liftAllMuted: false, appliedMuted: state.appliedMuted };
   // A hold mutes the tile on its own account: nothing it causes is saved.

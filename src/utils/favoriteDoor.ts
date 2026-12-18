@@ -10,6 +10,7 @@ import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { TwitchStream } from '../types';
 import { ensureHomeSnapshotSync, useAppStore, type AppState } from '../stores/AppStore';
+import { t as translate } from '../i18n';
 import { Logger } from './logger';
 import { streamProvider } from './streamProvider';
 import {
@@ -23,8 +24,6 @@ import {
 
 export { favoriteKeyOf, RUST_ONLY_KEYS } from './favoriteLabel';
 export type { FavoriteAnswer, FavoriteRef } from './favoriteLabel';
-
-const UNNAMED = "Couldn't work out which channel this is";
 
 let chain: Promise<unknown> = Promise.resolve();
 const seqs = new Map<string, number>();
@@ -47,7 +46,6 @@ function labelStateOf(s: AppState): FavoriteLabelState {
   };
 }
 
-/** The row's fields, as the door takes them. */
 export function favoriteRefOf(
   stream: Pick<TwitchStream, 'provider' | 'user_id' | 'user_login' | 'user_name' | 'profile_image_url'>,
 ): FavoriteRef {
@@ -67,7 +65,6 @@ export function isFavoriteNow(ref: FavoriteRef): boolean {
   return labelFavorite(ref, labelStateOf(useAppStore.getState()));
 }
 
-/** The label, re-rendering when it changes. */
 export function useIsFavorite(ref: FavoriteRef | null): boolean {
   useEffect(() => ensureFollowingLoaded(), []);
   return useAppStore((s) => (ref ? labelFavorite(ref, labelStateOf(s)) : false));
@@ -117,7 +114,7 @@ export function setFavoriteChannel(ref: FavoriteRef, on: boolean): Promise<boole
 function settle(key: string, seq: number, wanted: boolean, answer: FavoriteAnswer | null, failed: boolean): void {
   const held = useAppStore.getState().favoritePending[key];
   if (!held || held.seq !== seq) return;
-  if (!answer && !failed) useAppStore.getState().addToast(UNNAMED, 'error');
+  if (!answer && !failed) useAppStore.getState().addToast(translate('favorite-door-unnamed'), 'error');
   useAppStore.setState((s) => {
     const pending = { ...s.favoritePending };
     const alias = { ...s.favoriteAlias };
@@ -143,7 +140,6 @@ function settle(key: string, seq: number, wanted: boolean, answer: FavoriteAnswe
   });
 }
 
-/** Tests only: forget the chain and counters between cases. */
 export function resetFavoriteDoorForTests(): void {
   chain = Promise.resolve();
   seqs.clear();

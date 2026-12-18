@@ -1,10 +1,7 @@
 // Live feed for the builder preview. Connects one or more real sources across
-// ANY provider through the app's own chat pipeline (ref-counted
-// chatConnectionStore → Rust IRC / provider adapters) and MERGES them into one
-// feed, exactly like MultiChat — inside the app all providers connect (the
-// hosted OBS page is the only thing that needs the later backend). Cosmetics
-// resolve the same way the real chat row does; everything renders through the
-// SAME twin renderer the OBS overlay uses.
+// any provider through the app's own chat pipeline and merges them into one
+// feed, like MultiChat. Everything renders through the same twin renderer the
+// OBS overlay uses.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -36,9 +33,11 @@ import type { BackendChatMessage } from '../../services/twitchChat';
 import type { ProviderId } from '../../types/providers';
 import { OverlayChat } from './OverlayChat';
 import { createSourceHolds } from './liveSourceHolds';
-import { badgeRoomOf, isSystemRow, overlayTwitchBadges, systemRowForOverlay, type RoomRoleArt } from './liveOverlayRows';
+import { badgeRoomOf, isSystemRow, moderatedIds, overlayTwitchBadges, systemRowForOverlay, type RoomRoleArt } from './liveOverlayRows';
 import type { OverlayMessage, OverlayAtmosphere } from './sampleMessages';
 import type { OverlayStyle } from './overlayConfig';
+import { useT } from '../../i18n';
+import { useFormat } from '../../i18n/format';
 
 // Map the app's full Atmosphere → the portable overlay subset. The overlay skips
 // the rare CS2 'cologne-chrome' render kind (no MajorCologneChrome on a broadcast).
@@ -70,6 +69,16 @@ export const fillNookStillAtmospheres = (
     }
     return { ...message, atmosphere: { ...message.atmosphere, image: stillUrl } };
   });
+
+const ARRIVALS_KEPT = 2000;
+
+/** Forgets the arrival order of rows no source holds any more. Swept only once
+ *  the gone ones outnumber the rows held, so a big feed never sweeps per flush. */
+export function dropGoneArrivals(arrivals: Map<string, number>, rows: ReadonlyArray<{ m: { id: string } }>): void {
+  if (arrivals.size <= ARRIVALS_KEPT || arrivals.size <= rows.length * 2) return;
+  const held = new Set(rows.map((r) => r.m.id));
+  for (const id of arrivals.keys()) if (!held.has(id)) arrivals.delete(id);
+}
 
 export interface LiveSource { provider: ProviderId; channel: string; }
 
@@ -177,6 +186,8 @@ function adapt(
 }
 
 export const LiveOverlayFeed = ({ sources, style, superSample = 1 }: { sources: LiveSource[]; style: OverlayStyle; superSample?: number }) => {
+  const t = useT();
+  const fmt = useFormat();
   const usersMap = useChatUserStore((s) => s.users);
   const revision = useChatConnectionStore((s) => s.revision);
   // Members' StreamNook badges resolve from the cosmetics registry, which can
@@ -188,7 +199,6 @@ export const LiveOverlayFeed = ({ sources, style, superSample = 1 }: { sources: 
   const customRoleArt = style.ffzCustomRoleBadges === true;
   const [roleArt, setRoleArt] = useState<ReadonlyMap<string, RoomRoleArt | null>>(() => new Map());
   const roleArtAskedRef = useRef<Set<string>>(new Set());
-  const registeredRef = useRef<Set<string>>(new Set());
   const badgeInitRef = useRef<Set<string>>(new Set());
   const sharedBadgeRoomsRef = useRef<Set<string>>(new Set());
   const [badgeRoomsLoaded, setBadgeRoomsLoaded] = useState(0);
@@ -245,7 +255,7 @@ export const LiveOverlayFeed = ({ sources, style, superSample = 1 }: { sources: 
   // avatar ride the message), so they need no registration.
   useEffect(() => {
     void revision;
-    const addUser = useChatUserStore.getState().addUser;
+    const { addUser, users } = useChatUserStore.getState();
     for (const s of valid) {
       const key = sliceKeyFor(s.provider, s.channel);
       const slice = useChatConnectionStore.getState().channels.get(key);
@@ -272,8 +282,7 @@ export const LiveOverlayFeed = ({ sources, style, superSample = 1 }: { sources: 
             .then((art) => setRoleArt((prev) => new Map(prev).set(roomId, art ?? null)))
             .catch(() => roleArtAskedRef.current.delete(roomId));
         }
-        if (m.user_id && !registeredRef.current.has(m.user_id)) {
-          registeredRef.current.add(m.user_id);
+        if (m.user_id && !users.has(m.user_id)) {
           addUser({ userId: m.user_id, username: m.username, displayName: m.display_name || m.username, color: m.color || '#9147ff' });
         }
       }
@@ -288,10 +297,11 @@ export const LiveOverlayFeed = ({ sources, style, superSample = 1 }: { sources: 
       customRoleArt ? (roomId ? roleArt.get(roomId) ?? null : null) : undefined;
     const order = orderRef.current;
     const now = Date.now();
-    const rows: { m: BackendChatMessage; seq: number; provider: ProviderId; roomId: string | null }[] = [];
+    const rows: { m: BackendChatMessage; seq: number; provider: ProviderId; roomId: string | null; retracted: boolean }[] = [];
     for (const s of valid) {
       const slice = useChatConnectionStore.getState().channels.get(sliceKeyFor(s.provider, s.channel));
       if (!slice) continue;
+      const removed = moderatedIds(slice);
       // The source's broadcaster id, for a row that arrives without its own.
       const roomId = s.provider === 'twitch' ? (twitchIdCache.get(s.channel.toLowerCase()) ?? null) : null;
       for (const raw of slice.messages) {
@@ -316,9 +326,10 @@ export const LiveOverlayFeed = ({ sources, style, superSample = 1 }: { sources: 
           }
           order.map.set(m.id, seq);
         }
-        rows.push({ m, seq, provider: s.provider, roomId });
+        rows.push({ m, seq, provider: s.provider, roomId, retracted: removed.has(m.id) });
       }
     }
+    dropGoneArrivals(order.map, rows);
     rows.sort((a, b) => a.seq - b.seq);
     const out: Array<{ message: OverlayMessage; atm: Atmosphere | null | undefined }> = [];
     let needsStill = false;
@@ -328,7 +339,8 @@ export const LiveOverlayFeed = ({ sources, style, superSample = 1 }: { sources: 
         if (row) out.push({ message: row, atm: null });
         continue;
       }
-      const message = adapt(r.m, usersMap, roleArtFor, r.roomId);
+      const adapted = adapt(r.m, usersMap, roleArtFor, r.roomId);
+      const message = r.retracted ? { ...adapted, retracted: true } : adapted;
       const provider = r.m.provider ?? 'twitch';
       const cosmeticsKey = r.m.user_id ? (provider === 'twitch' ? r.m.user_id : `${provider}:${r.m.user_id}`) : undefined;
       const user = cosmeticsKey ? usersMap.get(cosmeticsKey) : undefined;
@@ -348,9 +360,11 @@ export const LiveOverlayFeed = ({ sources, style, superSample = 1 }: { sources: 
 
   const anyConnected = valid.some((s) => useChatConnectionStore.getState().channels.get(sliceKeyFor(s.provider, s.channel))?.isConnected);
   const status = valid.length === 0
-    ? 'Add a source to see live chat.'
+    ? t('live-overlay-feed-add-source')
     : overlayMessages.length === 0
-      ? (anyConnected ? 'Connected — waiting for messages…' : `Connecting to ${valid.map((s) => s.channel).join(', ')}…`)
+      ? (anyConnected
+          ? t('live-overlay-feed-waiting')
+          : t('live-overlay-feed-connecting', { channels: fmt.list(valid.map((s) => s.channel)) }))
       : null;
 
   return (

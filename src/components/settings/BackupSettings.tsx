@@ -3,8 +3,8 @@ import { FolderOpen, Download, Upload, type LucideIcon } from 'lucide-react';
 import { useAppStore } from '../../stores/AppStore';
 import { SettingsSection, SettingsRow } from './_primitives';
 import { Logger } from '../../utils/logger';
+import { useT } from '../../i18n';
 
-// Local YYYY-MM-DD for a friendly default backup filename.
 const dateStamp = (): string => {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -38,6 +38,7 @@ const ActionButton = ({
 let cachedSettingsDir: string | null = null;
 
 const BackupSettings = () => {
+  const t = useT();
   const [dir, setDir] = useState<string>(() => cachedSettingsDir ?? '');
   const [busy, setBusy] = useState<Busy>(null);
 
@@ -66,7 +67,7 @@ const BackupSettings = () => {
       await invoke('open_settings_folder');
     } catch (e) {
       Logger.error('Failed to open settings folder:', e);
-      useAppStore.getState().addToast('Could not open the settings folder.', 'error');
+      useAppStore.getState().addToast(t('backup-settings-open-failed'), 'error');
     } finally {
       setBusy(null);
     }
@@ -77,17 +78,17 @@ const BackupSettings = () => {
     try {
       const { save } = await import('../../utils/dialog');
       const path = await save({
-        title: 'Export StreamNook settings',
+        title: t('backup-settings-export-title'),
         defaultPath: `streamnook-settings-${dateStamp()}.json`,
-        filters: [{ name: 'StreamNook settings', extensions: ['json'] }],
+        filters: [{ name: t('backup-settings-file-filter'), extensions: ['json'] }],
       });
-      if (!path) return; // cancelled
+      if (!path) return;
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke('export_settings', { path });
-      useAppStore.getState().addToast('Settings exported.', 'success');
+      useAppStore.getState().addToast(t('backup-settings-exported'), 'success');
     } catch (e) {
       Logger.error('Failed to export settings:', e);
-      useAppStore.getState().addToast('Export failed: ' + e, 'error');
+      useAppStore.getState().addToast(t('backup-settings-export-failed', { error: String(e) }), 'error');
     } finally {
       setBusy(null);
     }
@@ -99,23 +100,23 @@ const BackupSettings = () => {
     try {
       const { open } = await import('../../utils/dialog');
       const path = await open({
-        title: 'Import StreamNook settings',
+        title: t('backup-settings-import-title'),
         multiple: false,
         directory: false,
-        filters: [{ name: 'StreamNook settings', extensions: ['json'] }],
+        filters: [{ name: t('backup-settings-file-filter'), extensions: ['json'] }],
       });
-      if (!path || typeof path !== 'string') return; // cancelled
+      if (!path || typeof path !== 'string') return;
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke('import_settings', { path });
       // The whole settings tree changed at once (theme, layout, keybindings,
       // highlights, ...). A reload re-runs startup so every subsystem picks up
       // the restored values cleanly rather than half-applying them.
       reloading = true;
-      useAppStore.getState().addToast('Settings imported. Reloading...', 'success');
+      useAppStore.getState().addToast(t('backup-settings-imported'), 'success');
       setTimeout(() => window.location.reload(), 700);
     } catch (e) {
       Logger.error('Failed to import settings:', e);
-      useAppStore.getState().addToast('Import failed: ' + e, 'error');
+      useAppStore.getState().addToast(t('backup-settings-import-failed', { error: String(e) }), 'error');
     } finally {
       if (!reloading) setBusy(null);
     }
@@ -129,12 +130,12 @@ const BackupSettings = () => {
       >
         <SettingsRow
           title="Location"
-          description={dir || 'Resolving location...'}
+          description={dir || t('backup-settings-resolving')}
           help="Theme, chat layout, keybindings, highlight phrases, custom commands, player and notification preferences, and your custom themes are all in this one file."
           control={
             <ActionButton
               icon={FolderOpen}
-              label="Open folder"
+              label={t('backup-settings-open-folder')}
               onClick={openFolder}
               disabled={busy !== null}
             />
@@ -152,7 +153,7 @@ const BackupSettings = () => {
           control={
             <ActionButton
               icon={Download}
-              label="Export"
+              label={t('backup-settings-export')}
               onClick={exportSettings}
               disabled={busy !== null}
             />
@@ -165,7 +166,7 @@ const BackupSettings = () => {
           control={
             <ActionButton
               icon={Upload}
-              label="Import"
+              label={t('backup-settings-import')}
               onClick={importSettings}
               disabled={busy !== null}
             />

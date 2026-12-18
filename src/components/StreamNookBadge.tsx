@@ -23,6 +23,7 @@ import { AtmosphereBackground } from './AtmosphereBackground';
 import { MajorCologneChrome } from './MajorCologneChrome';
 import { getAtmosphere } from '../services/atmospheres';
 import { MAJOR_COLOGNE_THEME_ID } from '../services/cologneEvent';
+import { useT } from '../i18n';
 
 interface StreamNookBadgeProps {
   /** The MEMBER: a Twitch user id. Everything this badge shows about who they
@@ -45,24 +46,16 @@ interface StreamNookBadgeProps {
 // kept here in one place; if these names ever change, everyone who already saw
 // their old tier label will notice, so treat them as durable.
 //
-// CARD layout (not a tooltip pill). Each tier renders as a composed card:
-//   ┌────────────────────────────┐
-//   │     STREAMNOOK             │  <- wordmark, tiny tracked caps
-//   │                            │
-//   │   Nº   01                  │  <- number, prominent, tier-styled
-//   │                            │
-//   │   ─────                    │  <- thin tier-colored hairline
-//   │   ETHEREAL                 │  <- tier label, tier-styled
-//   └────────────────────────────┘
-//
 // For Ethereal (#1) only: a soft internal violet aura sits behind the content
-// (radial gradient on the card bg, NOT on the label text, so it doesn't
-// violate the "no glow on label" rule from past iterations). The number's
+// (radial gradient on the card bg, NOT on the label text). The number's
 // hue-melt and the aura are the two visual signatures of tier #1 and do not
 // propagate to any other tier or anywhere else in the app.
 //
 // All Tailwind class strings are kept as literals so JIT can scan them.
 interface TierInfo {
+  /** Catalog key of the tier name; draw it with t(labelKey). */
+  labelKey: string | null;
+  /** English tier name, for callers that do not translate yet. */
   label: string | null;
   numberClassName: string;
   hairlineClassName: string;
@@ -71,9 +64,15 @@ interface TierInfo {
   auraClassName?: string;
 }
 
-// Shared card chassis. Liquid-glass material, the most premium surface in
-// the app, with a stronger bevel than glass-button. Generous padding and
-// rounded-2xl give it physical presence vs. the prior tooltip pill.
+const TIER_NAMES = {
+  ethereal: 'Ethereal',
+  mythic: 'Mythic',
+  ascendant: 'Ascendant',
+  founder: 'Founder',
+  member: 'Member',
+};
+
+// Shared card chassis. Liquid-glass material with a stronger bevel than glass-button.
 const CARD_CLASS =
   'relative inline-flex flex-col items-center px-7 py-5 rounded-2xl pointer-events-none min-w-[220px] ' +
   'bg-[rgba(14,14,18,0.92)] backdrop-blur-2xl border border-white/[0.04] ' +
@@ -82,13 +81,9 @@ const CARD_CLASS =
 // Number typography. Fraunces Variable (italic) at a light weight gives a
 // silky calligraphic display-serif feel that Satoshi can't produce. The italic
 // axis is imported at the top of this file so it rides this chunk, not boot.
-// `font-style: italic` is implied by the import variant; we also set it
-// explicitly via Tailwind so it's visible in the JSX.
 const NUMBER_BASE_CLASS =
   "font-['Fraunces_Variable'] italic font-light text-[52px] tabular-nums leading-none tracking-tight";
 
-// Label typography. Small, tracked-out caps. Reads as classic museum-style
-// nameplate subtitle.
 const LABEL_BASE_CLASS =
   'text-[10px] uppercase tracking-[0.28em] font-semibold leading-none';
 
@@ -102,21 +97,21 @@ const LABEL_BASE_CLASS =
 // Keep this list deliberately small. The magic is in recognizing the number;
 // enumerating every meme would dilute the discovery. If a candidate doesn't
 // trigger immediate "oh!" recognition for a broad audience, leave it out.
-const EASTER_EGGS: Record<number, string> = {
-  42: 'The Answer',     // Hitchhiker's Guide to the Galaxy
-  67: 'Six Seven',      // TikTok meme (LaMelo Ball)
-  69: 'Nice',           // universal
-  141: 'Going Dark',    // Task Force 141 / Call of Duty
-  404: 'Not Found',     // web HTTP status
-  420: 'Blaze It',      // cannabis culture
-  1337: 'Leet',         // leetspeak / hacker culture
-  9000: 'Over 9000',    // Dragon Ball Z
+const EASTER_EGGS: Record<number, { key: string; english: string }> = {
+  42: { key: 'stream-nook-badge-egg-42', english: 'The Answer' },     // Hitchhiker's Guide to the Galaxy
+  67: { key: 'stream-nook-badge-egg-67', english: 'Six Seven' },      // TikTok meme (LaMelo Ball)
+  69: { key: 'stream-nook-badge-egg-69', english: 'Nice' },           // universal
+  141: { key: 'stream-nook-badge-egg-141', english: 'Going Dark' },   // Task Force 141 / Call of Duty
+  404: { key: 'stream-nook-badge-egg-404', english: 'Not Found' },    // web HTTP status
+  420: { key: 'stream-nook-badge-egg-420', english: 'Blaze It' },     // cannabis culture
+  1337: { key: 'stream-nook-badge-egg-1337', english: 'Leet' },       // leetspeak / hacker culture
+  9000: { key: 'stream-nook-badge-egg-9000', english: 'Over 9000' },  // Dragon Ball Z
 };
 
 export const getTier = (n: number): TierInfo => {
   const base = getTierBase(n);
   const easterEgg = EASTER_EGGS[n];
-  return easterEgg ? { ...base, label: easterEgg } : base;
+  return easterEgg ? { ...base, labelKey: easterEgg.key, label: easterEgg.english } : base;
 };
 
 export type { TierInfo };
@@ -133,25 +128,21 @@ export interface TierAccent {
 // getTierBase: Ethereal violet, Mythic amber, Ascendant cyan, then near-white /
 // muted for the bulk tiers (subtle, not colorless).
 export const getTierAccent = (n: number): TierAccent => {
-  if (n === 1) return { rgb: '139, 92, 246', auraAlpha: 0.16 }; // Ethereal violet
-  if (n <= 10) return { rgb: '251, 191, 36', auraAlpha: 0.13 }; // Mythic amber
-  if (n <= 100) return { rgb: '34, 211, 238', auraAlpha: 0.1 }; // Ascendant cyan
-  if (n <= 250) return { rgb: '226, 232, 240', auraAlpha: 0.05 }; // Founder near-white
-  return { rgb: '148, 163, 184', auraAlpha: 0.04 }; // Member muted
+  if (n === 1) return { rgb: '139, 92, 246', auraAlpha: 0.16 };
+  if (n <= 10) return { rgb: '251, 191, 36', auraAlpha: 0.13 };
+  if (n <= 100) return { rgb: '34, 211, 238', auraAlpha: 0.1 };
+  if (n <= 250) return { rgb: '226, 232, 240', auraAlpha: 0.05 };
+  return { rgb: '148, 163, 184', auraAlpha: 0.04 };
 };
 
 const getTierBase = (n: number): TierInfo => {
   if (n === 1) {
     return {
-      label: 'Ethereal',
+      labelKey: 'stream-nook-badge-tier-ethereal',
+      label: TIER_NAMES.ethereal,
       numberClassName: `${NUMBER_BASE_CLASS} sn-ethereal-text`,
       hairlineClassName: 'bg-gradient-to-r from-transparent via-violet-400/50 to-transparent',
-      // Italic violet, slightly lighter weight than the chip tiers. The
-      // number's hue-melt and the card's internal aura carry the Ethereal
-      // identity; the label stays restrained. No chip, no glow on the text.
       labelClassName: 'text-[11px] italic tracking-[0.22em] font-light text-violet-200',
-      // Soft internal aura via radial violet gradient on the card bg, sitting
-      // BEHIND the content. Not a glow on any text element.
       auraClassName: 'absolute inset-0 rounded-2xl bg-[radial-gradient(ellipse_at_50%_70%,rgba(139,92,246,0.18),transparent_60%)] pointer-events-none',
     };
   }
@@ -160,20 +151,18 @@ const getTierBase = (n: number): TierInfo => {
     // Ethereal (italic light label, soft tier-tinted aura) to read as the
     // "inner circle," distinct from the bulk brand-color tiers below.
     return {
-      label: 'Mythic',
+      labelKey: 'stream-nook-badge-tier-mythic',
+      label: TIER_NAMES.mythic,
       numberClassName: `${NUMBER_BASE_CLASS} text-amber-200`,
       hairlineClassName: 'bg-gradient-to-r from-transparent via-amber-400/45 to-transparent',
-      // Italic light, same shape as Ethereal's label. The founding-tier band
-      // shares this treatment so they cluster visually.
       labelClassName: 'text-[11px] italic tracking-[0.22em] font-light text-amber-200',
-      // Soft warm amber aura. Lower alpha + tighter falloff than Ethereal's
-      // violet so the hierarchy is clear (Ethereal still reads as MORE).
       auraClassName: 'absolute inset-0 rounded-2xl bg-[radial-gradient(ellipse_at_50%_75%,rgba(251,191,36,0.10),transparent_55%)] pointer-events-none',
     };
   }
   if (n <= 100) {
     return {
-      label: 'Ascendant',
+      labelKey: 'stream-nook-badge-tier-ascendant',
+      label: TIER_NAMES.ascendant,
       numberClassName: `${NUMBER_BASE_CLASS} text-accent`,
       hairlineClassName: 'bg-gradient-to-r from-transparent via-cyan-400/35 to-transparent',
       labelClassName: `${LABEL_BASE_CLASS} text-accent`,
@@ -181,16 +170,16 @@ const getTierBase = (n: number): TierInfo => {
   }
   if (n <= 250) {
     return {
-      label: 'Founder',
+      labelKey: 'stream-nook-badge-tier-founder',
+      label: TIER_NAMES.founder,
       numberClassName: `${NUMBER_BASE_CLASS} text-textPrimary`,
       hairlineClassName: 'bg-gradient-to-r from-transparent via-white/20 to-transparent',
       labelClassName: `${LABEL_BASE_CLASS} text-textPrimary`,
     };
   }
-  // Member: bulk community tier. Now renders a label (previously was the
-  // unlabeled fallback). Muted color so it sits visually quieter than Founder.
   return {
-    label: 'Member',
+    labelKey: 'stream-nook-badge-tier-member',
+    label: TIER_NAMES.member,
     numberClassName: `${NUMBER_BASE_CLASS} text-textPrimary`,
     hairlineClassName: 'bg-gradient-to-r from-transparent via-white/15 to-transparent',
     labelClassName: `${LABEL_BASE_CLASS} text-textSecondary`,
@@ -209,9 +198,9 @@ const SCRAMBLE_POOL =
 const pickRandomGlyph = () =>
   SCRAMBLE_POOL.charAt(Math.floor(Math.random() * SCRAMBLE_POOL.length));
 
-const SCRAMBLE_MS = 700;     // duration of the pure-cypher scramble phase
-const SWAP_INTERVAL_MS = 60; // throttle for glyph swaps during scramble (~16/sec)
-const MIN_SCRAMBLE_WIDTH = 3; // minimum cypher width so single-digit numbers feel substantial
+const SCRAMBLE_MS = 700;
+const SWAP_INTERVAL_MS = 60;
+const MIN_SCRAMBLE_WIDTH = 3;
 
 interface MatrixDecodeProps {
   numberText: string;
@@ -230,6 +219,7 @@ interface MatrixDecodeProps {
 }
 
 const MatrixDecode = ({ numberText, tier, skipCypher = false, cosmeticName = null }: MatrixDecodeProps) => {
+  const t = useT();
   const padWidth = Math.max(numberText.length, MIN_SCRAMBLE_WIDTH);
 
   // Build the initial scramble synchronously so the first paint has glyphs in it
@@ -239,7 +229,6 @@ const MatrixDecode = ({ numberText, tier, skipCypher = false, cosmeticName = nul
     for (let i = 0; i < padWidth; i++) s += pickRandomGlyph();
     return s;
   });
-  // When skipCypher is set, start fully resolved (no scramble, no fade-in).
   const [revealed, setRevealed] = useState(skipCypher);
   const [animateIn, setAnimateIn] = useState(skipCypher);
 
@@ -247,7 +236,7 @@ const MatrixDecode = ({ numberText, tier, skipCypher = false, cosmeticName = nul
   const revealTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
-    if (skipCypher) return; // no animation work needed
+    if (skipCypher) return;
     const startTime = performance.now();
     let lastSwapTime = startTime;
     let current: string[] = [];
@@ -286,12 +275,9 @@ const MatrixDecode = ({ numberText, tier, skipCypher = false, cosmeticName = nul
     };
   }, [padWidth, skipCypher]);
 
-  // Card composition. During the cypher phase the card houses only the
-  // number row, so the cypher is the visual center. On reveal, the chrome
-  // around it (wordmark above; hairline / tier label / cosmetic block below)
-  // expands into place via a max-height + opacity transition. Tooltip
-  // re-positions because its anchor calculation runs against the trigger
-  // rect, so the cypher stays vertically near where it was during scramble.
+  // The tooltip re-positions as the chrome expands because its anchor
+  // calculation runs against the trigger rect, so the cypher stays vertically
+  // near where it was during scramble.
   const chromeOpacity = `transition-opacity duration-300 ease-out ${
     animateIn ? 'opacity-100' : 'opacity-0'
   }`;
@@ -303,8 +289,7 @@ const MatrixDecode = ({ numberText, tier, skipCypher = false, cosmeticName = nul
     <>
       {tier.auraClassName && <div className={tier.auraClassName} />}
       <div className="relative flex flex-col items-center w-full">
-        {/* Above-cypher chrome: wordmark. Collapsed during scramble so the
-            cypher reads as the popover's vertical center. */}
+        {/* Collapsed during scramble so the cypher reads as the popover's vertical center. */}
         <div className={`${collapsibleWrapper} ${aboveCollapsed} flex flex-col items-center`}>
           <div className="text-[9px] uppercase tracking-[0.36em] font-medium text-white/35 mb-4">
             StreamNook
@@ -319,7 +304,7 @@ const MatrixDecode = ({ numberText, tier, skipCypher = false, cosmeticName = nul
             Nº is at opacity-0 (cypher) or opacity-1 (reveal). */}
         <div className="flex items-baseline justify-center gap-2 whitespace-nowrap">
           <span className={`text-[11px] text-white/30 font-light leading-none ${chromeOpacity}`}>
-            Nº
+            {t('stream-nook-badge-number-sign')}
           </span>
           {!revealed ? (
             <span className="font-mono text-[52px] font-extralight text-textPrimary tabular-nums leading-none tracking-tight whitespace-nowrap">
@@ -329,19 +314,17 @@ const MatrixDecode = ({ numberText, tier, skipCypher = false, cosmeticName = nul
             <span className={tier.numberClassName}>{numberText}</span>
           )}
           <span className="text-[11px] font-light leading-none invisible" aria-hidden="true">
-            Nº
+            {t('stream-nook-badge-number-sign')}
           </span>
         </div>
 
-        {/* Below-cypher chrome: hairline + tier label + cosmetic block. Also
-            collapsed during scramble, expands on reveal. */}
         <div className={`${collapsibleWrapper} ${belowCollapsed} flex flex-col items-center`}>
           <div className={`w-16 h-px ${tier.hairlineClassName} mt-3.5 mb-2.5`} />
-          {tier.label && <div className={tier.labelClassName}>{tier.label}</div>}
+          {tier.labelKey && <div className={tier.labelClassName}>{t(tier.labelKey)}</div>}
           {cosmeticName && (
             <div className="mt-3 flex flex-col items-center">
               <div className="text-[9px] uppercase tracking-[0.36em] font-medium text-white/35 mb-1.5">
-                Badge
+                {t('stream-nook-badge-cosmetic')}
               </div>
               <div className="text-[11px] uppercase tracking-[0.22em] font-light text-white/80">
                 {cosmeticName}
@@ -354,12 +337,8 @@ const MatrixDecode = ({ numberText, tier, skipCypher = false, cosmeticName = nul
   );
 };
 
-// Standalone tier card with chassis + aura + composed content. Used both as the
-// Tooltip content for the chat-badge hover (via StreamNookBadge) and as an
-// inline element in any "your identity" surface (e.g. ProfileSettings). When
-// inline, place it directly; when in a tooltip, pass CARD_CLASS as the
-// tooltip's containerClassName so the tooltip bubble itself becomes the card
-// chassis (avoids double-wrapping).
+// Inline, place it directly; in a tooltip, pass CARD_CLASS as the tooltip's
+// containerClassName so the bubble itself becomes the card chassis (avoids double-wrapping).
 export const StreamNookTierCard = memo(function StreamNookTierCard({
   userNumber,
   skipCypher = false,
@@ -374,15 +353,6 @@ export const StreamNookTierCard = memo(function StreamNookTierCard({
   );
 });
 
-/**
- * Sync read for the active-cosmetic asset for a given Twitch user.
- *
- * Returns the resolved Vite asset URL, or null if the user has no active
- * cosmetic / the cosmetics registry has not loaded yet / the slug points at
- * an asset we don't bundle. Wired to useSyncExternalStore at the call site
- * so it re-renders when the user's selection changes (locally or via the
- * realtime subscription).
- */
 const useActiveCosmeticAsset = (userId: string | null | undefined): string | null => {
   useSyncExternalStore(subscribeCosmeticsVersion, getCosmeticsVersion, getCosmeticsVersion);
   // Re-resolve when Rust's disk copy of a CDN badge lands.
@@ -428,19 +398,16 @@ export function MemberReveal({
   chatKey?: string;
   userNumber: number;
 }) {
+  const t = useT();
   const cosmeticName = getWornBadgeCaption(userId);
 
-  // The member's StreamNook Atmosphere, if chat has resolved it for this user, so
-  // the card adopts their profile theme. Reads the already-resolved value (no
-  // fetch); a primitive selector means this only re-renders when THIS user's
-  // atmosphere changes. Re-renders once the atmosphere catalog has loaded (or
+  // A primitive selector means this only re-renders when THIS user's
+  // atmosphere changes, and again once the atmosphere catalog has loaded (or
   // changes) so the getAtmosphere lookup resolves to the real definition.
   useSyncExternalStore(subscribeAtmospheresVersion, getAtmospheresVersion, getAtmospheresVersion);
   const storeKey = chatKey ?? userId;
   const atmosphereId = useChatUserStore((s) => (storeKey ? s.users.get(storeKey)?.atmosphereId ?? null : null));
   const atmosphere = atmosphereId ? getAtmosphere(atmosphereId) : null;
-  // CS2 Major Cologne cosmetics this member applied (themes the card too).
-  // The chrome asset URLs come from the Cologne atmosphere row (R2).
   const cologne = useChatUserStore((s) => (storeKey ? s.users.get(storeKey)?.cologne ?? null : null));
   const cologneAtm = cologne ? getAtmosphere(MAJOR_COLOGNE_THEME_ID) : null;
 
@@ -468,7 +435,7 @@ export function MemberReveal({
       {tier.auraClassName && <div className={tier.auraClassName} />}
       <MatrixDecode numberText={String(userNumber)} tier={tier} cosmeticName={cosmeticName} />
       <div className="relative mt-3 text-[8px] font-medium uppercase tracking-[0.3em] text-white/35">
-        Click to open profile
+        {t('stream-nook-badge-open-profile')}
       </div>
     </>
   );

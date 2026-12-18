@@ -30,6 +30,13 @@ extern crate sn_tauri_headless as tauri;
 #[cfg(target_os = "ios")]
 uniffi::setup_scaffolding!();
 
+use commands::chat_profiles::{
+    get_chat_profile_state, reset_builtin_chat_profile, set_active_chat_profile,
+};
+use commands::chat_translate::{
+    get_translation_language, get_translation_languages, remove_translation_language, stop_translation_language,
+    toggle_channel_auto_translate, translate_chat_message, translate_chat_messages,
+};
 use commands::chat_query::{
     get_chat_history_stats, get_chat_rule_errors, search_chat, preview_chat_rows, validate_chat_filter,
     validate_chat_phrase,
@@ -55,7 +62,7 @@ use commands::{
     link_preview::*, live_alerts::*, logs::*, media_glow::*, mod_log_storage::*, modroom::*, overlay_file::*, plugins::*,
     profile_cache::*, provider_browse::*,
     resub::*, session::*, settings::*, settings_fields::*, settings_lists::*, settings_extras::*, seventv::*, seventv_cosmetics::*,
-    seventv_cosmetics_fetch::*, smiley_style::*, sn_cosmetics::*, song_id::*, spellcheck::*, streamnook_api::*, streaming::*, subscriptions::*,
+    seventv_cosmetics_fetch::*, smiley_style::*, sn_cosmetics::*, song_id::*, spellcheck::*, stream_queue::*, streamnook_api::*, streaming::*, subscriptions::*,
     text_segments::*, twitch::*,
     universal_cache::*,
     user_profile::*, vod_progress::*, watch_session::*, watch_streak::*, whispers::*, mention_inbox::*, island_history::*, mention_pins::*, window_state::*,
@@ -427,6 +434,8 @@ mod cast_plugin;
 mod commands;
 #[cfg(target_os = "ios")]
 mod ios_ffi;
+#[cfg(any(mobile, test))]
+mod memory_purge;
 /// Process entry for the CEF-based Linux build; `main.rs` calls `enter`
 /// before anything else.
 #[cfg(target_os = "linux")]
@@ -460,12 +469,16 @@ fn apply_loaded_settings(settings: &Settings) {
     services::i18n::refresh(settings);
     services::chat_rules::ChatRules::refresh(settings);
     services::streamer_mode::StreamerMode::refresh(settings);
+    services::chat_profiles::ChatProfiles::refresh(settings);
     services::mention_ping::refresh(settings);
     services::mention_inbox::refresh(settings);
+    services::streamnook_alert::refresh(settings);
     // Mentions while you're away: told once at launch when on, then pulled.
     services::mention_watch::client::seed(settings);
     services::whisper_inbox::refresh_settings(settings);
     services::hidden_channels::refresh(settings);
+    #[cfg(mobile)]
+    services::ad_bypass::seed_settings(&settings.video_player);
 }
 
 /// Load settings from the custom location in the same directory as cache
@@ -499,13 +512,18 @@ fn load_settings_from_file() -> Result<Settings, Box<dyn std::error::Error>> {
     settings.map_legacy_event_keys();
     settings.retire_oled_v2();
     settings.adopt_multi_nook_start_volume_once();
+    settings.adopt_vote_cards_once();
     services::favorite_channels::repair(&mut settings);
     // SN-284: a file with Pin mentions on and no stamp (written before the
     // stamp existed) is stamped with now, once, and saved. A file that holds a
     // stamp is left alone, so a launch never changes which pins may show.
-    if settings.fill_pin_mentions_stamp(chrono::Utc::now().timestamp_millis()) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let pins_filled = settings.fill_pin_mentions_stamp(now_ms);
+    let emote_drops_filled = settings.fill_emote_drops_stamp(now_ms);
+    let badge_rem_filled = settings.fill_badge_ending_soon_stamps(now_ms);
+    if pins_filled || emote_drops_filled || badge_rem_filled {
         if let Err(e) = commands::settings::write_settings_to_disk_sync(&settings) {
-            log::warn!("[Settings] could not save the Pin mentions stamp: {e}");
+            log::warn!("[Settings] could not save the alert stamps: {e}");
         }
     }
     Ok(settings)
@@ -637,7 +655,7 @@ async fn read_clipboard_text_native(app: crate::rt::AppHandle) -> Result<String,
 #[cfg(target_os = "ios")]
 #[tauri::command]
 async fn read_clipboard_text_native(_app: crate::rt::AppHandle) -> Result<String, String> {
-    Err(ios_ffi::not_wired("Reading the clipboard"))
+    Err(ios_ffi::not_wired(&services::i18n::t("rs-lib-ios-read-clipboard")))
 }
 
 /// Development builds only: `StreamNook --print-credential <file name>` prints
@@ -1159,20 +1177,14 @@ pub fn run() {
             // window every time, so saved geometry must not restore (and shrink)
             // them. Excluding them also stops a stale small size from leaving
             // their content webview mismatched and blank.
-            // The generated-label utility webviews (profile-<user>-<ts>,
-            // kick-resolve-*, identity-fetch-*, seventv-login-*) accrete one
-            // entry per unique label forever - the state file had grown to
-            // 176 windows - so they are excluded too. Popouts (overlay-*,
-            // multichat-*, plugin-*) are placed and remembered by
-            // commands/popout_window.rs in physical pixels instead.
+            // Windows named for one use would add an entry per opening forever
+            // (the state file had grown to 176 windows), so they are excluded
+            // too. Popouts (overlay-*, multichat-*, plugin-*) are placed and
+            // remembered by commands/popout_window.rs in physical pixels instead.
             .with_filter(|label| {
                 !(label == "twitch-login"
                     || label == "drops-login"
-                    || label.starts_with("subscribe-")
-                    || label.starts_with("profile-")
-                    || label.starts_with("kick-resolve-")
-                    || label.starts_with("identity-fetch-")
-                    || label.starts_with("seventv-login-")
+                    || commands::popout_window::is_one_use_label(label)
                     || commands::popout_window::is_placed_label(label))
             })
             // The main window is created hidden and revealed on first paint;
@@ -1234,6 +1246,7 @@ pub fn run() {
                 services::stream_manager::clear_label(webview.label());
                 // The old page's pinned-mention stacks are gone with it (SN-284).
                 services::mention_pins::window_page_started(webview.label());
+                services::channel_state::release_window(webview.label());
             }
             // A reload drops the old page's open dialogs: its wrapper never got
             // to say they closed, so Performance mode would read the window as
@@ -1599,6 +1612,7 @@ pub fn run() {
             // IRC service JOINs and the user moderates, so the mod log enriches
             // with the acting moderator in single / offline / MultiNook / popout.
             services::eventsub_moderation::init(app_handle.clone());
+            services::chat_profiles::ChatProfiles::init(app_handle.clone());
             // Streamer mode detector (sleeps unless the setting is "auto").
             services::streamer_mode::StreamerMode::init(app_handle.clone());
 
@@ -1607,6 +1621,9 @@ pub fn run() {
             // re-read here rather than reusing the pre-setup load because
             // mobile only resolves app-data paths inside setup.
             services::onsite_notifications::init(app_handle.clone());
+            services::legendary_season::init();
+            services::emote_standing::init(&app_handle);
+            services::badge_reminders::init(&app_handle);
             // StreamNook memberships somebody gave you, off streamnook.app.
             services::membership_gifts::init(app_handle.clone());
             // Paid or gifted, for the profile; fetched on demand.
@@ -1618,6 +1635,8 @@ pub fn run() {
             services::update_watch::start(app_handle.clone());
             if let Ok(startup_settings) = load_settings_from_file() {
                 services::onsite_notifications::refresh(&startup_settings);
+                services::emote_alerts::settings_changed(&startup_settings);
+                services::badge_reminders::settings_changed(&startup_settings);
                 services::membership_gifts::refresh(&startup_settings);
                 // When reminders fire (timed triggers and chat keywords).
                 services::reminder_service::init(app_handle.clone(), &startup_settings);
@@ -1967,6 +1986,7 @@ pub fn run() {
             // before reconcile starts, and the feed's first network call is
             // two seconds away, so nothing it reports is missed.
             services::account_automations::init(&app_handle);
+            services::hermes_user::start(&app_handle);
 
             // Badge-drop detection now lives server-side on the Penrose bot and
             // is delivered to the app over the badge WebSocket feed
@@ -2264,8 +2284,6 @@ pub fn run() {
             #[cfg(target_os = "android")]
             speech_plugin::speak_android,
             #[cfg(mobile)]
-            flush_persistent_stores,
-            #[cfg(mobile)]
             set_app_foreground,
             #[cfg(mobile)]
             set_app_interactive,
@@ -2286,6 +2304,18 @@ pub fn run() {
             open_chat_overlay,
             #[cfg(desktop)]
             open_multichat_window,
+            #[cfg(desktop)]
+            open_nook_popout_window,
+            #[cfg(desktop)]
+            get_nook_popout_seed,
+            #[cfg(desktop)]
+            sync_nook_popout_seed,
+            #[cfg(desktop)]
+            close_nook_popout_window,
+            #[cfg(desktop)]
+            close_all_nook_popout_windows,
+            #[cfg(desktop)]
+            nook_popout_action,
             #[cfg(desktop)]
             commands::notification_mirror::mirror_notification,
             #[cfg(desktop)]
@@ -2572,6 +2602,16 @@ pub fn run() {
             get_mod_slider_steps,
             parse_mod_timeout,
             get_streamer_mode_state,
+            get_chat_profile_state,
+            set_active_chat_profile,
+            reset_builtin_chat_profile,
+            translate_chat_message,
+            translate_chat_messages,
+            get_translation_languages,
+            get_translation_language,
+            remove_translation_language,
+            stop_translation_language,
+            toggle_channel_auto_translate,
             update_channel_info,
             get_user_pronouns,
             get_user_note,
@@ -2705,6 +2745,14 @@ pub fn run() {
             stream_manager_watch,
             get_reward_queue,
             search_raid_targets,
+            stream_queue_get,
+            stream_queue_add,
+            stream_queue_remove,
+            stream_queue_reorder,
+            stream_queue_clear,
+            stream_queue_set_options,
+            stream_queue_status,
+            stream_queue_pop_next,
             // Discord Rich Presence (desktop only)
             #[cfg(desktop)]
             discord_presence_preview,
@@ -2797,6 +2845,18 @@ pub fn run() {
             get_discovered_bttv_pro_badges,
             ingest_badge_drops,
             get_badge_standing,
+            commands::emote_standing::get_emote_standing,
+            commands::emote_standing::take_emote_alerts,
+            commands::emote_standing::get_rewards_counts,
+            commands::badge_reminders::get_widget_snapshot,
+            commands::badge_reminders::take_badge_reminders,
+            commands::badge_reminders::get_scheduled_badge_reminders,
+            commands::badge_reminders::get_badge_reminder_status,
+            commands::badge_reminders::get_tracked_badge_reminders,
+            commands::badge_reminders::set_badge_reminder_tracked,
+            commands::badge_reminders::get_widget_favorite_badges,
+            commands::badge_reminders::set_widget_favorite_badge,
+            commands::badge_reminders::parse_inbound_link,
             get_badge_wall,
             get_badge_window,
             get_evolution_board,
@@ -2826,7 +2886,6 @@ pub fn run() {
             get_universal_cached_item,
             save_universal_cached_item,
             sync_universal_cache_data,
-            cleanup_universal_cache,
             clear_all_universal_cache,
             get_universal_cache_statistics,
             open_universal_cache_folder,
@@ -3039,13 +3098,18 @@ pub fn run() {
             own_identity_header,
             own_identity_header_cached,
             streamnook_profile_link,
-            profile_changed,
+            count_profile_view,
             sn_member_ids,
             own_accolades,
             own_accolades_cached,
             grant_own_accolade,
             cosmetics_picker_state,
             external_cosmetics_state,
+            commands::cosmetic_closet::cosmetics_closet_get,
+            commands::cosmetic_closet::cosmetics_closet_save,
+            commands::cosmetic_closet::cosmetics_closet_delete,
+            commands::cosmetic_closet::cosmetics_closet_reorder,
+            commands::cosmetic_closet::cosmetics_closet_apply,
             // Server-controlled client switches
             get_client_config,
             // Drops page model
@@ -3110,6 +3174,7 @@ pub fn run() {
             // 7TV commands
             seventv_graphql,
             seventv_graphql_authed,
+            seventv_is_editor_for_channel,
             // 7TV Cosmetics commands (paints/badges apply + auth — kept on mobile)
             get_seventv_auth_status,
             get_seventv_login_url,
@@ -3156,6 +3221,8 @@ pub fn run() {
             fetch_chat_identity_badges,
             #[cfg(desktop)]
             update_chat_identity,
+            fetch_channel_identity_badges,
+            update_channel_chat_identity,
             #[cfg(desktop)]
             receive_badge_data,
             #[cfg(desktop)]
@@ -3279,6 +3346,11 @@ pub fn run() {
             get_watch_streak,
             get_watch_streaks_batch,
             share_watch_streak,
+            commands::legendary::legendary_status,
+            commands::legendary::legendary_collection,
+            commands::legendary::open_legendary_chests,
+            commands::legendary::share_legendary_pulls,
+            commands::legendary::legendary_ack,
             // Chat slash commands
             commands::slash_commands::slash_followage,
             commands::slash_commands::slash_follower_count,
@@ -3355,10 +3427,15 @@ pub fn run() {
             plugins_reset_credential_consent,
             plugins_audit_log,
             plugins_fetch_readme,
+            plugins_fetch_changelog,
             plugins_invoke_action,
             plugins_provides,
+            plugins_get_slot_value,
             plugins_report_stream_event,
             plugins_ui_bundle,
+            plugins_catalog,
+            plugins_refresh_catalog,
+            plugins_report_ui_load,
             // Localization
             get_locale_bundle,
         ])
@@ -3433,10 +3510,14 @@ pub fn run() {
                 // recommended poll and the Discover lists running after Go Live,
                 // or a close to the tray, destroyed the main window.
                 services::home_snapshot::release_window(&label);
+                services::channel_state::release_window(&label);
                 // And its chat tab strips' live watches.
                 services::chat_dock_live::release_window(&app_handle, &label);
                 // The emote menu closes with the chat window it types into.
                 commands::emote_palette::on_window_gone(&app_handle, &label);
+                if label.starts_with("nook-popout-") {
+                    commands::popout_window::on_nook_popout_destroyed(&app_handle, &label);
+                }
                 // Tell popouts the main window is gone so their Go Live control
                 // flips to "Live Chat" (standalone). Mirrors `main-ready`, which
                 // the main window emits when it boots.
@@ -3454,6 +3535,7 @@ pub fn run() {
                     let _ = app_handle.emit("main-closed", ());
                     #[cfg(target_os = "linux")]
                     commands::twitch::linux_overlays::close_with_main(&app_handle);
+                    commands::popout_window::close_all_nook_popouts(&app_handle);
                     // Always: the teardown stops the stream and the grid and, for a
                     // keep-alive close, ends the watch session.
                     services::background_mode::note_main_destroyed(&app_handle);
@@ -3533,6 +3615,7 @@ pub fn run() {
                                 let _ = main_win.emit("main-hiding-to-tray", ());
                                 // A hidden owner does not hide its owned windows.
                                 commands::emote_palette::on_window_gone(&app_handle, "main");
+                                commands::popout_window::close_all_nook_popouts(&app_handle);
                                 #[cfg(target_os = "linux")]
                                 commands::twitch::linux_overlays::hide_with_main(&app_handle);
                                 let _ = main_win.hide();

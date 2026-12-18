@@ -2,7 +2,11 @@
 // checks the pool itself: a templated line is only offered once its unit
 // reaches 1, and the line shown last is never offered again.
 import { describe, expect, it } from 'vitest';
+import { t } from '../i18n';
+import { formatNow } from '../i18n/format';
 import cases from './hoursRoasts.cases.json';
+
+const fmt = formatNow();
 import data from './hoursRoasts.json';
 import { pickHoursRoast } from './hoursWatchedRoasts';
 
@@ -15,7 +19,6 @@ interface RoastCase {
 }
 const file = cases as unknown as { v: number; cases: RoastCase[] };
 
-/** A random source that hands out the listed numbers in order and counts them. */
 const sequence = (values: number[]) => {
   const queue = [...values];
   return { rand: () => (queue.length ? (queue.shift() as number) : Number.NaN), left: () => queue.length };
@@ -25,7 +28,7 @@ describe('hours roast cases', () => {
   for (const c of file.cases) {
     it(c.name, () => {
       const src = sequence(c.rand);
-      expect(pickHoursRoast(c.hours, src.rand, c.last)).toStrictEqual(c.expect);
+      expect(pickHoursRoast(c.hours, t, fmt, src.rand, c.last)).toStrictEqual(c.expect);
       // One draw for the low-hours set, two (the tone, then the line) otherwise.
       expect(src.left(), 'draws left over').toBe(0);
     });
@@ -64,13 +67,12 @@ describe('the roast pool', () => {
 });
 
 describe('pickHoursRoast', () => {
-  /** Every line the picker could return for these hours, rendered. */
   const reachable = (hours: number): Set<string> => {
     const out = new Set<string>();
     for (const r1 of [0.1, 0.7, 0.95]) {
       for (let k = 0; k < 100; k++) {
         const draws = [r1, k / 100];
-        out.add(pickHoursRoast(hours, () => draws.shift() as number).text);
+        out.add(pickHoursRoast(hours, t, fmt, () => draws.shift() as number).text);
       }
     }
     return out;
@@ -94,7 +96,7 @@ describe('pickHoursRoast', () => {
         for (const r1 of [0.1, 0.7, 0.95]) {
           for (let k = 0; k < 100; k += 7) {
             const draws = [r1, k / 100];
-            expect(pickHoursRoast(hours, () => draws.shift() as number, text).text).not.toBe(text);
+            expect(pickHoursRoast(hours, t, fmt, () => draws.shift() as number, text).text).not.toBe(text);
           }
         }
       }
@@ -102,7 +104,7 @@ describe('pickHoursRoast', () => {
   });
 
   it('draws from Math.random when no source is given', () => {
-    expect(pickHoursRoast(500).text.length).toBeGreaterThan(0);
-    expect(pickHoursRoast(0, undefined, null).tone).toBe('roast');
+    expect(pickHoursRoast(500, t, fmt).text.length).toBeGreaterThan(0);
+    expect(pickHoursRoast(0, t, fmt, undefined, null).tone).toBe('roast');
   });
 });

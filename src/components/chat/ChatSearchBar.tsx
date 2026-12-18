@@ -11,11 +11,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { motion } from 'framer-motion';
-import { Search, X } from 'lucide-react';
+import { MagnifyingGlass, X } from 'phosphor-react';
 import { Logger } from '../../utils/logger';
 import { isImeComposing } from '../../utils/imeComposing';
+import { useNameColorAdjust } from '../../hooks/useNameColor';
+import type { ChatSearchJumpOutcome } from '../../stores/chatSearchJumpStore';
 import { GLAZE_PILL } from '../ui/glazeButtons';
 import { Tooltip } from '../ui/Tooltip';
+import { formatWhen } from '../../utils/formatWhen';
+import { t as translate, useT } from '../../i18n';
 
 export interface ChatSearchHit {
   id: string;
@@ -30,12 +34,9 @@ export interface ChatSearchHit {
 }
 
 interface ChatSearchBarProps {
-  /** Slice key of the pane (bare Twitch login or provider:channel); null
-   *  searches every joined channel. */
   channelKey: string | null;
-  /** Jump the list to a message id. Returns false when it is no longer in
-   *  the pane's buffer (the ring keeps more than the pane shows). */
-  onJumpTo: (messageId: string) => boolean;
+  channels?: string[];
+  onJumpTo: (messageId: string, hit: ChatSearchHit) => boolean | ChatSearchJumpOutcome;
   onClose: () => void;
 }
 
@@ -44,32 +45,40 @@ const DEBOUNCE_MS = 120;
 const F_DELETED = 1 << 15;
 
 /** Clickable syntax hints, appended to the query. */
-const HINTS: Array<{ label: string; insert: string; title: string }> = [
-  { label: 'from:', insert: 'from:', title: 'Messages from a user (comma for several)' },
-  { label: 'is:sub', insert: 'is:sub ', title: 'is: sub, highlighted, system, first-msg, cheer-msg, redemption, reply, shared, deleted, mention' },
-  { label: 'badge:', insert: 'badge:', title: 'Sender wears a badge, e.g. badge:moderator' },
-  { label: 'has:link', insert: 'has:link ', title: 'Messages containing a link' },
-  { label: 'regex:', insert: 'regex:', title: 'Regular expression (quote it if it has spaces)' },
-  { label: '!', insert: '!', title: 'Negate the next term, e.g. !from:nightbot' },
+const HINTS: Array<{ label: string; insert: string; titleKey: string }> = [
+  { label: 'from:', insert: 'from:', titleKey: 'chat-search-bar-hint-from' },
+  { label: 'is:sub', insert: 'is:sub ', titleKey: 'chat-search-bar-hint-is' },
+  { label: 'badge:', insert: 'badge:', titleKey: 'chat-search-bar-hint-badge' },
+  { label: 'has:link', insert: 'has:link ', titleKey: 'chat-search-bar-hint-link' },
+  { label: 'regex:', insert: 'regex:', titleKey: 'chat-search-bar-hint-regex' },
+  { label: '!', insert: '!', titleKey: 'chat-search-bar-hint-not' },
 ];
 
+const IN_HINT = {
+  label: 'in:',
+  insert: 'in:',
+  titleKey: 'chat-search-bar-hint-in',
+};
+
 const Kbd = ({ children }: { children: string }) => (
-  <kbd className="rounded border border-white/10 bg-white/10 px-1.5 py-0.5 font-mono text-[9px] leading-none tracking-widest text-white shadow-sm">
+  <kbd className="rounded border border-borderSubtle bg-textPrimary/[0.08] px-1.5 py-0.5 font-mono text-[9px] leading-none tracking-widest text-textSecondary shadow-sm">
     {children}
   </kbd>
 );
 
 function formatTime(ts: number): string {
   if (!ts) return '';
-  return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return formatWhen(new Date(ts), [], { hour: 'numeric', minute: '2-digit' });
 }
 
-export default function ChatSearchBar({ channelKey, onJumpTo, onClose }: ChatSearchBarProps) {
+export default function ChatSearchBar({ channelKey, channels, onJumpTo, onClose }: ChatSearchBarProps) {
+  const t = useT();
+  const adjustNameColor = useNameColorAdjust();
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<ChatSearchHit[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState(0);
-  const [missing, setMissing] = useState<string | null>(null);
+  const [missNote, setMissNote] = useState<{ id: string; label: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const seq = useRef(0);
@@ -80,30 +89,30 @@ export default function ChatSearchBar({ channelKey, onJumpTo, onClose }: ChatSea
 
   useEffect(() => {
     const q = query.trim();
-    // An empty query shows nothing (see visibleHits); no state write here.
     if (!q) return;
     const mySeq = ++seq.current;
-    const t = setTimeout(async () => {
+    const timer = setTimeout(async () => {
       try {
         const res = await invoke<ChatSearchHit[]>('search_chat', {
           channel: channelKey,
           query: q,
           limit: LIMIT,
+          channels,
         });
         if (seq.current !== mySeq) return;
         setHits(res);
         setError(null);
         setActive(0);
-        setMissing(null);
+        setMissNote(null);
       } catch (e) {
         if (seq.current !== mySeq) return;
         setHits([]);
-        setError(typeof e === 'string' ? e : 'Search failed');
+        setError(typeof e === 'string' ? e : translate('chat-search-bar-failed'));
         Logger.warn('[ChatSearch] search_chat failed:', e);
       }
     }, DEBOUNCE_MS);
-    return () => clearTimeout(t);
-  }, [query, channelKey]);
+    return () => clearTimeout(timer);
+  }, [query, channelKey, channels]);
 
   // Keep the active row in view while arrowing through results.
   useEffect(() => {
@@ -117,8 +126,17 @@ export default function ChatSearchBar({ channelKey, onJumpTo, onClose }: ChatSea
 
   const jump = useCallback(
     (hit: ChatSearchHit) => {
-      const ok = onJumpTo(hit.id);
-      setMissing(ok ? null : hit.id);
+      const res = onJumpTo(hit.id, hit);
+      const ok = res === true || res === 'landed';
+      if (ok) {
+        setMissNote(null);
+      } else if (res === 'hidden_by_filter') {
+        setMissNote({ id: hit.id, label: 'chat-search-bar-miss-filtered' });
+      } else if (res === 'collapsed_or_hidden') {
+        setMissNote({ id: hit.id, label: 'chat-search-bar-miss-hidden' });
+      } else {
+        setMissNote({ id: hit.id, label: 'chat-search-bar-miss-not-in-view' });
+      }
     },
     [onJumpTo],
   );
@@ -152,12 +170,16 @@ export default function ChatSearchBar({ channelKey, onJumpTo, onClose }: ChatSea
     }
   };
 
-  const scopeLabel = channelKey ? `in #${channelKey.replace(/^[a-z]+:/, '')}` : 'in every open chat';
+  const scopeLabel = channelKey
+    ? t('chat-search-bar-scope-channel', { channel: channelKey.replace(/^[a-z]+:/, '') })
+    : t('chat-search-bar-scope-all');
   const countLabel = !hasQuery
     ? ''
     : visibleHits.length >= LIMIT
-      ? `${LIMIT}+ matches`
-      : `${visibleHits.length} ${visibleHits.length === 1 ? 'match' : 'matches'}`;
+      ? t('chat-search-bar-count-capped', { count: LIMIT })
+      : t('chat-search-bar-count', { count: visibleHits.length });
+
+  const hints = channelKey === null ? [HINTS[0], IN_HINT, ...HINTS.slice(1)] : HINTS;
 
   return (
     <motion.div
@@ -167,43 +189,41 @@ export default function ChatSearchBar({ channelKey, onJumpTo, onClose }: ChatSea
       className="glass-flyout rounded-xl !p-0 absolute left-2 right-2 top-2 z-30 flex max-h-[60%] origin-top flex-col overflow-hidden"
       role="search"
     >
-      {/* Header: label, scope, kbd hints, close */}
-      <div className="relative z-10 flex items-center justify-between border-b border-white/[0.06] px-3 py-2">
+      <div className="relative z-10 flex items-center justify-between border-b border-borderSubtle px-3 py-2">
         <div className="flex min-w-0 items-baseline gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Search chat</span>
-          <span className="truncate text-[10px] text-white/35">{scopeLabel}</span>
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-textSecondary">{t('chat-search-bar-title')}</span>
+          <span className="truncate text-[10px] text-textMuted">{scopeLabel}</span>
         </div>
         <div className="flex flex-shrink-0 items-center gap-2">
-          <div className="hidden items-center gap-1 opacity-60 sm:flex">
+          <div className="hidden items-center gap-1 opacity-75 sm:flex">
             <Kbd>↑↓</Kbd>
             <Kbd>ENTER</Kbd>
-            <span className="text-[10px] text-white">jump</span>
+            <span className="text-[10px] text-textSecondary">{t('chat-search-bar-jump')}</span>
             <Kbd>ESC</Kbd>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className={`${GLAZE_PILL} grid h-5 w-5 place-items-center`}
-            aria-label="Close search"
+            className={`${GLAZE_PILL} grid h-5 w-5 place-items-center text-textSecondary hover:text-textPrimary`}
+            aria-label={t('chat-search-bar-close')}
           >
-            <X size={12} />
+            <X size={12} weight="bold" aria-hidden />
           </button>
         </div>
       </div>
 
-      {/* Query row */}
       <div className="px-3 pb-2 pt-2.5">
-        <label className="glass-input flex items-center gap-2 px-3 py-1.5 focus-within:border-white/20">
-          <Search size={13} className="flex-shrink-0 text-textSecondary" />
+        <label className="glass-input flex items-center gap-2 px-3 py-1.5 focus-within:border-accent/50">
+          <MagnifyingGlass size={13} weight="bold" className="flex-shrink-0 text-textSecondary" aria-hidden />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Type a word, a name, or a filter"
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-textPrimary outline-none placeholder:text-textSecondary/60"
+            placeholder={t('chat-search-bar-placeholder')}
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-textPrimary outline-none placeholder:text-textMuted"
             spellCheck={false}
-            aria-label="Search chat messages"
+            aria-label={t('chat-search-bar-input-label')}
           />
           {countLabel && (
             <span className="flex-shrink-0 text-[10px] tabular-nums text-textSecondary">{countLabel}</span>
@@ -211,13 +231,13 @@ export default function ChatSearchBar({ channelKey, onJumpTo, onClose }: ChatSea
         </label>
         {!hasQuery && (
           <div className="mt-2 flex flex-wrap items-center gap-1">
-            {HINTS.map((h) => (
-              <Tooltip key={h.label} content={h.title} describe>
+            {hints.map((h) => (
+              <Tooltip key={h.label} content={t(h.titleKey)} describe>
                 <button
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => insertHint(h.insert)}
-                  className={`${GLAZE_PILL} h-5 px-2 font-mono text-[10px]`}
+                  className={`${GLAZE_PILL} h-5 px-2 font-mono text-[10px] text-textSecondary hover:text-textPrimary`}
                 >
                   {h.label}
                 </button>
@@ -229,11 +249,11 @@ export default function ChatSearchBar({ channelKey, onJumpTo, onClose }: ChatSea
 
       {visibleError && <div className="px-4 pb-3 text-xs text-error">{visibleError}</div>}
       {!visibleError && hasQuery && visibleHits.length === 0 && (
-        <div className="px-4 pb-3 text-xs text-textSecondary">Nothing in recent history matches.</div>
+        <div className="px-4 pb-3 text-xs text-textSecondary">{t('chat-search-bar-empty')}</div>
       )}
 
       {visibleHits.length > 0 && (
-        <ul ref={listRef} className="custom-scrollbar min-h-0 flex-1 overflow-y-auto border-t border-white/[0.06] p-1" role="listbox">
+        <ul ref={listRef} className="custom-scrollbar min-h-0 flex-1 overflow-y-auto border-t border-borderSubtle p-1" role="listbox">
           {visibleHits.map((h, i) => (
             <li
               key={`${h.channel}:${h.id}`}
@@ -243,28 +263,28 @@ export default function ChatSearchBar({ channelKey, onJumpTo, onClose }: ChatSea
               onClick={() => jump(h)}
               className={`my-0.5 flex cursor-pointer items-baseline gap-2 rounded-lg border border-transparent px-3 py-1.5 transition-colors duration-150 ${
                 i === active
-                  ? 'bg-white/[0.08]'
-                  : 'hover:bg-white/[0.06]'
+                  ? 'bg-textPrimary/[0.10]'
+                  : 'hover:bg-textPrimary/[0.06]'
               } ${h.flags & F_DELETED ? 'opacity-50' : ''}`}
             >
-              <span className="min-w-[52px] flex-shrink-0 whitespace-nowrap font-mono text-[10px] tabular-nums text-white/35">
+              <span className="min-w-[52px] flex-shrink-0 whitespace-nowrap font-mono text-[10px] tabular-nums text-textMuted">
                 {formatTime(h.ts_ms)}
               </span>
               {channelKey === null && (
-                <span className="flex-shrink-0 text-[10px] text-white/40">#{h.channel.replace(/^[a-z]+:/, '')}</span>
+                <span className="flex-shrink-0 text-[10px] text-textMuted">#{h.channel.replace(/^[a-z]+:/, '')}</span>
               )}
               <span
-                className="flex-shrink-0 text-[12px] font-semibold"
-                style={h.color ? { color: h.color } : undefined}
+                className="flex-shrink-0 text-[12px] font-semibold text-textPrimary"
+                style={h.color ? { color: adjustNameColor(h.color) } : undefined}
               >
                 {h.display_name || h.login}
               </span>
-              <span className={`min-w-0 flex-1 truncate text-[12px] text-textPrimary/90 ${h.flags & F_DELETED ? 'line-through' : ''}`}>
+              <span className={`min-w-0 flex-1 truncate text-[12px] text-textPrimary ${h.flags & F_DELETED ? 'line-through' : ''}`}>
                 {h.content}
               </span>
-              {missing === h.id && (
-                <span className="flex-shrink-0 rounded bg-white/5 px-1.5 py-[1px] text-[9px] uppercase tracking-wide text-white/50">
-                  not in view
+              {missNote?.id === h.id && (
+                <span className="flex-shrink-0 rounded bg-textPrimary/[0.08] px-1.5 py-[1px] text-[9px] uppercase tracking-wide text-textSecondary">
+                  {t(missNote.label)}
                 </span>
               )}
             </li>

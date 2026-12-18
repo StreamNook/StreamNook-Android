@@ -57,7 +57,7 @@ describe('the shared link fixture', () => {
   // Catches a reader that drifts from the JSON Rust writes: an empty scan or a
   // missing kind in the fixture fails here instead of passing for nothing.
   it('holds every kind of link, every answer and a taken link', () => {
-    for (const kind of ['watch', 'badge', 'category']) {
+    for (const kind of ['watch', 'badge', 'category', 'rewards']) {
       expect(links.some((l) => l.kind === kind)).toBe(true);
     }
     for (const state of ['found', 'missing', 'unreachable']) {
@@ -104,7 +104,6 @@ describe('the shared link fixture', () => {
 });
 
 describe('readInboundLink', () => {
-  // Catches a badge link whose missing version stays undefined.
   it('defaults a badge link version to 1', () => {
     expect(readInboundLink({ kind: 'badge', setId: 'clover' })).toEqual(badge('clover', '1'));
     expect(readInboundLink({ kind: 'badge', setId: 'clover', version: '' })).toEqual(badge('clover', '1'));
@@ -112,7 +111,6 @@ describe('readInboundLink', () => {
     expect(readInboundLink({ kind: 'badge', setId: 'clover', version: '3' })).toEqual(badge('clover', '3'));
   });
 
-  // Catches a reader that lets a malformed link through to an opener.
   it('rejects anything that is not a link', () => {
     for (const bad of [
       null,
@@ -131,13 +129,14 @@ describe('readInboundLink', () => {
       { kind: 'category', provider: 'twitch', id: '1234567890123456' },
       { kind: 'category', provider: 'twitch', id: 509658 },
       { kind: 'category', id: '509658' },
+      { kind: 'rewards', segment: 'somewhere' },
+      { kind: 'rewards' },
       { kind: 'other', key: 'x' },
     ]) {
       expect(readInboundLink(bad)).toBeNull();
     }
   });
 
-  // Catches an id check that is looser or stricter than 1 to 15 digits.
   it('accepts a category id of 1 to 15 digits', () => {
     expect(readInboundLink({ kind: 'category', provider: 'twitch', id: '1' })).toEqual(category('1'));
     expect(readInboundLink({ kind: 'category', provider: 'twitch', id: '123456789012345' })).toEqual(
@@ -145,14 +144,12 @@ describe('readInboundLink', () => {
     );
   });
 
-  // Catches a reader that passes unknown fields along to the opener.
   it('returns only the fields it knows', () => {
     expect(readInboundLink({ kind: 'watch', key: 'xqc', extra: 1 })).toEqual(watch('xqc'));
   });
 });
 
 describe('readTakenLink', () => {
-  // Catches a take whose time is not a finite number being treated as a link.
   it('needs a finite at and a readable link', () => {
     expect(readTakenLink({ link: watch('xqc'), at: 86400000 })).toEqual(taken(watch('xqc'), 86400000));
     expect(readTakenLink({ link: watch('xqc'), at: 0 })).toEqual(taken(watch('xqc'), 0));
@@ -255,7 +252,6 @@ describe('openInboundLink', () => {
     expect(calls).toHaveLength(5);
   });
 
-  // Catches an open that leaves an older held link behind, for any kind.
   it('drops a held link first, for every kind', () => {
     for (const link of [watch('xqc'), badge('clover'), category('1')]) {
       holdLink(badge('old'), 5);
@@ -266,7 +262,6 @@ describe('openInboundLink', () => {
 });
 
 describe('the held link', () => {
-  // Catches a hold that keeps two links, or that hands the same one out twice.
   it('holds one link, last wins, and hands it out once', () => {
     clearHeldLink();
     holdLink(badge('a'), 1);
@@ -275,7 +270,6 @@ describe('the held link', () => {
     expect(takeHeld()).toBeNull();
   });
 
-  // Catches a clear that leaves the link behind.
   it('clears', () => {
     holdLink(watch('x'), 1);
     clearHeldLink();
@@ -341,7 +335,6 @@ describe('startLinkDrain', () => {
     expect(h.opened).toHaveLength(1);
   });
 
-  // Catches an event take that carries the mount flag, or that drops the time.
   it('opens an event take with its time and mount false, and a later drain too', async () => {
     const h = harness();
     h.settleListen();
@@ -358,8 +351,6 @@ describe('startLinkDrain', () => {
     ]);
   });
 
-  // Catches a cleanup before listen resolves that still takes or leaks the
-  // listener.
   it('a cleanup before listen resolves takes nothing and unlistens when it does', async () => {
     const h = harness();
     h.slot.value = taken(watch('a'));
@@ -370,7 +361,6 @@ describe('startLinkDrain', () => {
     expect(h.unlisten).toHaveBeenCalledTimes(1);
   });
 
-  // Catches an event that takes after the cleanup.
   it('an event after the cleanup takes nothing', async () => {
     const h = harness();
     h.settleListen();
@@ -394,15 +384,12 @@ describe('startLinkDrain', () => {
     });
     h.settleListen();
     await flush();
-    // The mount take is the one in flight now.
     h.drain.stop();
     finish(taken(watch('inflight'), 3));
     await flush();
     expect(h.opened).toEqual([{ link: watch('inflight'), at: 3, mount: true }]);
   });
 
-  // Catches a drain that lets a failing take, an unreadable payload or a bare
-  // link (no time) throw or open something.
   it('opens nothing and throws nothing for a rejected take or an unreadable payload', async () => {
     const rejecting = harness({ take: vi.fn(() => Promise.reject(new Error('no command'))) });
     rejecting.settleListen();
@@ -418,7 +405,6 @@ describe('startLinkDrain', () => {
     }
   });
 
-  // Catches an open that throws taking the drain down for later links.
   it('a throwing open does not break the next take', async () => {
     const open = vi.fn((link: InboundLinkTarget) => {
       if (link.kind === 'watch' && link.key === 'boom') throw new Error('boom');
@@ -435,8 +421,6 @@ describe('startLinkDrain', () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
-  // Catches a failed registration that loses the link stored before it: the
-  // mount take still runs once.
   it('a rejected listen still drains once on mount', async () => {
     const h = harness();
     h.slot.value = taken(watch('stored'), 2);
@@ -446,7 +430,6 @@ describe('startLinkDrain', () => {
     expect(h.opened).toEqual([{ link: watch('stored'), at: 2, mount: true }]);
   });
 
-  // Catches a rejected listen that drains after the cleanup.
   it('a cleanup before the rejection drains nothing', async () => {
     const h = harness();
     h.slot.value = taken(watch('stored'));
@@ -456,8 +439,6 @@ describe('startLinkDrain', () => {
     expect(h.take).not.toHaveBeenCalled();
   });
 
-  // Catches stop forgetting to unlisten, or unlistening before listen settles
-  // and never again.
   it('stop calls the unlisten the promise resolved to', async () => {
     const h = harness();
     h.settleListen();
@@ -489,7 +470,6 @@ describe('startLinkDrain', () => {
     expect(onStamp.mock.calls.map((c) => c[0])).toEqual([5, 6]);
   });
 
-  // Catches a stamp reader that accepts zero, negatives and non-numbers.
   it('a payload that is not a positive number reaches nothing', async () => {
     const onStamp = vi.fn();
     const h = harness({ onStamp });
@@ -515,7 +495,6 @@ describe('startLinkDrain', () => {
     expect(h.take).not.toHaveBeenCalled();
   });
 
-  // Catches a peek that runs while ready, where the link is taken anyway.
   it('never peeks when ready is true or absent', async () => {
     const peek = vi.fn(async () => 3);
     const readyTrue = harness({ ready: () => true, peek });
@@ -527,7 +506,6 @@ describe('startLinkDrain', () => {
     expect(peek).not.toHaveBeenCalled();
   });
 
-  // Catches a failing peek that throws into the mount.
   it('a rejecting or throwing peek is swallowed', async () => {
     const rejecting = harness({ ready: () => false, peek: vi.fn(() => Promise.reject(new Error('x'))) });
     rejecting.settleListen();
@@ -564,7 +542,6 @@ describe('startLinkDrain', () => {
     expect(h.opened).toHaveLength(1);
   });
 
-  // Catches a post-listen mount take that runs while not ready and loses its link.
   it('the post-listen take while not ready takes nothing and loses nothing', async () => {
     const h = harness({ ready: () => false });
     h.slot.value = taken(watch('boot'));
@@ -574,8 +551,6 @@ describe('startLinkDrain', () => {
     expect(h.slot.value).not.toBeNull();
   });
 
-  // Catches two links stored during boot both opening: the slot replaces, so
-  // only the newer one is there to take.
   it('only the newer of two links stored during boot opens', async () => {
     let ready = false;
     const h = harness({ ready: () => ready });
@@ -626,7 +601,6 @@ describe('startLinkDrain', () => {
     expect(failing.opened).toHaveLength(1);
   });
 
-  // Catches a cleanup during beforeTake that still takes.
   it('a cleanup while beforeTake is pending takes nothing', async () => {
     let release: () => void = () => {};
     const h = harness({ beforeTake: () => new Promise<void>((res) => (release = res)) });
@@ -638,8 +612,6 @@ describe('startLinkDrain', () => {
     expect(h.take).not.toHaveBeenCalled();
   });
 
-  // Catches a drain handed to an event listener that treats the event as the
-  // mount flag.
   it('drain ignores the arguments it is called with', async () => {
     const h = harness();
     h.settleListen();
@@ -667,7 +639,13 @@ describe('inboundLinkOpen source', () => {
 
 describe('createPhoneLinkDoors', () => {
   const label = (link: InboundLinkTarget) =>
-    link.kind === 'watch' ? `watch:${link.key}` : link.kind === 'badge' ? `badge:${link.setId}` : `category:${link.id}`;
+    link.kind === 'watch'
+      ? `watch:${link.key}`
+      : link.kind === 'badge'
+        ? `badge:${link.setId}`
+        : link.kind === 'category'
+          ? `category:${link.id}`
+          : `rewards:${link.segment}`;
 
   function doorsWith(opts: { hold?: boolean; now?: number } = {}) {
     const state = { hold: opts.hold ?? false, now: opts.now ?? 0 };
@@ -776,7 +754,6 @@ describe('createPhoneLinkDoors', () => {
     expect(d.opened).toEqual(['category:1']);
   });
 
-  // Fails without the minute limit, or if a 0 time ever drops a held link.
   it('a link held more than a minute is dropped; a 0 on either side never drops', () => {
     const late = doorsWith({ hold: true });
     late.doors.onLink(category('1'), 1000);

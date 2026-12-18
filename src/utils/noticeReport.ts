@@ -9,7 +9,6 @@
 import { isMainWindow } from './platform';
 import type { NoticeAction } from './notificationMirror';
 
-/** The one shape of Tauri's `invoke` this file needs. */
 export type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 /** How long notice work may hold the first take after boot. */
@@ -101,7 +100,6 @@ let pendingPeek: Promise<unknown> | null = null;
 // True while an automatic write runs: not a person's action.
 let automatic = false;
 
-/** Keep the highest stamp the page has seen. */
 export function noteLinkStamp(stamp: number): void {
   if (Number.isFinite(stamp) && stamp > lastSeen) lastSeen = stamp;
 }
@@ -111,7 +109,6 @@ export function lastSeenLinkStamp(): number {
   return lastSeen;
 }
 
-/** Keep `p` as the pending mount peek, track it, and return it. */
 export function trackLinkPeek<T>(p: Promise<T>): Promise<T> {
   pendingPeek = p;
   const clear = () => {
@@ -136,7 +133,6 @@ export function runAsAutomatic<T>(fn: () => T): T {
   }
 }
 
-/** True while `runAsAutomatic` is running. */
 export function isAutomatic(): boolean {
   return automatic;
 }
@@ -243,7 +239,6 @@ export function watchBootActions<S extends PageWatchState>(
   });
 }
 
-/** For tests: forget every tracked entry, stamp, peek and flag. */
 export function resetNoticeReportForTest(): void {
   work.clear();
   lastSeen = 0;
@@ -271,9 +266,13 @@ export interface NoticeDeps {
   startStream: (channel: string) => void;
   openWhisper: (user: { id: string; login: string; display_name: string; profile_image_url?: string }) => void;
   openDrops: () => void;
-  openBadges: () => void;
+  openBadges: (tab?: string, badgeKey?: string) => void;
   requestChangelog: (version?: string) => void;
   requestWallet: (channel: string) => void;
+  /** The login of the Twitch chat on screen in the main window, if one is. */
+  currentTwitchChatLogin: () => string | undefined;
+  /** Asks the main chat showing this login (null: the chat on screen) to open its Emote Collection. */
+  requestLegendary: (channel: string | null) => void;
   /** True for a settings tab a notification may open (a notification link can come from anywhere). */
   settingsTabAllowed: (tab: string) => boolean;
   openSettings: (tab: string) => void;
@@ -314,7 +313,7 @@ export function openNoticeAction(
       opened();
       return;
     case 'badges':
-      deps.openBadges();
+      deps.openBadges(action.tab ?? undefined, action.badgeKey ?? undefined);
       opened();
       return;
     case 'changelog':
@@ -345,5 +344,23 @@ export function openNoticeAction(
       // Marks it read, opens its chat (after boot when the click started the
       // app) and leaves the jump for that chat.
       return deps.openMention(action.id, action.channel, opened);
+    case 'legendary': {
+      const here = deps.currentTwitchChatLogin();
+      const target = here ?? action.channel;
+      if (!target) {
+        deps.requestLegendary(null);
+        return;
+      }
+      deps.requestLegendary(target);
+      if (here) {
+        opened();
+        return;
+      }
+      deps.afterBoot(() => {
+        deps.startStream(target);
+        opened();
+      });
+      return;
+    }
   }
 }

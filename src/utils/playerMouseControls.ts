@@ -1,12 +1,7 @@
 // Mouse-driven volume for the video player: wheel to change volume, middle click
-// to mute. Shared by the single player (VideoPlayer) and each MultiNook tile so
-// both surfaces feel identical.
-//
-// The wheel over the player is contested — Plyr binds its own wheel handler to
-// its volume slider, and ChannelAboutReveal binds one to the wrapper above the
-// player — so the guard below matters as much as the math.
+// to mute. Shared by the single player and each MultiNook tile.
+// The wheel is contested: Plyr and ChannelAboutReveal bind their own handlers.
 
-/** Anything with volume/muted: a Plyr instance or a bare <video> element. */
 export interface VolumeTarget {
   volume: number;
   muted: boolean;
@@ -15,7 +10,6 @@ export interface VolumeTarget {
 /** Volume moved per wheel notch when the user hasn't picked a step. */
 export const WHEEL_VOLUME_STEP = 0.05;
 
-/** The two scroll gestures that compete for the wheel over the player. */
 export interface PlayerScrollPrefs {
   scroll_volume?: boolean;
   scroll_about_reveal?: boolean;
@@ -60,6 +54,10 @@ export function ignoresPlayerMouse(target: EventTarget | null): boolean {
     el.closest('.plyr__volume') ||
     el.closest('.plyr__menu') ||
     el.closest('.plyr__menu__container') ||
+    el.closest('.glass-flyout') ||
+    el.closest('[role="menu"]') ||
+    el.closest('[role="listbox"]') ||
+    el.closest('[role="dialog"]') ||
     el.closest('[data-no-wheel-volume]')
   );
 }
@@ -76,7 +74,6 @@ export function createWheelAccumulator() {
   let last = 0;
 
   return (event: WheelEvent, now: number): number => {
-    // deltaMode: 0 = pixels, 1 = lines, 2 = pages. Normalize everything to pixels.
     const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1;
     // Natural-scroll inversion. Reported by WebKit only, so it matters on macOS
     // builds and is simply undefined everywhere else.
@@ -103,21 +100,31 @@ export function createWheelAccumulator() {
  * mean scrolling DOWN on a muted player unmutes it. So the mute state is
  * asserted explicitly afterwards: scrolling up off a muted player unmutes it
  * (that's what the gesture means), scrolling down leaves it muted with its
- * level intact.
+ * level intact. The first notch up off a muted player brings back the level
+ * it was muted at; only the notches after it raise the volume (SN-942).
  */
 export function stepVolume(target: VolumeTarget, steps: number, step = WHEEL_VOLUME_STEP) {
-  const raw = target.volume + steps * step;
+  const unmuteSpends = target.muted && steps > 0 && target.volume > 0 ? 1 : 0;
+  const raw = target.volume + (steps - unmuteSpends) * step;
   const volume = Math.min(1, Math.max(0, Math.round(raw * 100) / 100));
   const muted = steps > 0 && volume > 0 ? false : target.muted;
 
-  target.volume = volume;
+  if (target.volume !== volume) target.volume = volume;
   if (target.muted !== muted) target.muted = muted;
 
   return { volume, muted };
 }
 
-/** Flip mute and report the resulting state, for the volume readout. */
-export function toggleVolumeMute(target: VolumeTarget) {
-  target.muted = !target.muted;
-  return { volume: target.volume, muted: target.muted };
+export function toggleVolumeMute(target: VolumeTarget, restoreVolume = 0.5) {
+  const fallback = restoreVolume > 0 ? restoreVolume : 0.5;
+  // At 0% unmuted, a mute toggle means "bring sound back" (same as unmuting
+  // from muted at 0%), so one click or middle-click restores audible sound
+  // immediately and the OSD reports the true restored level (SN-787 / SN-920).
+  if (target.muted || target.volume === 0) {
+    if (target.volume === 0) target.volume = fallback;
+    if (target.muted) target.muted = false;
+    return { volume: target.volume, muted: false };
+  }
+  target.muted = true;
+  return { volume: target.volume, muted: true };
 }

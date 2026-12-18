@@ -1,6 +1,7 @@
 // The Smiley style row's pure parts: the shapes Rust sends, what a tap on a tile
 // does, and how the ring moves while a change is going out. The hook and the
 // picker only wire these to React.
+import { t as translate, type TranslateFn } from '../../i18n';
 
 export interface SmileyFace {
   id: string;
@@ -23,7 +24,6 @@ export interface SmileySetChoice {
 
 export interface SmileyStyle {
   can_switch: boolean;
-  /** The key of the set the account uses. */
   current: string;
   sets: SmileySetChoice[];
   upgrade_url: string;
@@ -51,8 +51,8 @@ export interface SmileyStyleRead {
   rev: number;
 }
 
-export const SMILEY_OPEN_FAILED = 'Could not open your browser.';
-export const SMILEY_SWITCH_FAILED = 'Twitch did not change your smiley style. Try again in a moment.';
+export const SMILEY_OPEN_FAILED_KEY = 'smiley-style-open-failed';
+export const SMILEY_SWITCH_FAILED_KEY = 'smiley-style-switch-failed';
 
 /** Available sets first, the ones that need Prime or Turbo after, each group in Rust's order. */
 export function orderedSets(view: SmileyStyle): SmileySetChoice[] {
@@ -60,13 +60,13 @@ export function orderedSets(view: SmileyStyle): SmileySetChoice[] {
 }
 
 /** The set's name, or a plain stand-in for one this app does not name. */
-export function setTitle(set: SmileySetChoice): string {
-  return set.name || 'Smiley set';
+export function setTitle(set: SmileySetChoice, t: TranslateFn): string {
+  return set.name || t('smiley-style-set-fallback');
 }
 
 /** A tile's accessible name (and the desktop tooltip). */
-export function tileLabel(set: SmileySetChoice): string {
-  return set.available ? setTitle(set) : `${setTitle(set)}, opens Twitch Prime`;
+export function tileLabel(set: SmileySetChoice, t: TranslateFn): string {
+  return set.available ? setTitle(set, t) : t('smiley-style-tile-prime', { name: setTitle(set, t) });
 }
 
 export type TileAction = 'open' | 'switch' | 'none';
@@ -97,14 +97,10 @@ export interface RingState {
 export const INITIAL_RING: RingState = { loaded: false, view: null, pending: null, before: null, queued: null };
 
 export type RingAction =
-  /** The first answer from `get_smiley_style`. */
   | { type: 'load'; view: SmileyStyle | null }
-  /** A later view from Rust. */
   | { type: 'event'; view: SmileyStyle | null }
   | { type: 'tap'; key: string }
-  /** The command answered with the committed view. */
   | { type: 'settled'; view: SmileyStyle }
-  /** The command failed. */
   | { type: 'failed' };
 
 /**
@@ -150,11 +146,9 @@ export interface TileDeps {
   setStyle: (key: string) => Promise<SmileyStyle>;
   /** `openExternal`; false when the browser did not open. */
   open: (url: string) => Promise<boolean>;
-  /** An error toast. */
   toast: (message: string) => void;
 }
 
-/** Runs the tap on a tile: opens the Prime page, switches the set, or does nothing. */
 export async function handleTile(
   view: SmileyStyle,
   key: string,
@@ -163,14 +157,14 @@ export async function handleTile(
 ): Promise<TileAction> {
   const action = tileAction(view, key, pending);
   if (action === 'open') {
-    if (!(await deps.open(view.upgrade_url))) deps.toast(SMILEY_OPEN_FAILED);
+    if (!(await deps.open(view.upgrade_url))) deps.toast(translate(SMILEY_OPEN_FAILED_KEY));
   } else if (action === 'switch') {
     deps.dispatch({ type: 'tap', key });
     try {
       deps.dispatch({ type: 'settled', view: await deps.setStyle(key) });
     } catch (err) {
       deps.dispatch({ type: 'failed' });
-      deps.toast(typeof err === 'string' && err ? err : SMILEY_SWITCH_FAILED);
+      deps.toast(typeof err === 'string' && err ? err : translate(SMILEY_SWITCH_FAILED_KEY));
     }
   }
   return action;

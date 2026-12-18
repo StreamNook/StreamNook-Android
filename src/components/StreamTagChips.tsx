@@ -4,13 +4,9 @@
 // portal, no outside press, no overlay hold). The line resets on its tags'
 // text (`tagLineKey`), never on array identity, so a viewer update that brings
 // the same tags keeps an expanded line open.
-//
-// The overlays it sits in are `pointer-events-none` (VideoPlayer's info
-// overlay): every chip opts back in with `pointer-events-auto`, as the category
-// pill does, while the line itself does not, so the space beside the chips
-// still passes clicks to the video.
 import { useLayoutEffect, useRef, useState } from 'react';
 import { tagChipLabel, tagLineKey } from '../utils/streamTags';
+import { useT } from '../i18n';
 
 export interface StreamTagChipsProps {
   tags: readonly string[];
@@ -21,21 +17,19 @@ export interface StreamTagChipsProps {
   maxWidthClass?: string;
 }
 
-// Room kept at the end of the first line for the "+N" chip.
 const MORE_RESERVE = 46;
 
 const CHIP =
   'pointer-events-auto cursor-pointer inline-flex min-w-0 items-center px-2 py-0.5 rounded-full bg-black/30 border border-white/15 text-white/85 text-[11.5px] leading-4 transition-colors hover:bg-black/45 hover:border-white/30 hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60';
 
 export default function StreamTagChips({ tags, look, onOpen, maxWidthClass = 'max-w-[160px]' }: StreamTagChipsProps) {
+  const t = useT();
   const lineRef = useRef<HTMLDivElement>(null);
   const lastWidth = useRef(0);
   // null = the measuring pass (every chip drawn, so the wrap can be read).
   const [visibleCount, setVisibleCount] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
 
-  // A new tag line measures again from scratch, during render
-  // (adjust-state-on-prop-change), so the measuring pass is the next render.
   const key = tagLineKey(tags);
   const [measuredKey, setMeasuredKey] = useState(key);
   if (key !== measuredKey) {
@@ -44,7 +38,6 @@ export default function StreamTagChips({ tags, look, onOpen, maxWidthClass = 'ma
     setExpanded(false);
   }
 
-  // Which chips sit on the first line; room for "+N" when any wrap.
   useLayoutEffect(() => {
     if (visibleCount !== null || expanded) return;
     const el = lineRef.current;
@@ -95,7 +88,7 @@ export default function StreamTagChips({ tags, look, onOpen, maxWidthClass = 'ma
           key={`${i}-${tag}`}
           type="button"
           data-tag-chip={i}
-          aria-label={tagChipLabel(tag)}
+          aria-label={tagChipLabel(tag, t)}
           onClick={(e) => {
             e.stopPropagation();
             // Focus left here would let Space reopen it after coming back.
@@ -111,7 +104,7 @@ export default function StreamTagChips({ tags, look, onOpen, maxWidthClass = 'ma
         <button
           type="button"
           data-tag-more
-          aria-label={`Show ${hidden} more ${hidden === 1 ? 'tag' : 'tags'}`}
+          aria-label={t('stream-tag-chips-show-more', { count: hidden })}
           onClick={(e) => {
             e.stopPropagation();
             e.currentTarget.blur();

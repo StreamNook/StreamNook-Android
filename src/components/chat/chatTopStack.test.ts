@@ -171,7 +171,8 @@ describe('chat top stack: the shared case file', () => {
   });
 
   it('every request the cases make is one this shell can send, field for field', () => {
-    const fields = tsFields('StackRequest');
+    // `row` is the desktop's alone; Rust leaves it out of the cases when it is off.
+    const fields = tsFields('StackRequest').filter((f) => f !== 'row');
     for (const c of cases) {
       expect(Object.keys(c.request).sort(), c.name).toEqual(fields);
       // typed: a request built from the case is a StackRequest
@@ -250,5 +251,16 @@ describe('chat top stack: the shared case file', () => {
     expect(folded.folded).toContain('charity');
     expect(charityFolded?.open).toBe(false);
     expect(charityFolded?.form).toBe('strip');
+  });
+
+  it('resets collapsed strip height to 0 when toggling strip -> open (SN-899)', () => {
+    const collapsed = [
+      { kind: 'channel_pin' as const, form: 'strip' as const, height: 38, open: false },
+    ];
+    const opened = toggleCard(collapsed, null, [], 'channel_pin');
+    const pin = opened.slots.find((s) => s.kind === 'channel_pin');
+    expect(pin?.open).toBe(true);
+    expect(pin?.form).toBe('open');
+    expect(pin?.height).toBe(0);
   });
 });

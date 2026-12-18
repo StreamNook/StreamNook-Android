@@ -11,48 +11,40 @@
 // as the FREE action, while it opens the paid one. Hardcoding Twitch's words is
 // not just off-brand there, it is actively misleading.
 
+import type { TranslateFn } from '../i18n';
 import type { ProviderId } from '../types/providers';
 
 export interface PlatformTerms {
-    /** The free relationship, as a verb. */
     follow: string;
-    /** The free relationship, once you have it. */
     following: string;
-    /** Undoing the free relationship. */
     unfollow: string;
-    /** The paid relationship, as a verb. */
     paid: string;
-    /** Renewing a lapsed paid relationship. */
     paidAgain: string;
-    /** Giving the paid relationship to someone else. */
     paidGift: string;
-    /** Someone who holds the paid relationship. */
     paidHolder: string;
 }
 
-const TWITCH_LIKE: PlatformTerms = {
-    follow: 'Follow',
-    following: 'Following',
-    unfollow: 'Unfollow',
-    paid: 'Subscribe',
-    paidAgain: 'Resubscribe',
-    paidGift: 'Gift Subs',
-    paidHolder: 'subscriber',
-};
-
-const YOUTUBE: PlatformTerms = {
-    follow: 'Subscribe',
-    following: 'Subscribed',
-    unfollow: 'Unsubscribe',
-    // YouTube's paid tier is a channel MEMBERSHIP, and its button says "Join".
-    paid: 'Join',
-    paidAgain: 'Rejoin',
-    paidGift: 'Gift membership',
-    paidHolder: 'member',
-};
-
-export function platformTerms(provider: ProviderId | string | undefined): PlatformTerms {
-    return provider === 'youtube' ? YOUTUBE : TWITCH_LIKE;
+export function platformTerms(provider: ProviderId | string | undefined, t: TranslateFn): PlatformTerms {
+    if (provider === 'youtube') {
+        return {
+            follow: t('platform-terms-youtube-follow'),
+            following: t('platform-terms-youtube-following'),
+            unfollow: t('platform-terms-youtube-unfollow'),
+            paid: t('platform-terms-youtube-paid'),
+            paidAgain: t('platform-terms-youtube-paid-again'),
+            paidGift: t('platform-terms-youtube-paid-gift'),
+            paidHolder: t('platform-terms-youtube-paid-holder'),
+        };
+    }
+    return {
+        follow: t('platform-terms-twitch-follow'),
+        following: t('platform-terms-twitch-following'),
+        unfollow: t('platform-terms-twitch-unfollow'),
+        paid: t('platform-terms-twitch-paid'),
+        paidAgain: t('platform-terms-twitch-paid-again'),
+        paidGift: t('platform-terms-twitch-paid-gift'),
+        paidHolder: t('platform-terms-twitch-paid-holder'),
+    };
 }
 
 export default platformTerms;

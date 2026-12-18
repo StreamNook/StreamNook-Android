@@ -10,14 +10,17 @@
 //! Playback always reports `PlaybackKind::LocalHls`. See `tiktok_relay` for why.
 
 use crate::models::provider_stream::{CategoryPage, ProviderStream, StreamPage};
+use crate::services::i18n;
 use crate::services::providers::key::make_key;
 use crate::services::providers::source::{
     PlaybackKind, PlaybackQuality, ResolvedPlayback, SignInRequired, SourceCaps, StreamSource,
 };
 use crate::services::tiktok_relay;
+use crate::utils::capped::put_fresh;
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use once_cell::sync::Lazy;
+use sn_i18n::FluentValue;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -116,7 +119,7 @@ pub fn note_live_room(handle: &str, room_id: &str) {
         return;
     }
     if let Ok(mut cache) = ROOMS.lock() {
-        cache.insert(h, (Instant::now(), Some(room_id.to_string())));
+        put_fresh(&mut cache, h, Some(room_id.to_string()), ROOM_TTL);
     }
 }
 
@@ -128,7 +131,7 @@ pub fn note_renditions(room_id: &str, renditions: Vec<TikTokRendition>) {
         return;
     }
     if let Ok(mut cache) = RENDITIONS.lock() {
-        cache.insert(room_id.to_string(), (Instant::now(), renditions));
+        put_fresh(&mut cache, room_id.to_string(), renditions, RENDITION_TTL);
     }
 }
 
@@ -192,7 +195,7 @@ pub(crate) async fn room_id_for(handle: &str) -> Result<Option<String>> {
         .map_err(|e| anyhow!("{}", friendly(&e, handle)))?;
     let room = (!profile.room_id.is_empty()).then(|| profile.room_id.clone());
     if let Ok(mut cache) = ROOMS.lock() {
-        cache.insert(handle.to_string(), (Instant::now(), room.clone()));
+        put_fresh(&mut cache, handle.to_string(), room.clone(), ROOM_TTL);
     }
     Ok(room)
 }
@@ -216,7 +219,10 @@ async fn renditions_for(room_id: &str, handle: &str) -> Result<Vec<TikTokRenditi
                 return Err(SignInRequired {
                     provider: "tiktok",
                     channel: handle.to_string(),
-                    message: format!("@{}'s LIVE is 18+. Sign in to TikTok to watch it.", handle),
+                    message: i18n::t_args(
+                        "rs-tiktok-media-age-sign-in",
+                        &[("handle", FluentValue::from(handle))],
+                    ),
                 }
                 .into());
             };
@@ -228,8 +234,11 @@ async fn renditions_for(room_id: &str, handle: &str) -> Result<Vec<TikTokRenditi
                 Ok(info) => info,
                 Err(E::AgeRestricted(_)) => {
                     return Err(anyhow!(
-                        "@{}'s LIVE is 18+, and your TikTok account can't watch it",
-                        handle
+                        "{}",
+                        i18n::t_args(
+                            "rs-tiktok-media-age-cannot-watch",
+                            &[("handle", FluentValue::from(handle))],
+                        )
                     ))
                 }
                 Err(e) => return Err(anyhow!("{}", friendly(&e, handle))),
@@ -243,7 +252,7 @@ async fn renditions_for(room_id: &str, handle: &str) -> Result<Vec<TikTokRenditi
         .filter(|r| !r.is_empty())
         .ok_or_else(|| anyhow!("this LIVE published no playable rendition"))?;
     if let Ok(mut cache) = RENDITIONS.lock() {
-        cache.insert(room_id.to_string(), (Instant::now(), renditions.clone()));
+        put_fresh(&mut cache, room_id.to_string(), renditions.clone(), RENDITION_TTL);
     }
     Ok(renditions)
 }
@@ -252,13 +261,23 @@ async fn renditions_for(room_id: &str, handle: &str) -> Result<Vec<TikTokRenditi
 fn friendly(e: &tiktok_live::errors::TikTokLiveError, handle: &str) -> String {
     use tiktok_live::errors::TikTokLiveError as E;
     match e {
-        E::UserNotFound(_) | E::ProfileNotFound(_) => format!("@{} was not found on TikTok", handle),
-        E::ProfilePrivate(_) => format!("@{}'s profile is private", handle),
-        E::AgeRestricted(_) => "This TikTok LIVE is 18+".to_string(),
-        E::HostNotOnline(_) | E::RoomIdMissing => {
-            format!("@{} isn't live right now", handle)
-        }
-        other => format!("TikTok did not answer: {}", other),
+        E::UserNotFound(_) | E::ProfileNotFound(_) => i18n::t_args(
+            "rs-tiktok-media-not-found",
+            &[("handle", FluentValue::from(handle))],
+        ),
+        E::ProfilePrivate(_) => i18n::t_args(
+            "rs-tiktok-media-private",
+            &[("handle", FluentValue::from(handle))],
+        ),
+        E::AgeRestricted(_) => i18n::t("rs-tiktok-media-age-18-plus"),
+        E::HostNotOnline(_) | E::RoomIdMissing => i18n::t_args(
+            "rs-tiktok-not-live",
+            &[("handle", FluentValue::from(handle))],
+        ),
+        other => i18n::t_args(
+            "rs-tiktok-media-no-answer",
+            &[("error", FluentValue::from(other.to_string()))],
+        ),
     }
 }
 
@@ -474,9 +493,11 @@ impl TikTokSource {
         // Keep the room cache in step, so a resolve right after a browse row is
         // a cache hit rather than a second scrape.
         if let Ok(mut cache) = ROOMS.lock() {
-            cache.insert(
+            put_fresh(
+                &mut cache,
                 handle.to_string(),
-                (Instant::now(), live.then(|| profile.room_id.clone())),
+                live.then(|| profile.room_id.clone()),
+                ROOM_TTL,
             );
         }
 
@@ -553,9 +574,15 @@ impl StreamSource for TikTokSource {
         quality: &str,
     ) -> Result<ResolvedPlayback> {
         let handle = clean_handle(channel);
-        let room = room_id_for(&handle)
-            .await?
-            .ok_or_else(|| anyhow!("@{} isn't live right now", handle))?;
+        let room = room_id_for(&handle).await?.ok_or_else(|| {
+            anyhow!(
+                "{}",
+                i18n::t_args(
+                    "rs-tiktok-not-live",
+                    &[("handle", FluentValue::from(handle.as_str()))],
+                )
+            )
+        })?;
         let renditions = renditions_for(&room, &handle).await?;
 
         let menu: Vec<PlaybackQuality> = renditions.iter().map(quality_of).collect();
@@ -567,8 +594,11 @@ impl StreamSource for TikTokSource {
         let order = delivery_order(chosen);
         if order.is_empty() {
             return Err(anyhow!(
-                "@{} is streaming in a format StreamNook can't play",
-                handle
+                "{}",
+                i18n::t_args(
+                    "rs-tiktok-media-unsupported-format",
+                    &[("handle", FluentValue::from(handle.as_str()))],
+                )
             ));
         }
         // Each start fails fast and says why (an FLV pull that never names its
@@ -609,7 +639,15 @@ impl StreamSource for TikTokSource {
         // Nothing here played, so nothing cached for this room is trusted
         // again: a retry asks TikTok afresh rather than replaying the same URLs.
         invalidate(&handle);
-        Err(last_err.unwrap_or_else(|| anyhow!("@{} could not be started", handle)))
+        Err(last_err.unwrap_or_else(|| {
+            anyhow!(
+                "{}",
+                i18n::t_args(
+                    "rs-tiktok-media-start-failed",
+                    &[("handle", FluentValue::from(handle.as_str()))],
+                )
+            )
+        }))
     }
 
     /// Session free, unlike the trait default.
@@ -620,9 +658,15 @@ impl StreamSource for TikTokSource {
     /// was enumerated. The ladder comes from the room metadata alone.
     async fn qualities(&self, channel: &str) -> Result<Vec<PlaybackQuality>> {
         let handle = clean_handle(channel);
-        let room = room_id_for(&handle)
-            .await?
-            .ok_or_else(|| anyhow!("@{} isn't live right now", handle))?;
+        let room = room_id_for(&handle).await?.ok_or_else(|| {
+            anyhow!(
+                "{}",
+                i18n::t_args(
+                    "rs-tiktok-not-live",
+                    &[("handle", FluentValue::from(handle.as_str()))],
+                )
+            )
+        })?;
         Ok(renditions_for(&room, &handle)
             .await?
             .iter()
@@ -850,6 +894,19 @@ mod tests {
             r.iter().map(quality_of).collect(),
             r.iter().map(|x| x.vcodec.clone()).collect(),
         )
+    }
+
+    #[test]
+    fn a_directory_row_drops_the_rooms_and_tiers_past_their_time() {
+        let Some(long_ago) = Instant::now().checked_sub(ROOM_TTL * 2) else { return };
+        ROOMS.lock().unwrap().insert("ttl.old".into(), (long_ago, Some("ttl-old-room".into())));
+        RENDITIONS.lock().unwrap().insert("ttl-old-room".into(), (long_ago, vec![audio()]));
+        note_live_room("ttl.new", "ttl-new-room");
+        note_renditions("ttl-new-room", vec![audio()]);
+        assert!(!ROOMS.lock().unwrap().contains_key("ttl.old"));
+        assert!(ROOMS.lock().unwrap().contains_key("ttl.new"));
+        assert!(!has_renditions("ttl-old-room"));
+        assert!(has_renditions("ttl-new-room"));
     }
 
     #[test]

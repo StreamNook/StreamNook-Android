@@ -1,9 +1,14 @@
 use crate::services::account_store::AccountStore;
+use crate::services::i18n::t;
+#[cfg(desktop)]
+use crate::services::i18n::t_args;
 use crate::services::seventv_auth_service::{
     SevenTVAuthService, SevenTVAuthStatus, SevenTVCosmeticsService,
 };
 use log::debug;
 use serde::{Deserialize, Serialize};
+#[cfg(desktop)]
+use sn_i18n::FluentValue;
 use crate::rt::{AppHandle, WebviewWindowBuilder};
 use tauri::{Emitter, Manager, WebviewUrl};
 
@@ -75,6 +80,58 @@ pub fn get_seventv_login_url() -> String {
     SevenTVAuthService::get_login_url()
 }
 
+#[cfg(desktop)]
+fn token_capture_script() -> String {
+    let heading_js = serde_json::to_string(&t("rs-seventv-cosmetics-connected")).unwrap_or_default();
+    let closing_js = serde_json::to_string(&t("rs-seventv-cosmetics-window-closing")).unwrap_or_default();
+    format!(
+        r#"
+        (function() {{
+            let tokenFound = false;
+
+            function checkForToken() {{
+                if (tokenFound) return;
+
+                const token = localStorage.getItem('7tv-token');
+
+                if (token && token.length > 50) {{
+                    tokenFound = true;
+
+                    const overlay = document.createElement('div');
+                    overlay.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.9);z-index:999999;display:flex;align-items:center;justify-content:center;color:white;font-family:sans-serif;';
+                    const box = document.createElement('div');
+                    box.style.textAlign = 'center';
+                    const check = document.createElement('div');
+                    check.style.cssText = 'font-size:48px;margin-bottom:20px;';
+                    check.textContent = '\u2713';
+                    const h1 = document.createElement('h1');
+                    h1.style.color = '#29b6f6';
+                    h1.textContent = {heading_js};
+                    const p = document.createElement('p');
+                    p.textContent = {closing_js};
+                    box.append(check, h1, p);
+                    overlay.appendChild(box);
+                    document.body.appendChild(overlay);
+
+                    setTimeout(() => {{
+                        window.location.href = 'about:blank#7TV_TOKEN=' + encodeURIComponent(token);
+                    }}, 1000);
+                    return;
+                }}
+
+                setTimeout(checkForToken, 500);
+            }}
+
+            setTimeout(checkForToken, 1000);
+
+            setInterval(() => {{
+                if (!tokenFound) checkForToken();
+            }}, 1000);
+        }})();
+    "#
+    )
+}
+
 /// Open 7TV login in an in-app browser window with automatic token capture
 // Desktop-only: opens a 7TV login webview window. Mobile keeps cosmetics
 // rendering/apply; the popup-based login is a desktop-only mechanism.
@@ -86,64 +143,34 @@ pub async fn open_seventv_login_window(app: AppHandle) -> Result<bool, String> {
 
     debug!("[7TV] Opening login window: {}", login_url);
 
-    // Simple JavaScript: find token, navigate to URL with token
-    let token_capture_script = r#"
-        (function() {
-            console.log('[StreamNook 7TV] Token capture script loaded');
-            let tokenFound = false;
-            
-            function checkForToken() {
-                if (tokenFound) return;
-                
-                const token = localStorage.getItem('7tv-token');
-                
-                if (token && token.length > 50) {
-                    tokenFound = true;
-                    console.log('[StreamNook 7TV] Token found! Length:', token.length);
-                    
-                    // Show success overlay
-                    const overlay = document.createElement('div');
-                    overlay.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.9);z-index:999999;display:flex;align-items:center;justify-content:center;color:white;font-family:sans-serif;';
-                    overlay.innerHTML = '<div style="text-align:center;"><div style="font-size:48px;margin-bottom:20px;">✓</div><h1 style="color:#29b6f6;">7TV Connected!</h1><p>This window will close automatically...</p></div>';
-                    document.body.appendChild(overlay);
-                    
-                    // Navigate to URL with token - Rust will read this
-                    setTimeout(() => {
-                        window.location.href = 'about:blank#7TV_TOKEN=' + encodeURIComponent(token);
-                    }, 1000);
-                    return;
-                }
-                
-                setTimeout(checkForToken, 500);
-            }
-            
-            setTimeout(checkForToken, 1000);
-            
-            // Check on URL changes too
-            setInterval(() => {
-                if (!tokenFound) checkForToken();
-            }, 1000);
-        })();
-    "#;
+    let capture_script = token_capture_script();
 
     let _window = WebviewWindowBuilder::new(
         &app,
         &window_label,
         WebviewUrl::External(
-            login_url
-                .parse()
-                .map_err(|e| format!("Invalid URL: {}", e))?,
+            login_url.parse::<tauri::Url>().map_err(|e| {
+                t_args(
+                    "rs-seventv-cosmetics-invalid-url",
+                    &[("error", FluentValue::from(e.to_string()))],
+                )
+            })?,
         ),
     )
-    .title("Connect 7TV Account")
+    .title(&t("rs-seventv-cosmetics-connect-title"))
     .inner_size(900.0, 700.0)
     .center()
     .visible(true)
     .decorations(true)
     .resizable(true)
-    .initialization_script(token_capture_script)
+    .initialization_script(&capture_script)
     .build()
-    .map_err(|e| format!("Failed to create window: {}", e))?;
+    .map_err(|e| {
+        t_args(
+            "rs-seventv-cosmetics-create-window-failed",
+            &[("error", FluentValue::from(e.to_string()))],
+        )
+    })?;
 
     // Poll the window URL for the token
     let app_handle = app.clone();
@@ -308,7 +335,8 @@ pub async fn seventv_graphql_authed(
     operation_name: Option<String>,
     account_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let (token, cleanup) = match account_id.as_deref() {
+    let account_id = account_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let (token, cleanup) = match account_id {
         Some(id) if !is_primary_account(id) => (
             SevenTVAuthService::get_token_for(id)
                 .await
@@ -340,6 +368,126 @@ pub async fn seventv_graphql_authed(
     )
     .await
     .map_err(|e| e.to_string())
+}
+
+pub async fn is_seventv_editor_for_channel(
+    channel: &str,
+    channel_id: Option<&str>,
+    account_id: Option<&str>,
+) -> bool {
+    let account_id = account_id.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed = channel.trim().trim_start_matches('#');
+    if trimmed.contains(':') {
+        return false;
+    }
+    let login = trimmed.to_lowercase();
+    let cid = channel_id.map(str::trim).filter(|s| !s.is_empty());
+    if login.is_empty() && cid.is_none() {
+        return false;
+    }
+    if let Some(hit) = crate::services::seventv_auth_service::get_cached_editor_match(
+        account_id,
+        &login,
+        cid,
+    ) {
+        return hit;
+    }
+    let generation = crate::services::seventv_auth_service::editor_cache_generation();
+    let is_authed = match account_id {
+        Some(id) if !is_primary_account(id) => {
+            SevenTVAuthService::get_auth_status_for(id)
+                .await
+                .is_authenticated
+        }
+        _ => SevenTVAuthService::get_auth_status().await.is_authenticated,
+    };
+    if !is_authed {
+        return false;
+    }
+    let query = crate::services::slash_dispatch::seventv_editable_channels_query();
+    let Ok(res) = seventv_graphql_authed(
+        query,
+        None,
+        Some("EditableChannels".to_string()),
+        account_id.map(str::to_string),
+    )
+    .await
+    else {
+        crate::services::seventv_auth_service::note_editor_lookup_failed(account_id, generation);
+        return false;
+    };
+    if res
+        .get("errors")
+        .and_then(|e| e.as_array())
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        crate::services::seventv_auth_service::note_editor_lookup_failed(account_id, generation);
+        return false;
+    }
+    let editable = crate::services::slash_dispatch::seventv_editable(&res["data"]);
+    let entries: Vec<crate::services::seventv_auth_service::SevenTvEditableEntry> = editable
+        .into_iter()
+        .filter(|ch| ch.manage_emotes)
+        .map(
+            |ch| crate::services::seventv_auth_service::SevenTvEditableEntry {
+                twitch_id: ch.twitch_id.filter(|s| !s.is_empty()),
+                username: ch.username.to_lowercase(),
+            },
+        )
+        .collect();
+    let matched = entries.iter().any(|ch| {
+        (!login.is_empty() && ch.username == login)
+            || (cid.is_some() && ch.twitch_id.as_deref() == cid)
+    });
+    crate::services::seventv_auth_service::set_editor_cache(account_id, entries, generation);
+    matched
+}
+
+const CATALOG_EDITOR_WAIT: std::time::Duration = std::time::Duration::from_millis(1200);
+
+lazy_static::lazy_static! {
+    static ref CATALOG_EDITOR_LOOKUPS: std::sync::Mutex<std::collections::HashSet<String>> =
+        std::sync::Mutex::new(std::collections::HashSet::new());
+}
+
+struct CatalogLookupSlot(String);
+
+impl Drop for CatalogLookupSlot {
+    fn drop(&mut self) {
+        if let Ok(mut inflight) = CATALOG_EDITOR_LOOKUPS.lock() {
+            inflight.remove(&self.0);
+        }
+    }
+}
+
+pub async fn seventv_editor_for_catalog(login: &str) -> bool {
+    if let Some(hit) = crate::services::seventv_auth_service::get_cached_editor_match(None, login, None) {
+        return hit;
+    }
+    let slot = {
+        let Ok(mut inflight) = CATALOG_EDITOR_LOOKUPS.lock() else {
+            return false;
+        };
+        if !inflight.insert(login.to_string()) {
+            return false;
+        }
+        CatalogLookupSlot(login.to_string())
+    };
+    let key = login.to_string();
+    let lookup = tauri::async_runtime::spawn(async move {
+        let _slot = slot;
+        is_seventv_editor_for_channel(&key, None, None).await
+    });
+    matches!(tokio::time::timeout(CATALOG_EDITOR_WAIT, lookup).await, Ok(Ok(true)))
+}
+
+#[tauri::command]
+pub async fn seventv_is_editor_for_channel(
+    channel: String,
+    channel_id: Option<String>,
+    account_id: Option<String>,
+) -> bool {
+    is_seventv_editor_for_channel(&channel, channel_id.as_deref(), account_id.as_deref()).await
 }
 
 // ============================================================================
@@ -376,11 +524,11 @@ pub async fn upload_seventv_profile_picture(user_id: String, data_base64: String
     use crate::services::seventv_auth_service::{profile_picture_mime, SevenTVCosmeticsService};
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.trim())
-        .map_err(|_| "That image could not be read.".to_string())?;
+        .map_err(|_| t("rs-seventv-cosmetics-image-unreadable"))?;
     if bytes.len() > SevenTVCosmeticsService::PROFILE_PICTURE_MAX_BYTES {
-        return Err("That image is larger than 7 MB.".to_string());
+        return Err(t("rs-seventv-cosmetics-image-too-large"));
     }
-    let mime = profile_picture_mime(&bytes).ok_or_else(|| "Use a PNG, JPG, GIF, WebP or AVIF image.".to_string())?;
+    let mime = profile_picture_mime(&bytes).ok_or_else(|| t("rs-seventv-cosmetics-image-format"))?;
     SevenTVCosmeticsService::upload_profile_picture(&user_id, bytes, mime).await.map_err(|e| e.to_string())
 }
 
@@ -415,8 +563,8 @@ async fn own_pick_made(paint: Option<Option<&str>>, badge: Option<Option<&str>>)
     };
     resolver::note_own_pick(&twitch_id, paint, badge);
     if chat_row_view::enabled() {
-        let worn = resolver::resolve(twitch_id.clone()).await;
-        let view = chat_row_view::worn_view(&worn.data.paints, &worn.data.badges);
+        let worn = resolver::resolve_worn(twitch_id.clone()).await;
+        let view = chat_row_view::worn_definitions_view(&worn.data);
         let frame = chat_row_view::cosmetics_frame("", "twitch", &twitch_id, &view);
         crate::services::irc_service::post_frame_to_all(frame).await;
     }
@@ -548,50 +696,35 @@ pub async fn open_seventv_login_window_for_account(
         account_id, login_url
     );
 
-    // Same token-capture script as the primary flow.
-    let token_capture_script = r#"
-        (function() {
-            let tokenFound = false;
-            function checkForToken() {
-                if (tokenFound) return;
-                const token = localStorage.getItem('7tv-token');
-                if (token && token.length > 50) {
-                    tokenFound = true;
-                    const overlay = document.createElement('div');
-                    overlay.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.9);z-index:999999;display:flex;align-items:center;justify-content:center;color:white;font-family:sans-serif;';
-                    overlay.innerHTML = '<div style="text-align:center;"><div style="font-size:48px;margin-bottom:20px;">✓</div><h1 style="color:#29b6f6;">7TV Connected!</h1><p>This window will close automatically...</p></div>';
-                    document.body.appendChild(overlay);
-                    setTimeout(() => {
-                        window.location.href = 'about:blank#7TV_TOKEN=' + encodeURIComponent(token);
-                    }, 1000);
-                    return;
-                }
-                setTimeout(checkForToken, 500);
-            }
-            setTimeout(checkForToken, 1000);
-            setInterval(() => { if (!tokenFound) checkForToken(); }, 1000);
-        })();
-    "#;
+    let capture_script = token_capture_script();
 
     let _window = WebviewWindowBuilder::new(
         &app,
         &window_label,
         WebviewUrl::External(
-            login_url
-                .parse()
-                .map_err(|e| format!("Invalid URL: {}", e))?,
+            login_url.parse::<tauri::Url>().map_err(|e| {
+                t_args(
+                    "rs-seventv-cosmetics-invalid-url",
+                    &[("error", FluentValue::from(e.to_string()))],
+                )
+            })?,
         ),
     )
-    .title("Connect 7TV for this account")
+    .title(&t("rs-seventv-cosmetics-connect-account-title"))
     .inner_size(900.0, 700.0)
     .center()
     .visible(true)
     .decorations(true)
     .resizable(true)
     .data_directory(seventv_profile_dir(&account_id)?)
-    .initialization_script(token_capture_script)
+    .initialization_script(&capture_script)
     .build()
-    .map_err(|e| format!("Failed to create window: {}", e))?;
+    .map_err(|e| {
+        t_args(
+            "rs-seventv-cosmetics-create-window-failed",
+            &[("error", FluentValue::from(e.to_string()))],
+        )
+    })?;
 
     let app_handle = app.clone();
     let label_clone = window_label.clone();
@@ -903,5 +1036,18 @@ mod remint_tests {
         assert!(!remint_due(10 * day, 0));
         assert!(remint_due(7 * day, 0));
         assert!(remint_due(-day, 0));
+    }
+}
+
+#[cfg(test)]
+mod catalog_wait_tests {
+    #[test]
+    fn the_command_list_never_waits_on_an_untimed_7tv_lookup() {
+        let src = include_str!("chat.rs").replace("\r\n", "\n");
+        let start = src.find("pub async fn command_catalog(").expect("command_catalog not found");
+        let rest = &src[start..];
+        let body = &rest[..rest.find("\n}\n").expect("command_catalog has no end")];
+        assert!(body.contains("seventv_editor_for_catalog("));
+        assert!(!body.contains("is_seventv_editor_for_channel("));
     }
 }

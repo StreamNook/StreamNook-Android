@@ -1,13 +1,11 @@
 // Browse, on Kick: the live directory, channel search, and categories.
-//
-// Its own component rather than branches through BrowseScreen, because every
-// Twitch piece there (Helix paging, hype trains, drops, watch streaks) has no
-// Kick counterpart, and a Kick id handed to any of them names an unrelated
-// Twitch channel. The invoke shapes are the desktop Home's, which already
-// drives these same commands.
+// Its own component, not branches through BrowseScreen: every Twitch piece there
+// (Helix paging, hype trains, drops, watch streaks) has no Kick counterpart, and
+// a Kick id handed to any of them names an unrelated Twitch channel.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { X } from 'phosphor-react';
+import { useT } from '../../i18n';
 import { useAppStore } from '../../stores/AppStore';
 import { SettleIn, useSettleIn } from '../ui/SettleIn';
 import { MobileStreamCard } from '../ui/MobileStreamCard';
@@ -44,6 +42,7 @@ export const KickBrowseBody: React.FC<{
   onPickCategory: (c: ProviderCategory) => void;
   onClearCategory: () => void;
 }> = ({ mode, query, view, category, onPickCategory, onClearCategory }) => {
+  const t = useT();
   const startStream = useAppStore((s) => s.startStream);
   const openKick = (row: TwitchStream) => void startStream(row.user_login, { ...row, provider: 'kick' });
   const [streams, setStreams] = useState<TwitchStream[] | null>(null);
@@ -89,11 +88,10 @@ export const KickBrowseBody: React.FC<{
     }
   }, []);
 
-  // Streams: immediately for the directory, debounced while typing a search.
   useEffect(() => {
     if (mode !== 'live') return;
-    const t = setTimeout(() => void loadStreams(), trimmed ? 350 : 0);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => void loadStreams(), trimmed ? 350 : 0);
+    return () => clearTimeout(timer);
   }, [mode, trimmed, loadStreams]);
 
   useEffect(() => {
@@ -133,7 +131,7 @@ export const KickBrowseBody: React.FC<{
                 <button
                   onClick={onClearCategory}
                   className="flex items-center justify-center w-6 h-6 text-textMuted"
-                  aria-label={`Show all of Kick, not just ${category.name}`}
+                  aria-label={t('m-kick-browse-body-show-all-aria', { name: category.name })}
                 >
                   <X size={13} weight="bold" />
                 </button>
@@ -145,7 +143,7 @@ export const KickBrowseBody: React.FC<{
           ) : shownStreams.length === 0 && offlineStreams.length > 0 ? (
             <OfflineChannelsGroup className="pt-1 sn-tabbar-clearance" channels={offlineStreams} onOpen={openKick} />
           ) : shownStreams.length === 0 ? (
-            <EmptyNote text={trimmed ? 'No Kick channels found.' : 'Nothing live on Kick right now.'} />
+            <EmptyNote text={trimmed ? t('m-kick-browse-body-no-channels') : t('m-kick-browse-body-nothing-live')} />
           ) : (
             // The clearance wraps both groups, as on Twitch, so offline
             // channels follow the live cards instead of a tab bar's height
@@ -172,7 +170,7 @@ export const KickBrowseBody: React.FC<{
       ) : categories === null || (loading && shownCategories.length === 0) ? (
         <SkeletonTiles />
       ) : shownCategories.length === 0 ? (
-        <EmptyNote text={trimmed ? 'No categories found.' : 'No categories yet, pull to refresh.'} hint={null} />
+        <EmptyNote text={trimmed ? t('m-kick-browse-body-no-categories') : t('m-kick-browse-body-no-categories-yet')} hint={null} />
       ) : (
         <div className={`${TILE_GRID_CLASS} px-4 sn-tabbar-clearance`}>
           {shownCategories.map((c, i) => (

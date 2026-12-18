@@ -1,14 +1,11 @@
-// Run with: npm test
-// Node strips the types natively, so no test runner is needed.
-//
-// Display formatting only. Window parsing and classification moved to Rust
-// (src-tauri/src/services/badge_window.rs), where their cases are tested.
-
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 
 import { readFileSync } from 'node:fs';
+import { formatNow } from '../i18n/format';
 import { decodeHtmlEntities, formatBadgeDateInfo, proseRangeYear, yearlessFullMonthRange } from './badgeWindow.ts';
+
+const fmt = formatNow();
 
 const at = (iso: string) => new Date(iso).getTime();
 
@@ -16,7 +13,7 @@ const at = (iso: string) => new Date(iso).getTime();
 // locale- and timezone-dependent, so a fixed expectation would only pass in the
 // zone it was written in.
 test('date_info: an ISO stamp is rendered as local wall-clock text', () => {
-  const out = formatBadgeDateInfo('2026-07-24T07:00:00Z');
+  const out = formatBadgeDateInfo('2026-07-24T07:00:00Z', fmt);
   assert.ok(!out.includes('T'), `still machine-shaped: ${out}`);
   assert.ok(!out.includes('Z'), `still carries a zone suffix: ${out}`);
   assert.ok(out.length > 0);
@@ -24,28 +21,25 @@ test('date_info: an ISO stamp is rendered as local wall-clock text', () => {
 
 test('date_info: a stamp with no zone suffix is read as UTC, not as local', () => {
   assert.equal(
-    formatBadgeDateInfo('2026-07-24T07:00'),
-    formatBadgeDateInfo('2026-07-24T07:00:00Z')
+    formatBadgeDateInfo('2026-07-24T07:00', fmt),
+    formatBadgeDateInfo('2026-07-24T07:00:00Z', fmt)
   );
 });
 
 test('date_info: prose windows are already readable and pass through', () => {
-  assert.equal(formatBadgeDateInfo('Dec 1-12'), 'Dec 1-12');
-  assert.equal(formatBadgeDateInfo(''), '');
-  assert.equal(formatBadgeDateInfo(undefined), '');
+  assert.equal(formatBadgeDateInfo('Dec 1-12', fmt), 'Dec 1-12');
+  assert.equal(formatBadgeDateInfo('', fmt), '');
+  assert.equal(formatBadgeDateInfo(undefined, fmt), '');
 });
 
 test('date_info: the year appears only when it is not the current one', () => {
   const stamp = '2026-07-24T07:00:00Z';
-  assert.ok(!formatBadgeDateInfo(stamp, at('2026-11-01T00:00:00Z')).includes('2026'));
+  assert.ok(!formatBadgeDateInfo(stamp, fmt, at('2026-11-01T00:00:00Z')).includes('2026'));
   // Mid-year on purpose: a Jan 1 UTC instant is still the previous year in any
   // zone behind UTC, which would make this assertion pass or fail by locale.
-  assert.ok(formatBadgeDateInfo(stamp, at('2027-06-01T00:00:00Z')).includes('2026'));
+  assert.ok(formatBadgeDateInfo(stamp, fmt, at('2027-06-01T00:00:00Z')).includes('2026'));
 });
 
-// Ugly Sweater (Holiday Hoopla 2025): "between Dec 1- 12", added 1 December
-// 2025. In December 2026 the detail page showed "December 1, 2026 – December
-// 12, 2026", and viewers took last year's badge for an open one.
 test('a year-less range shows the year of the resolved window, not this year', () => {
   const runs2025 = [{ start_ms: at('2025-12-01T12:00:00Z'), end_ms: at('2025-12-12T12:00:00Z') }];
   assert.equal(proseRangeYear(runs2025), 2025);

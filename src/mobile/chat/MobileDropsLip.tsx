@@ -11,6 +11,7 @@ import { barLine, DropsChatBarView, DropsHairline, showsHere, tuckDropsLip } fro
 import { useDropClaim } from '../../components/chat/useDropClaim';
 import { DrawerBody } from '../../components/chat/DropsDrawer';
 import { MobileSheet } from '../ui/MobileSheet';
+import { useT } from '../../i18n';
 
 interface Props {
   /** This chat's Twitch channel id ('' while it is still looked up). */
@@ -18,17 +19,16 @@ interface Props {
   login: string;
 }
 
-// How far down the lip must be pulled to tuck it away.
 const TUCK_PX = 22;
 
 export const MobileDropsLip: React.FC<Props> = ({ channelId, login }) => {
+  const t = useT();
   const enabled = useAppStore((s) => s.settings.chat_design?.show_drops_in_chat ?? true);
   const snapshot = useWatchDrops(enabled);
   const view = snapshot?.view ?? null;
-  const line = view && showsHere(view, channelId, login) ? barLine(view) : null;
+  const line = view && showsHere(view, channelId, login) ? barLine(view, t) : null;
   const [open, setOpen] = useState(false);
   const { claiming, claim } = useDropClaim();
-  // The lip follows a finger pulling it down; far enough tucks it away.
   const [pull, setPull] = useState(0);
   const drag = useRef<{ id: number; y: number; x: number; swiped: boolean } | null>(null);
   // A lip that went away (nothing left here, another channel, the setting
@@ -39,9 +39,10 @@ export const MobileDropsLip: React.FC<Props> = ({ channelId, login }) => {
   return (
     <>
       {tucked ? (
-        // Tucked: the thin progress line on the composer's edge; a tap brings
-        // the lip back. Rust brings it back itself when something is new.
-        <div className="relative z-[1] -mb-px shrink-0">
+        // Tucked: the progress line above the composer's top edge; a tap brings
+        // the lip back. Keep out of `-mb-px` border overlap so the cyan/accent
+        // bar stays clearly visible on phones (SN-562).
+        <div className="relative z-[1] shrink-0">
           <DropsHairline line={line} onShow={() => tuckDropsLip(false)} touch />
         </div>
       ) : (
@@ -72,7 +73,6 @@ export const MobileDropsLip: React.FC<Props> = ({ channelId, login }) => {
             drag.current = null;
             setPull(0);
           }}
-          // A pull is not a tap: it never opens the sheet.
           onClickCapture={(e) => {
             if (pull > 0 || drag.current?.swiped) e.stopPropagation();
           }}

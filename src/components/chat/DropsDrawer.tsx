@@ -5,14 +5,18 @@
 // horizontal bar, and a campaign with one reward draws it as one wide tile.
 // A sibling of the bar (never inside its glass), so its own blur reads the
 // chat behind it.
+import { Fragment } from 'react';
 import { motion } from 'framer-motion';
 import { Check } from 'phosphor-react';
-import type { HereCampaign, HereDrop, WatchDrops } from '../../stores/watchDropsStore';
+import { type HereCampaign, type HereDrop, type WatchDrops } from '../../stores/watchDropsStore';
 import { ACCENT_BUTTON, SUCCESS_FILL } from '../ui/glazeButtons';
 import { Tooltip } from '../ui/Tooltip';
 import { ConnectButton } from './DropsConnectButton';
 import { DropArt } from './DropArt';
 import { splitStatus } from './dropsStatusText';
+import { InventoryStalePill } from '../drops/InventoryStalePill';
+import { useT } from '../../i18n';
+import { Rich } from '../../i18n/Rich';
 
 const EASE = [0.2, 0.8, 0.2, 1] as const;
 
@@ -28,10 +32,11 @@ interface Props {
 type OnClaim = Props['onClaim'];
 
 export default function DropsDrawer({ view, instant, maxHeight, claimingId, onClaim }: Props) {
+  const t = useT();
   return (
     <motion.div
       role="dialog"
-      aria-label="Drops on this channel"
+      aria-label={t('drops-drawer-title')}
       initial={{ opacity: 0, y: 8, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1, transition: instant ? { duration: 0 } : { duration: 0.17, ease: EASE } }}
       exit={{ opacity: 0, y: 6, scale: 0.985, transition: instant ? { duration: 0 } : { duration: 0.11, ease: EASE } }}
@@ -48,35 +53,40 @@ export default function DropsDrawer({ view, instant, maxHeight, claimingId, onCl
 /** What the drawer lists, without its own glass or scroll: desktop's drawer
  *  wraps it in a panel over chat, the phones' lip in a bottom sheet. */
 export function DrawerBody({ view, claimingId, onClaim }: Pick<Props, 'view' | 'claimingId' | 'onClaim'>) {
+  const t = useT();
   // A reward out of reach is nothing left to earn here.
   const left = view.campaigns.reduce((n, c) => n + c.drops.filter((d) => !d.claimed && !d.locked).length, 0);
   const one = view.campaigns.length === 1 ? view.campaigns[0] : null;
   return (
     <>
+        {view.inventory_stale && <InventoryStalePill className="mb-2" />}
         {one ? (
           <>
             <CampaignHeader campaign={one} />
+            <LinkNotice campaign={one} />
             <Rewards campaign={one} claimingId={claimingId} onClaim={onClaim} solo />
           </>
         ) : (
           <>
             <div className="flex items-baseline justify-between gap-3">
               <span className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-textSecondary">
-                Drops on this channel
+                {t('drops-drawer-title')}
               </span>
               <span className="shrink-0 text-[11px] tabular-nums text-textSecondary">
-                {left === 1 ? '1 left' : `${left} left`}
+                {t('drops-drawer-left', { count: left })}
               </span>
             </div>
             {view.campaigns.map((campaign, i) =>
               campaign.drops.length === 1 ? (
-                <WideTile
-                  key={campaign.id}
-                  campaign={campaign}
-                  drop={campaign.drops[0]}
-                  claiming={claimingId === campaign.drops[0].id}
-                  onClaim={onClaim}
-                />
+                <Fragment key={campaign.id}>
+                  <WideTile
+                    campaign={campaign}
+                    drop={campaign.drops[0]}
+                    claiming={claimingId === campaign.drops[0].id}
+                    onClaim={onClaim}
+                  />
+                  <LinkNotice campaign={campaign} />
+                </Fragment>
               ) : (
                 // A campaign with several rewards gets its own header; a rule
                 // above it parts it from whatever came before.
@@ -85,6 +95,7 @@ export function DrawerBody({ view, claimingId, onClaim }: Pick<Props, 'view' | '
                   className={i === 0 ? 'mt-3' : 'mt-3 border-t border-white/[0.06] pt-3'}
                 >
                   <CampaignHeader campaign={campaign} />
+                  <LinkNotice campaign={campaign} />
                   <Rewards campaign={campaign} claimingId={claimingId} onClaim={onClaim} />
                 </section>
               ),
@@ -105,6 +116,7 @@ function CampaignArt({ campaign, small }: { campaign: HereCampaign; small?: bool
 
 /** Name, "Game · 8d left", and "1 of 3" with one segment per reward. */
 function CampaignHeader({ campaign }: { campaign: HereCampaign }) {
+  const t = useT();
   const sub = [campaign.game_name !== campaign.name ? campaign.game_name : '', campaign.ends].filter(Boolean).join(' · ');
   const claimed = campaign.drops.filter((d) => d.claimed).length;
   const total = campaign.drops.length;
@@ -118,20 +130,32 @@ function CampaignHeader({ campaign }: { campaign: HereCampaign }) {
       {campaign.started && total > 1 && (
         <div className="flex shrink-0 items-center gap-[7px] self-start pt-0.5">
           <span className="text-[11px] leading-4 tabular-nums text-textSecondary">
-            {claimed} of {total}
+            {t('drops-drawer-progress', { claimed, total })}
           </span>
           {total <= 8 && (
             <span aria-hidden className="flex gap-[3px]">
               {campaign.drops.map((d) => (
                 <i
                   key={d.id}
-                  className={`block h-1 w-3 rounded-full transition-colors duration-200 ${d.claimed ? 'bg-success' : 'bg-white/[0.16]'}`}
+                  className={`block h-1 w-3 rounded-full transition-colors duration-200 ${d.claimed ? 'bg-success' : 'bg-textPrimary/[0.18]'}`}
                 />
               ))}
             </span>
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** A campaign whose rewards Twitch grants only to a linked game account says
+ *  so up front, with Connect, before any minutes are in. */
+function LinkNotice({ campaign }: { campaign: HereCampaign }) {
+  if (!campaign.needs_link || !campaign.link_url || !campaign.link_prompt) return null;
+  return (
+    <div className="mt-2.5 flex min-w-0 items-center justify-between gap-2.5">
+      <span className="min-w-0 text-[11px] leading-[14px] text-textSecondary">{campaign.link_prompt}</span>
+      <ConnectButton url={campaign.link_url} className="min-w-[64px] shrink-0" />
     </div>
   );
 }
@@ -263,6 +287,7 @@ function WideTile({
   big?: boolean;
   bare?: boolean;
 }) {
+  const t = useT();
   const { time } = splitStatus(drop.status);
   const waiting = !drop.claimed && !drop.ready && !drop.pending && !drop.connect && !drop.watched;
   const campaignLine = bare ? '' : [campaign.name, campaign.ends].filter(Boolean).join(' · ');
@@ -279,7 +304,13 @@ function WideTile({
           </span>
           {waiting && time && (
             <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-textSecondary">
-              <span className={`font-semibold text-textPrimary ${big ? 'text-[15px]' : 'text-[13.5px]'}`}>{time}</span> left
+              <Rich
+                id="drops-drawer-time-left"
+                args={{ time }}
+                tags={{
+                  time: (c) => <span className={`font-semibold text-textPrimary ${big ? 'text-[15px]' : 'text-[13.5px]'}`}>{c}</span>,
+                }}
+              />
             </span>
           )}
           {!big && !waiting && <Trailing drop={drop} linkUrl={campaign.link_url} claiming={claiming} onClaim={onClaim} />}
@@ -297,18 +328,20 @@ function WideTile({
           <div className="flex min-h-[24px] items-center justify-between gap-2">
             <span className={`truncate text-[11px] tabular-nums ${drop.ready && !drop.claimed ? 'text-success' : 'text-textSecondary'}`}>
               {drop.claimed
-                ? 'Claimed'
+                ? t('drops-drawer-claimed')
                 : drop.ready && !drop.pending
-                  ? 'Ready to claim'
+                  ? t('drops-drawer-ready-to-claim')
                   : drop.connect
-                    ? 'Link your game account to claim'
+                    ? drop.needs_link
+                      ? drop.status
+                      : t('drops-drawer-link-game-account')
                     : drop.watched
-                      ? 'Watched, waiting on Twitch'
+                      ? t('drops-drawer-watched-waiting')
                       : drop.bar !== null
-                        ? `${drop.current_minutes} of ${drop.required_minutes} min watched`
+                        ? t('drops-drawer-minutes-watched', { current: drop.current_minutes, required: drop.required_minutes })
                         : drop.status}
             </span>
-            {!waiting && !drop.watched && (
+            {!waiting && !drop.watched && !(drop.connect && drop.needs_link) && (
               <Trailing drop={drop} linkUrl={campaign.link_url} claiming={claiming} onClaim={onClaim} />
             )}
           </div>
@@ -349,6 +382,7 @@ function Trailing({
   onClaim: OnClaim;
   wide?: boolean;
 }) {
+  const t = useT();
   const span = wide ? 'w-full' : 'min-w-[64px] shrink-0';
   // A claim already sent waits for Twitch, one Twitch would not grant needs
   // the game account linked, and one not granted is retried by the
@@ -357,19 +391,20 @@ function Trailing({
     return (
       <span className="flex items-center gap-1 text-[11px] leading-4 text-success">
         <Check size={11} weight="bold" aria-hidden />
-        Claimed
+        {t('drops-drawer-claimed')}
       </span>
     );
   }
   if (drop.pending) {
     return (
       <button type="button" disabled style={SUCCESS_FILL} className={`${ACCENT_BUTTON} ${CAPSULE} ${span}`}>
-        Claiming
+        {t('drops-drawer-claiming')}
       </button>
     );
   }
-  if (drop.connect && linkUrl) {
-    // Opens the game's page to link the account, in the browser.
+  if (drop.connect && linkUrl && !drop.needs_link) {
+    // Opens the game's page to link the account, in the browser. A reward
+    // whose campaign needs the link says so with its own Connect instead.
     return <ConnectButton url={linkUrl} className={span} />;
   }
   if (drop.connect || drop.watched) {
@@ -384,7 +419,7 @@ function Trailing({
         style={SUCCESS_FILL}
         className={`${ACCENT_BUTTON} ${CAPSULE} ${span}`}
       >
-        {claiming ? 'Claiming' : drop.claim_label}
+        {claiming ? t('drops-drawer-claiming') : drop.claim_label}
       </button>
     );
   }
@@ -392,7 +427,11 @@ function Trailing({
   if (!time) return <span className="truncate text-[11px] leading-[14px] text-textSecondary">{drop.status}</span>;
   return (
     <span className="whitespace-nowrap text-[11px] tabular-nums text-textSecondary">
-      <span className={drop.lead ? 'font-semibold text-textPrimary' : ''}>{time}</span> left
+      <Rich
+        id="drops-drawer-time-left"
+        args={{ time }}
+        tags={{ time: (c) => <span className={drop.lead ? 'font-semibold text-textPrimary' : ''}>{c}</span> }}
+      />
     </span>
   );
 }

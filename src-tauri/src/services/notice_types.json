@@ -12,14 +12,14 @@
    "title": "Drop claimed",
    "detail": "When a drop reward is claimed, by you or for you",
    "setting": "live_notifications.notice_drop_claimed",
-   "platforms": ["desktop", "android"]
+   "platforms": ["desktop", "android", "ios"]
   },
   {
    "id": "copied",
    "title": "Copied",
    "detail": "When a link, emote or name is copied",
    "setting": "live_notifications.notice_copied",
-   "platforms": ["desktop", "android"]
+   "platforms": ["desktop", "android", "ios"]
   },
   {
    "id": "quality_changed",
@@ -41,6 +41,13 @@
    "detail": "When a video picks up where you left off",
    "setting": "live_notifications.notice_vod_resumed",
    "platforms": ["desktop"]
+  },
+  {
+   "id": "legendary_chests",
+   "title": "Emote Chests",
+   "detail": "The strip above the chat box when an Emote Chest is waiting",
+   "setting": "live_notifications.notice_legendary_chests",
+   "platforms": ["android", "ios"]
   }
  ]
 }

@@ -42,11 +42,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
 import ChatMessage from './ChatMessage';
 import { useAppStore } from '../stores/AppStore';
-import { MOD_BTTV_WIDE, MOD_HIDDEN, MOD_PREFIX } from '../utils/emoteModifiers';
+import { MOD_BTTV_ROTATE_R, MOD_BTTV_WIDE, MOD_FLIP_X, MOD_HIDDEN, MOD_PREFIX } from '../utils/emoteModifiers';
 
-// A stacked group (a base with zero-width overlays or modifiers on it) draws
-// at the same size and spacing as the base would on its own. It used to be a
-// fixed rem size, so any chat text size above 14px shrank the base.
 function row(segments: unknown[]) {
   return {
     id: 'zw',
@@ -126,5 +123,25 @@ describe('stacked emotes keep the base size', () => {
     expect(html).toContain('inline-grid');
     expect(imgTag(html, 'BaseEmote')).toContain('grid-area:1/1');
     expect(imgTag(html, 'RainTime')).toContain('grid-area:1/1');
+  });
+
+  it('adds responsive 2x/3x srcSet for uncached BTTV emotes (SN-873)', () => {
+    const bttv = {
+      type: 'emote',
+      content: 'catJAM',
+      emote_id: '5f1b0186cf6d2144653d2970',
+      emote_url: 'https://cdn.betterttv.net/emote/5f1b0186cf6d2144653d2970/2x',
+    };
+    const tag = imgTag(render([bttv]), 'catJAM');
+    expect(tag).toContain('srcSet="https://cdn.betterttv.net/emote/5f1b0186cf6d2144653d2970/2x 1x, https://cdn.betterttv.net/emote/5f1b0186cf6d2144653d2970/3x 2x"');
+  });
+
+  it('preserves typed CSS transform order for stacked prefix modifiers (SN-887)', () => {
+    const flip = { type: 'emote', content: 'h!', emote_id: 'flip', emote_url: 'https://cdn.betterttv.net/emote/flip/2x', modifier_flags: MOD_PREFIX | MOD_FLIP_X | MOD_HIDDEN };
+    const rot = { type: 'emote', content: 'r!', emote_id: 'rot', emote_url: 'https://cdn.betterttv.net/emote/rot/2x', modifier_flags: MOD_PREFIX | MOD_BTTV_ROTATE_R | MOD_HIDDEN };
+    const flipThenRot = render([flip, space, rot, space, base]);
+    const rotThenFlip = render([rot, space, flip, space, base]);
+    expect(flipThenRot).toContain('transform:scaleX(-1) rotate(90deg)');
+    expect(rotThenFlip).toContain('transform:rotate(90deg) scaleX(-1)');
   });
 });

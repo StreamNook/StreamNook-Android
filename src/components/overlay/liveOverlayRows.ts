@@ -9,7 +9,6 @@ import type { OverlayMessage } from './sampleMessages';
 
 type BadgeInfo = { localUrl?: string; url?: string; image_url_4x?: string; image_url_2x?: string; image_url_1x?: string };
 
-/** The image a resolved Twitch badge draws with. */
 export const twitchBadgeUrl = (info: BadgeInfo): string | undefined =>
   info.localUrl || info.image_url_4x || info.image_url_2x || info.image_url_1x || info.url;
 
@@ -109,9 +108,22 @@ export function systemRowForOverlay(m: BackendChatMessage, provider: ProviderId)
   };
 }
 
-/** Whether a stored chat row is a system row rather than a chatter's message. */
 export const isSystemRow = (m: BackendChatMessage): boolean => {
   if (m.user_id === 'tw-system' || m.username === 'System') return true;
   const tags = m.tags as unknown;
   return tags instanceof Map && tags.get('user-id') === 'tw-system';
 };
+
+/** The ids a channel's moderators removed: single deletions plus every row
+ *  of a user who was timed out or banned. The overlay fades these out. */
+export function moderatedIds(slice: {
+  deletedMessageIds?: ReadonlySet<string>;
+  clearedUserContexts?: ReadonlyMap<string, { affectedMessageIds: ReadonlySet<string> }>;
+  overlayRemovedIds?: ReadonlySet<string>;
+}): Set<string> {
+  const out = new Set<string>([...(slice.deletedMessageIds ?? []), ...(slice.overlayRemovedIds ?? [])]);
+  for (const entry of slice.clearedUserContexts?.values() ?? []) {
+    for (const id of entry.affectedMessageIds) out.add(id);
+  }
+  return out;
+}

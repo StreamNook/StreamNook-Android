@@ -6,7 +6,7 @@ import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createRevealRise } from './ui/revealRise';
 import { AnimatePresence, motion } from 'framer-motion';
 import './mobile.css';
-import { useAppStore } from '../stores/AppStore';
+import { registerMobileSettingsDelegate, useAppStore } from '../stores/AppStore';
 import { applyNativeInsetsOnce } from './nativeInsets';
 import { useThemeBoot } from '../boot/useThemeBoot';
 import { useMobileBoot } from './boot/useMobileBoot';
@@ -48,11 +48,13 @@ import { installMentionInbox } from './mentions/mentionInbox';
 import { SongsScreen } from './screens/SongsScreen';
 import { installWhisperInbox } from './whispers/whisperInbox';
 import { MobileClipSheet } from './watch/MobileClipSheet';
+import { StreamQueueSheet } from './ui/StreamQueueSheet';
 import { MobileClipEditor } from './watch/MobileClipEditor';
 import { MobileChannelSheet } from './watch/MobileChannelSheet';
 import { ChannelHoldSheet } from './ui/ChannelHold';
 import { BadgeSheet } from './chat/BadgeSheet';
 import LoadingWidget from '../components/LoadingWidget';
+import { useT } from '../i18n';
 import DeviceLoginOverlay from '../components/DeviceLoginOverlay';
 import ToastManager from '../components/ToastManager';
 import { usePlatformAccountSync } from '../hooks/usePlatformAccountSync';
@@ -64,6 +66,7 @@ import { useAutomationNotify } from '../hooks/useAutomationNotify';
 const TAB_ORDER = ['following', 'browse', 'chats', 'rewards', 'you'] as const;
 
 const MobileApp: React.FC = () => {
+  const t = useT();
   useThemeBoot();
   useMobileBoot();
   // Kick account state (connected, name, busy) for the composer and Accounts.
@@ -186,13 +189,45 @@ const MobileApp: React.FC = () => {
       ],
       { duration: 200, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' },
     );
-  });
+  }, [chatsRise, chatsShown, shellHidden]);
+
+  useEffect(() => {
+    document.body.dataset.snMobile = 'true';
+    return () => {
+      delete document.body.dataset.snMobile;
+    };
+  }, []);
 
   useEffect(() => installBackHandler(), []);
+  useEffect(() => {
+    registerMobileSettingsDelegate({
+      open: (initialTab, initialSection, initialRow) => {
+        const nav = useMobileNavStore.getState();
+        const tabToMobileView: Record<string, string> = {
+          player: 'Player',
+          chat: 'Chat',
+          moderation: 'Moderation',
+          theme: 'Theme',
+          notifications: 'Notifications',
+          automations: 'Automations',
+          cache: 'Cache',
+          support: 'Support',
+          backup: 'Backup',
+          adfree: 'Ad-free',
+          'ad-free': 'Ad-free',
+          'whats-new': "What's New",
+        };
+        const view = (initialTab && tabToMobileView[initialTab.toLowerCase()]) || nav.settingsView || 'Player';
+        nav.openSettings(view, initialSection ? { section: initialSection, title: initialRow } : undefined);
+      },
+      close: () => {
+        useMobileNavStore.getState().closeSettings();
+      },
+    });
+    return () => registerMobileSettingsDelegate(null);
+  }, []);
   useEffect(() => installLifecycle(), []);
-  // The mentions unread count (the You row and the chat menu read it).
   useEffect(() => installMentionInbox(), []);
-  // Whisper status and Rust's whisper changes, for the inbox and the conversation sheet.
   useEffect(() => installWhisperInbox(), []);
   // Teach the resolver what this screen can show, before any stream resolves.
   useEffect(() => installVideoCap(), []);
@@ -208,7 +243,7 @@ const MobileApp: React.FC = () => {
     <div className="sn-mobile bg-background text-textPrimary">
       {isBooting ? (
         <div className="flex-1 min-h-0 flex items-center justify-center">
-          <LoadingWidget fullScreen={false} message="Loading StreamNook" size={56} />
+          <LoadingWidget fullScreen={false} message={t('m-mobile-app-loading')} size={56} />
         </div>
       ) : needsSetup ? (
         /* FIRST RUN WINS OVER AUTH, and the order here is the whole point: the
@@ -247,8 +282,8 @@ const MobileApp: React.FC = () => {
                 key={activeTab}
                 className="flex-1 min-h-0 flex flex-col"
                 initial={{ opacity: 0, x: 28 * direction }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -28 * direction }}
+                animate={{ opacity: 1, x: 0, pointerEvents: 'auto' }}
+                exit={{ opacity: 0, x: -28 * direction, pointerEvents: 'none' }}
                 transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
               >
                 {activeTab === 'following' && <FollowingScreen />}
@@ -263,7 +298,6 @@ const MobileApp: React.FC = () => {
               </KeptSurface>
             )}
           </div>
-          {/* Floating pill bar (fixed) and the full-screen layers above it. */}
           {/* Chats is a full-screen surface: no tab bar there. */}
           <MobileTabBar hidden={shellCovered || chatsShown} />
           {/* Browsing (no chat on screen): a new mention's or whisper's card
@@ -282,14 +316,12 @@ const MobileApp: React.FC = () => {
               <InboxArrival side="right" surface="home" />
             </div>
           )}
-          {/* The inbox from the title row's button: the same sheet as a chat's tray. */}
           <InboxSheet surface="home" />
           <CategoryStreamsScreen />
           {/* Over the category drill (same z, later in the page), under Chats and the watch layer. */}
           <TagScreen />
           <WatchScreen />
           <CosmeticsScreen />
-          {/* You > Your clips; a clip plays in the clip sheet over it. */}
           <MyClipsScreen />
           <SettingsScreen />
           {/* Over settings and the watch layer: the chat menu opens it too. */}
@@ -302,14 +334,12 @@ const MobileApp: React.FC = () => {
               MobileSheet, so it clears the watch layer regardless of position
               here. */}
           <MobileClipSheet />
-          {/* Create clip: the player's Clip button and `/clip`, on Rust's clip session. */}
           <MobileClipEditor />
-          {/* A channel's videos and clips, from the player's avatar and the offline room. */}
           <MobileChannelSheet />
           {/* A held card's sheet: one for every card, so a card that moves or
               goes away after a press never takes the sheet with it. */}
           <ChannelHoldSheet />
-          {/* A badge tapped anywhere: rows, the +N fold, profiles. */}
+          <StreamQueueSheet />
           <BadgeSheet />
         </>
       )}

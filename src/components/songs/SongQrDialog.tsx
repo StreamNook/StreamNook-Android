@@ -1,12 +1,7 @@
 // A song link as a QR code, to open it on a phone: a dialog centered over the
 // window (and over the player's full screen, lifted like every modal chat can
 // open), on a dim backdrop with no blur, since it may sit over a playing
-// stream. It pops in from the button that opened it. Under the code: the link
-// with Copy link, then every way to open it on this computer (each music app
-// installed for its service, and the browser). Closes on Escape (the same
-// press leaves full screen alone), a press outside it, or Close, and gives
-// the keyboard back to the button that opened it. The code is drawn from
-// songQr.ts with the StreamNook logo at its center.
+// stream. Escape closes it and the same press leaves full screen alone.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -14,6 +9,7 @@ import { Check, Copy, Globe, Link2, X } from 'lucide-react';
 import logoUrl from '../../assets/streamnook-logo-128.webp';
 import { useOutsidePress } from '../../hooks/useOutsidePress';
 import { useAppStore } from '../../stores/AppStore';
+import { useT } from '../../i18n';
 import { SONG_LAYER_ATTR, type SongApp } from '../../utils/songLinks';
 import { SocialLogo } from '../ui/SocialLogo';
 import { Tooltip } from '../ui/Tooltip';
@@ -23,11 +19,8 @@ import { QUIET_ZONE, qrHeading, qrModel, shortLink, type QrModel, type SongQrReq
 
 /** The code's tile, quiet zone included. */
 const QR_PX = 300;
-/** The modules' near-black. */
 const INK = '#111317';
-/** The house easing for the fades. */
 const EASE = [0.2, 0.8, 0.2, 1] as const;
-/** The dialog's heading, in Inter like the panel's. */
 const HEADING: CSSProperties = {
   fontFamily: '"Inter", var(--app-font, sans-serif)',
   fontWeight: 780,
@@ -36,6 +29,7 @@ const HEADING: CSSProperties = {
 
 /** The code, on a transparent ground (the tile is the white). */
 function QrCode({ model }: { model: QrModel }) {
+  const t = useT();
   const side = model.size + QUIET_ZONE * 2;
   const { knockout, logo } = model;
   return (
@@ -44,7 +38,7 @@ function QrCode({ model }: { model: QrModel }) {
       width={QR_PX}
       height={QR_PX}
       role="img"
-      aria-label="QR code"
+      aria-label={t('songs-qr-code-aria')}
       className="block"
     >
       <path d={model.modules} fill={INK} />
@@ -72,26 +66,24 @@ export interface SongQrCardProps {
   artist: string;
   /** The music apps on this computer for the link's service, its default first. */
   apps: readonly SongApp[];
-  /** Ids for the heading, so the dialog is named by it. */
   headingId?: string;
   onClose: () => void;
-  /** Open the link in an app, or in the browser (null). */
   onOpen: (app: SongApp | null) => void;
 }
 
-/** What the dialog holds. */
 export function SongQrCard({ request, title, artist, apps, headingId, onClose, onOpen }: SongQrCardProps) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
   }, [copied]);
   const copy = () => {
     navigator.clipboard
       .writeText(request.url)
       .then(() => setCopied(true))
-      .catch(() => useAppStore.getState().addToast('Could not copy the link', 'error'));
+      .catch(() => useAppStore.getState().addToast(t('songs-qr-copy-failed'), 'error'));
   };
   const mark = markOf(request.service);
   // Null for a link too long for any code: the dialog still opens it and copies it.
@@ -108,19 +100,18 @@ export function SongQrCard({ request, title, artist, apps, headingId, onClose, o
         </span>
         <div className="flex min-w-0 flex-1 flex-col pt-px">
           <h2 id={headingId} className="text-[18px] leading-[23px] text-textPrimary [text-wrap:balance]" style={HEADING}>
-            {qrHeading(request)}
+            {qrHeading(request, t)}
           </h2>
           <p className="mt-1 truncate text-[13px] leading-[18px] text-textMuted">
             <span className="font-medium text-textSecondary">{title}</span>
             {artist && <span> · {artist}</span>}
           </p>
         </div>
-        {/* On the heading's first line, a step quieter than the content. */}
-        <Tooltip content="Close" side="bottom">
+        <Tooltip content={t('common-close')} side="bottom">
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={t('common-close')}
             className="-mr-2 -mt-[3px] flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-textMuted transition-colors hover:text-textPrimary"
           >
             <X size={18} />
@@ -137,12 +128,12 @@ export function SongQrCard({ request, title, artist, apps, headingId, onClose, o
             <QrCode model={model} />
           </div>
           <p className="mt-3 text-center text-[12.5px] leading-[17px] text-textMuted">
-            Point your phone's camera at the code
+            {t('songs-qr-point-camera')}
           </p>
         </>
       ) : (
         <p className="glass-tile mt-5 flex h-20 items-center justify-center !rounded-[20px] px-6 text-center text-[13px] leading-[18px] text-textMuted">
-          This link is too long for a QR code
+          {t('songs-qr-too-long')}
         </p>
       )}
 
@@ -162,9 +153,9 @@ export function SongQrCard({ request, title, artist, apps, headingId, onClose, o
           {/* Both words hold the space, so the button never changes size;
               the shorter one keeps to its icon. */}
           <span className="grid text-left">
-            <span className={`col-start-1 row-start-1 ${copied ? 'invisible' : ''}`}>Copy link</span>
+            <span className={`col-start-1 row-start-1 ${copied ? 'invisible' : ''}`}>{t('common-copy-link')}</span>
             <span className={`col-start-1 row-start-1 ${copied ? '' : 'invisible'}`} aria-live="polite">
-              {copied ? 'Copied' : ''}
+              {copied ? t('common-copied') : ''}
             </span>
           </span>
         </button>
@@ -172,7 +163,7 @@ export function SongQrCard({ request, title, artist, apps, headingId, onClose, o
 
       <div className="mt-5 border-t border-borderSubtle pt-4">
         <h3 className="text-[11.5px] font-semibold uppercase leading-4 tracking-[0.06em] text-textMuted">
-          On this computer
+          {t('songs-qr-on-this-computer')}
         </h3>
         <div className="mt-3 flex flex-wrap gap-2">
           {apps.map((app) => (
@@ -185,7 +176,7 @@ export function SongQrCard({ request, title, artist, apps, headingId, onClose, o
               <span className="flex h-[17px] w-[17px] shrink-0 items-center justify-center" aria-hidden="true">
                 <SocialLogo platform={mark} size={markSize(request.service, 16)} />
               </span>
-              {`Open in ${app.app}`}
+              {t('songs-link-open-in', { name: app.app })}
             </button>
           ))}
           <button
@@ -194,7 +185,7 @@ export function SongQrCard({ request, title, artist, apps, headingId, onClose, o
             className={`${GLAZE_PILL} flex h-9 items-center gap-2 pl-2.5 pr-3.5 text-[12.5px]`}
           >
             <Globe size={15} className="shrink-0 text-textSecondary" aria-hidden="true" />
-            Open in your browser
+            {t('songs-link-open-in-browser')}
           </button>
         </div>
       </div>
@@ -202,14 +193,12 @@ export function SongQrCard({ request, title, artist, apps, headingId, onClose, o
   );
 }
 
-/** What Tab can reach inside the dialog: shown, enabled controls. */
 function tabStops(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('button, a[href], [tabindex]:not([tabindex="-1"])')].filter(
     (el) => !el.hasAttribute('disabled') && el.getClientRects().length > 0,
   );
 }
 
-/** The Motion setting is Off: nothing animates. */
 const motionOff = () => typeof document !== 'undefined' && document.documentElement.dataset.motion === 'off';
 
 /** Where the card grows from, as shares of its box: the opening button's
@@ -231,7 +220,6 @@ function originToward(card: HTMLElement, from: HTMLElement | null): { x: number;
 }
 
 export interface SongQrDialogProps {
-  /** The link shown, or null while closed. */
   request: SongQrRequest | null;
   title: string;
   artist: string;
@@ -250,12 +238,10 @@ export function SongQrDialog({ request, title, artist, apps, from, onClose, onOp
   const pressedInside = useOutsidePress(open, [cardRef], onClose);
   const off = motionOff();
 
-  // Placed before the first paint, so the pop starts from the button.
   useLayoutEffect(() => {
     if (open && cardRef.current) setOrigin(originToward(cardRef.current, from));
   }, [open, from]);
 
-  // The keyboard moves in, and back to the button on close.
   useEffect(() => {
     if (!open) return;
     cardRef.current?.focus({ preventScroll: true });

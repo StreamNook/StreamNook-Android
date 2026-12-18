@@ -1,13 +1,8 @@
 // Your identity and your picks, shared by the You tab's identity card, the 7TV
-// account row and Edit profile, so a change made in Edit profile shows on the
-// card the moment you go back, with no second read.
-//
-// Rust builds every answer: `own_identity_header` (saved for the next cold
-// launch, so `own_identity_header_cached` paints the first frame), the two
-// picker halves (`cosmetics_picker_state`, `external_cosmetics_state`) and the
-// Twitch bio. This store only holds them and lets the screens flip a pick at
-// once and put it back when the write is refused, as the iPhone's
-// CosmeticsScreenModel does.
+// account row and Edit profile, so a change in Edit profile shows on the card
+// with no second read. Rust builds every answer; this store only holds them and
+// lets screens flip a pick and put it back when the write is refused, as the
+// iPhone's CosmeticsScreenModel does.
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
@@ -21,6 +16,7 @@ import type {
 } from '../../types/profileView';
 import { connectSevenTv as runSevenTvSignIn, getSevenTvStatus } from '../cosmetics/sevenTvConnect';
 import { Logger } from '../../utils/logger';
+import { t as translate } from '../../i18n';
 
 export interface PicksUser {
   userId: string;
@@ -37,20 +33,16 @@ interface PicksState {
   identityFresh: boolean;
   sn: StreamNookPickerView | null;
   ext: ExternalPickerView | null;
-  /** The account's Twitch bio; null until read. */
   bio: string | null;
   /** Whether a 7TV session is stored, and whose. Read on its own because the
    *  external half waits on 7TV's paint catalog and the account row should not. */
   sevenTv: { signedIn: boolean; userId: string | null } | null;
-  /** A 7TV sign-in is on screen. */
   connecting: boolean;
 
-  /** Your identity: the saved copy first when there is none yet, then fresh. */
   loadIdentity: (user: PicksUser) => Promise<void>;
   /** The badge order changed (SN-296): the saved header, which Rust re-ranks
    *  on read with no network; with none saved for this account, a full read. */
   rerankIdentity: (user: PicksUser) => Promise<void>;
-  /** Both picker halves, the bio and the 7TV status; each lands on its own. */
   loadPicks: (user: PicksUser, opts?: { external?: boolean }) => Promise<void>;
   patchSn: (fn: (sn: StreamNookPickerView) => StreamNookPickerView) => void;
   patchExt: (fn: (ext: ExternalPickerView) => ExternalPickerView) => void;
@@ -61,7 +53,6 @@ interface PicksState {
    *  stored, or null (with a toast saying why when it is not just a cancel). */
   connectSevenTv: (twitchUserId: string) => Promise<string | null>;
   disconnectSevenTv: () => Promise<boolean>;
-  /** 7TV refused a write because the session lapsed. */
   sevenTvExpired: () => void;
 }
 
@@ -76,13 +67,11 @@ const once = (key: string, run: () => Promise<void>): Promise<void> => {
   return p;
 };
 
-/** Drops answers that belong to another account. */
 const forUser = (get: () => PicksState, userId: string) => get().userId === userId;
 
 export const usePicksStore = create<PicksState>((set, get) => {
   const toast = (message: string) => useAppStore.getState().addToast(message, 'error');
 
-  /** Starts a fresh slate when the account changed. */
   const claim = (userId: string) => {
     if (get().userId === userId) return;
     set({ userId, identity: null, identityFresh: false, sn: null, ext: null, bio: null, sevenTv: null, connecting: false });
@@ -199,15 +188,15 @@ export const usePicksStore = create<PicksState>((set, get) => {
         if (!status.is_authenticated) {
           // A token was stored but does not count as a session (expired or
           // refused). Saying so is what keeps Connect from looking dead.
-          toast('7TV did not finish signing you in. Try again.');
+          toast(translate('m-picks-store-seventv-unfinished'));
           return null;
         }
         const id = status.user_id ?? get().sevenTv?.userId ?? null;
-        if (!id) toast('7TV did not identify your account.');
+        if (!id) toast(translate('m-picks-store-seventv-no-account'));
         return id;
       } catch (err) {
         Logger.error('[Picks] 7TV sign-in failed:', err);
-        toast('Could not sign in to 7TV.');
+        toast(translate('m-picks-store-seventv-sign-in-failed'));
         return null;
       } finally {
         set({ connecting: false });
@@ -221,7 +210,7 @@ export const usePicksStore = create<PicksState>((set, get) => {
         return true;
       } catch (err) {
         Logger.error('[Picks] 7TV sign-out failed:', err);
-        toast('Could not sign out of 7TV.');
+        toast(translate('m-picks-store-seventv-sign-out-failed'));
         return false;
       }
     },
@@ -255,7 +244,6 @@ export function useOwnPicks(user: PicksUser | null, active = true): void {
       void now.loadIdentity(who);
       void now.loadPicks(who, { external: false });
     });
-    // Your badge order changed in some window (SN-296): the header row follows it.
     const unlistenOrder = listen('badge-order-changed', () => {
       void usePicksStore.getState().rerankIdentity(who);
     });

@@ -4,9 +4,9 @@
 // prints is worked out there; the screen only lays it out.
 import { invoke } from '@tauri-apps/api/core';
 import type { BadgeArt } from '../../services/badgeStanding';
+import { formatWhen } from '../../utils/formatWhen';
 
 export interface CampaignChannel {
-  /** The broadcaster's Twitch user id. */
   id: string;
   name: string;
 }
@@ -40,6 +40,8 @@ export interface CampaignCard {
   /** "3 rewards · 2d left". */
   detail: string;
   needs_link: boolean;
+  /** Rust's line shown with the link page when `needs_link`; null otherwise. */
+  link_prompt: string | null;
   link_url: string | null;
   meta_label: string;
   channels: CampaignChannel[];
@@ -88,6 +90,7 @@ export interface RewardsDrops {
   /** `Nothing matches “rust”.` when a search left every list empty (no
    *  sections are drawn then); empty otherwise. */
   no_match: string;
+  inventory_stale?: boolean;
 }
 
 /** `refresh` reads Twitch again; otherwise Rust re-filters its last read by `query`. */
@@ -129,6 +132,17 @@ export interface EarnChip {
   icon_url: string | null;
 }
 
+export interface RowProgress {
+  done: number;
+  total: number;
+  line: string;
+}
+
+export interface MissingRowAction {
+  label: string;
+  target: string;
+}
+
 export interface MissingRow {
   key: string;
   title: string;
@@ -143,6 +157,21 @@ export interface MissingRow {
   urgent: boolean;
   /** The sharp art for this row's `image` (Rust `BadgeArt`); absent when there is none. */
   art?: BadgeArt;
+  /** The card's tooltip: how it is earned, in a sentence. */
+  hint?: string | null;
+  /** The random-draw note's tooltip. */
+  random_hint?: string | null;
+  /** Every channel it counts on, when the note names only how many. */
+  channels_hint?: string | null;
+  /** The campaign's category, as a link. */
+  category?: MissingRowAction | null;
+  /** The reward needs a linked game account first. */
+  needs_link?: boolean;
+  link_prompt?: string | null;
+  /** How far along the row is ("57 of 120 min watched", "9 of 20 collected"). */
+  progress?: RowProgress | null;
+  /** What tapping the card opens (`campaign:<id>`, `legendary`, `connect_drops`, `category:<name>`). */
+  action?: MissingRowAction | null;
 }
 
 export interface CatchUp {
@@ -153,12 +182,16 @@ export interface CatchUp {
   notes: string[];
 }
 
+export type CatchUpView = CatchUp;
+
 export interface MissingNow {
   state: 'hidden' | 'loading' | 'failed' | 'none' | 'list';
   refreshing: boolean;
   closes: string;
   catch_up: CatchUp | null;
   rows: MissingRow[];
+  /** "Last checked earlier": the list is from an older read. */
+  stale_note?: string | null;
 }
 
 export interface BadgeWall {
@@ -183,7 +216,7 @@ export function blurbText(parts: TextPart[], now: number = Date.now()): string {
     .map((part) => {
       if (part.ms == null) return part.text ?? '';
       const date = new Date(part.ms);
-      return date.toLocaleString(undefined, {
+      return formatWhen(date, undefined, {
         month: 'short',
         day: 'numeric',
         ...(date.getFullYear() === year ? {} : { year: 'numeric' }),

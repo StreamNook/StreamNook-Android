@@ -82,14 +82,12 @@ describe('tierUpdates', () => {
   });
 });
 
-// The old TypeScript picker and its 30 s poll are gone: the controller only
-// translates, and acts on a stall once per Rust episode.
 describe('DropProgressController', () => {
   const src = readFileSync(resolve(__dirname, '../components/plugins/DropProgressController.tsx'), 'utf8');
   it('has no picker or poll of its own', () => {
     // (`get_active_drop_campaigns` stays: the provider half still resolves reward names with it.)
     expect(src).not.toMatch(/pickCurrentDrop|setInterval|get_drops_inventory|get_drop_progress/);
-    expect(src).toContain('useWatchDrops(!externalDropsProvider)');
+    expect(src).toContain('useWatchDrops(!externalOwnsDisplay)');
   });
   it('acts on a stall only after claiming the episode', () => {
     expect(src).toMatch(/invoke<boolean>\('ack_drop_stall', \{ episode: stallEpisode \}\)[\s\S]{0,80}if \(mine\) await handleFarmedStreamStall\(\)/);

@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use regex::{Regex, RegexBuilder};
 
 use crate::services::chat_history::SweepEntry;
+use crate::services::i18n::{t, t_args};
+use sn_i18n::FluentValue;
 
 /// What a nuke does to each person (or message) it catches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,9 +38,11 @@ impl NukeAction {
     /// "delete", "ban" or "timeout 600s".
     pub fn describe(&self) -> String {
         match self {
-            NukeAction::Delete => "delete".to_string(),
-            NukeAction::Ban => "ban".to_string(),
-            NukeAction::Timeout(s) => format!("timeout {s}s"),
+            NukeAction::Delete => t("rs-nuke-action-delete"),
+            NukeAction::Ban => t("rs-nuke-action-ban"),
+            NukeAction::Timeout(s) => {
+                t_args("rs-nuke-action-timeout", &[("seconds", FluentValue::from(*s as i64))])
+            }
         }
     }
 }
@@ -107,14 +111,18 @@ pub fn parse_pattern(raw: &str) -> Result<Regex, String> {
                     .case_insensitive(kept.contains('i'))
                     .multi_line(kept.contains('m'))
                     .build()
-                    .map_err(|e| format!("invalid regex: {e}"));
+                    .map_err(|e| {
+                        t_args("rs-nuke-invalid-regex", &[("error", FluentValue::from(e.to_string()))])
+                    });
             }
         }
     }
     RegexBuilder::new(&regex::escape(raw))
         .case_insensitive(true)
         .build()
-        .map_err(|e| format!("invalid pattern: {e}"))
+        .map_err(|e| {
+            t_args("rs-nuke-invalid-pattern", &[("error", FluentValue::from(e.to_string()))])
+        })
 }
 
 /// Parse everything after `/nuke`, reading from the right: the last word is
@@ -122,19 +130,19 @@ pub fn parse_pattern(raw: &str) -> Result<Regex, String> {
 pub fn parse_nuke_args(args: &str) -> Result<ParsedNuke, String> {
     let tokens: Vec<&str> = args.split_whitespace().collect();
     if tokens.len() < 3 {
-        return Err("usage: /nuke <pattern> <action> <past[:future]>  e.g. /nuke spam ban 5m:1m".to_string());
+        return Err(t("rs-nuke-usage"));
     }
     let window_tok = tokens[tokens.len() - 1];
     let (past, future) = parse_window(window_tok).ok_or_else(|| {
-        format!("last argument must be a window like \"5m\" or \"5m:1m\", not \"{window_tok}\"")
+        t_args("rs-nuke-bad-window", &[("token", FluentValue::from(window_tok))])
     })?;
     let action_tok = tokens[tokens.len() - 2];
     let action = parse_action_token(action_tok).ok_or_else(|| {
-        format!("second-to-last argument must be \"delete\", \"ban\", or a duration like \"10m\", not \"{action_tok}\"")
+        t_args("rs-nuke-bad-action", &[("token", FluentValue::from(action_tok))])
     })?;
     let source = tokens[..tokens.len() - 2].join(" ").trim().to_string();
     if source.is_empty() {
-        return Err("pattern is required".to_string());
+        return Err(t("rs-nuke-pattern-required"));
     }
     let pattern = parse_pattern(&source)?;
     Ok(ParsedNuke { pattern, source, action, past_seconds: past, future_seconds: future })
@@ -181,19 +189,40 @@ pub fn sweep(entries: &[SweepEntry], parsed: &ParsedNuke, cutoff_ms: i64) -> (us
 
 /// The line printed after a nuke runs.
 pub fn ran_line(parsed: &ParsedNuke, matched: usize, users: usize) -> String {
-    format!(
-        "/nuke pattern \"{}\" → {} on {} message(s) from {} user(s){}",
-        parsed.source,
-        parsed.action.describe(),
-        matched,
-        users,
-        if parsed.future_seconds > 0 { format!(". Future window: {}s.", parsed.future_seconds) } else { ".".to_string() }
-    )
+    let action = parsed.action.describe();
+    if parsed.future_seconds > 0 {
+        t_args(
+            "rs-nuke-ran-future",
+            &[
+                ("pattern", FluentValue::from(parsed.source.as_str())),
+                ("action", FluentValue::from(action)),
+                ("messages", FluentValue::from(matched as i64)),
+                ("users", FluentValue::from(users as i64)),
+                ("futureSeconds", FluentValue::from(parsed.future_seconds as i64)),
+            ],
+        )
+    } else {
+        t_args(
+            "rs-nuke-ran",
+            &[
+                ("pattern", FluentValue::from(parsed.source.as_str())),
+                ("action", FluentValue::from(action)),
+                ("messages", FluentValue::from(matched as i64)),
+                ("users", FluentValue::from(users as i64)),
+            ],
+        )
+    }
 }
 
 /// The line printed when a future window closes.
 pub fn closed_line(source: &str, extra: usize) -> String {
-    format!("/nuke window closed for pattern \"{source}\". Caught {extra} additional user(s) during the future window.")
+    t_args(
+        "rs-nuke-window-closed",
+        &[
+            ("pattern", FluentValue::from(source)),
+            ("count", FluentValue::from(extra as i64)),
+        ],
+    )
 }
 
 // ───────────────────────────── records and windows ─────────────────────────────
@@ -254,6 +283,28 @@ fn announce(channel: &str) {
     }
 }
 
+/// How many rooms keep their last nuke for `/undo`.
+const ROOMS_KEPT: usize = 64;
+
+/// Past `ROOMS_KEPT`, the oldest nukes can no longer be undone. A room with a
+/// window still open keeps its own.
+fn forget_oldest(s: &mut State) {
+    let excess = s.last.len().saturating_sub(ROOMS_KEPT);
+    if excess == 0 {
+        return;
+    }
+    let mut closed: Vec<(u64, String)> = s
+        .last
+        .iter()
+        .filter(|(ch, _)| !s.active.contains_key(*ch))
+        .filter_map(|(ch, record)| record.lock().ok().map(|r| (r.id, ch.clone())))
+        .collect();
+    closed.sort_unstable();
+    for (_, ch) in closed.into_iter().take(excess) {
+        s.last.remove(&ch);
+    }
+}
+
 /// Remember a nuke that just ran, and open its future window when it has one.
 /// Returns the record's id.
 pub fn remember(channel: &str, broadcaster_id: &str, parsed: &ParsedNuke, affected: Vec<Affected>, now_ms: i64) -> u64 {
@@ -281,6 +332,7 @@ pub fn remember(channel: &str, broadcaster_id: &str, parsed: &ParsedNuke, affect
             s.active.entry(ch.clone()).or_default().push(record);
             recount(&s);
         }
+        forget_oldest(&mut s);
     }
     if opened {
         announce(&ch);
@@ -597,10 +649,12 @@ mod tests {
     #[test]
     fn lines_read_as_before() {
         let p = parse_nuke_args("spam ban 5m:1m").unwrap();
-        assert_eq!(ran_line(&p, 3, 2), "/nuke pattern \"spam\" → ban on 3 message(s) from 2 user(s). Future window: 60s.");
+        assert_eq!(ran_line(&p, 3, 2), "/nuke pattern \"spam\" → ban on 3 messages from 2 users. Future window: 60s.");
         let q = parse_nuke_args("spam delete 5m").unwrap();
-        assert_eq!(ran_line(&q, 0, 0), "/nuke pattern \"spam\" → delete on 0 message(s) from 0 user(s).");
-        assert_eq!(closed_line("spam", 4), "/nuke window closed for pattern \"spam\". Caught 4 additional user(s) during the future window.");
+        assert_eq!(ran_line(&q, 0, 0), "/nuke pattern \"spam\" → delete on 0 messages from 0 users.");
+        assert_eq!(ran_line(&q, 1, 1), "/nuke pattern \"spam\" → delete on 1 message from 1 user.");
+        assert_eq!(closed_line("spam", 4), "/nuke window closed for pattern \"spam\". Caught 4 additional users during the future window.");
+        assert_eq!(closed_line("spam", 1), "/nuke window closed for pattern \"spam\". Caught 1 additional user during the future window.");
     }
 
     #[test]
@@ -622,6 +676,36 @@ mod tests {
         let plan = take_last("winroom").unwrap();
         assert_eq!(plan.affected.len(), 1);
         assert!(take_last("winroom").is_none());
+    }
+
+    #[test]
+    fn only_the_latest_rooms_keep_a_nuke_to_undo_and_an_open_window_keeps_its_own() {
+        let parsed = parse_nuke_args("raid ban 1m").unwrap();
+        let record = |id: u64| {
+            Arc::new(Mutex::new(Record {
+                id,
+                channel: format!("room{id}"),
+                broadcaster_id: "42".into(),
+                source: parsed.source.clone(),
+                pattern: parsed.pattern.clone(),
+                action: parsed.action,
+                ran_at_ms: 0,
+                affected: Vec::new(),
+                initial_affected: 0,
+                future_expires_ms: 0,
+                seen: HashSet::new(),
+            }))
+        };
+        let mut s = State::default();
+        s.active.insert("room0".into(), vec![record(0)]);
+        for id in 0..ROOMS_KEPT as u64 + 10 {
+            s.last.insert(format!("room{id}"), record(id));
+            forget_oldest(&mut s);
+        }
+        assert_eq!(s.last.len(), ROOMS_KEPT);
+        assert!(s.last.contains_key("room0"), "its window is open");
+        assert!(!s.last.contains_key("room1"));
+        assert!(s.last.contains_key(&format!("room{}", ROOMS_KEPT + 9)), "the newest can be undone");
     }
 
     #[test]

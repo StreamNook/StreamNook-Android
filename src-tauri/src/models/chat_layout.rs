@@ -205,6 +205,10 @@ pub struct ReplyInfo {
     /// The parent author's name as rows show it (`services::chatter_name`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub parent_shown_name: String,
+    /// The parent author's chat color as their own rows wear it, for the
+    /// quoted name (`services::chatter_name`). Empty when never seen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent_color: String,
     /// The quoted parent tokenized the way its own row would be: with the
     /// channel and platform it was said in. The page has only the home
     /// channel's sets, so in combined chat it could not do this for a reply
@@ -250,6 +254,10 @@ pub struct MessageMetadata {
     /// System message for subscriptions/donations
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_message: Option<String>,
+    /// The emotes an Emote Chest share notice names, rarest first
+    /// (`legendary_emotes::pulls_from_tags`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legendary_pulls: Option<Vec<crate::services::legendary_emotes::LegendaryPull>>,
     /// True when the chat rule engine (services::chat_rules) has evaluated
     /// this message: the row treats the fields below as authoritative and
     /// runs no matcher of its own. False on optimistic local rows.
@@ -268,6 +276,8 @@ pub struct MessageMetadata {
     /// Built-in event tint (raid, returning chatter, first message, self).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built_in: Option<BuiltInStamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streamnook_tier: Option<StreamnookTierStamp>,
     /// Ids of the user's saved filters this message satisfies. A pane bound
     /// to a filter id shows only rows carrying it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -351,6 +361,12 @@ pub struct BuiltInStamp {
     pub label: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StreamnookTierStamp {
+    pub tier: String,
+    pub color: String,
+}
+
 /// Represents a parsed segment of a chat message
 /// These segments are pre-calculated in Rust for instant React rendering
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -382,6 +398,8 @@ pub enum MessageSegment {
         /// row's first paint. Absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         local_path: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_unlisted: bool,
     },
     Emoji {
         content: String,
@@ -589,6 +607,14 @@ pub struct ViewBadge {
     /// it, so a badge that arrives later (7TV, a member's) goes in by rank.
     #[serde(default)]
     pub rank: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_url: Option<String>,
 }
 
 /// One piece of a drawn body.
@@ -625,6 +651,8 @@ pub enum ViewSpan {
         /// table in `emote_service`, routing bits removed).
         #[serde(default, skip_serializing_if = "is_zero")]
         effects: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifier_codes: Vec<String>,
     },
     Cheer {
         text: String,
@@ -657,6 +685,8 @@ pub struct ViewEmote {
     /// A modifier that draws nothing itself and only lends its effect.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlisted: bool,
     /// The emote's id on its service. Set together with `credit`, only when the core can say who
     /// made it: a native shell's tap on the emote asks `emote_credit` with both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -779,6 +809,7 @@ mod tests {
             modifier_flags: None,
             is_personal: None,
             local_path: None,
+            is_unlisted: false,
         }
     }
 

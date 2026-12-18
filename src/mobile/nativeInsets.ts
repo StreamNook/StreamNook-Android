@@ -38,11 +38,9 @@ export function applyNativeInsetsOnce(): void {
   }
 }
 
-/** One CSS length var off <html>, in px. 0 when absent or unparseable. */
-function cssPx(name: string): number {
-  if (typeof window === 'undefined') return 0;
-  const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const n = parseFloat(raw);
+/** One CSS length var off a cached computed style, in px. 0 when absent or unparseable. */
+function cssPx(style: CSSStyleDeclaration, name: string): number {
+  const n = parseFloat(style.getPropertyValue(name).trim());
   return Number.isFinite(n) ? n : 0;
 }
 
@@ -58,25 +56,26 @@ export interface ResolvedInsets {
 }
 
 /**
- * Numeric insets, for layout math that cannot be expressed in CSS.
- *
- * The floating mini player is the caller that needs this: its clamp has to keep
- * the box out of the status bar AND out of the system gesture strips, and that
- * clamp is arithmetic on a drag position rather than a style.
+ * Numeric insets, for layout math that cannot be expressed in CSS (the mini
+ * player's drag clamp).
  *
  * Reads the CSS vars rather than the bridge directly, so it picks up whichever
  * source last wrote them (MainActivity's push, or applyNativeInsetsOnce after a
  * reload) and degrades to zeroes on desktop and in a dev browser.
  */
 export function readInsets(): ResolvedInsets {
+  if (typeof window === 'undefined') {
+    return { top: 0, right: 0, bottom: 0, left: 0, gestureLeft: 0, gestureRight: 0, gestureTop: 0, gestureBottom: 0 };
+  }
+  const style = getComputedStyle(document.documentElement);
   return {
-    top: cssPx('--sn-inset-t'),
-    right: cssPx('--sn-inset-r'),
-    bottom: cssPx('--sn-inset-b'),
-    left: cssPx('--sn-inset-l'),
-    gestureLeft: cssPx('--sn-gesture-l'),
-    gestureRight: cssPx('--sn-gesture-r'),
-    gestureTop: cssPx('--sn-gesture-t'),
-    gestureBottom: cssPx('--sn-gesture-b'),
+    top: cssPx(style, '--sn-inset-t'),
+    right: cssPx(style, '--sn-inset-r'),
+    bottom: cssPx(style, '--sn-inset-b'),
+    left: cssPx(style, '--sn-inset-l'),
+    gestureLeft: cssPx(style, '--sn-gesture-l'),
+    gestureRight: cssPx(style, '--sn-gesture-r'),
+    gestureTop: cssPx(style, '--sn-gesture-t'),
+    gestureBottom: cssPx(style, '--sn-gesture-b'),
   };
 }

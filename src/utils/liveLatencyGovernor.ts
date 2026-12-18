@@ -127,8 +127,9 @@ export interface LatencyGovernorOptions {
    * steeper gain (~0.12) so even a few hundred ms over produces real catch-up.
    */
   gain?: number;
-  /** Optional label for logs. */
   label?: string;
+  /** When true, the viewer deliberately scrubbed behind live; hold 1.0x instead of catching up. */
+  isPausedByUser?: () => boolean;
   /** Optional debug logger (callers pass their own to avoid a logger dependency here). */
   log?: (msg: string) => void;
 }
@@ -153,11 +154,6 @@ function forwardBuffer(video: HTMLVideoElement): number {
   }
 }
 
-/**
- * Start the governor against a live hls.js instance. Returns a stop function that
- * clears the loop and restores normal playback rate. Safe to call the stop function
- * more than once.
- */
 export function startLatencyGovernor(
   hls: Hls,
   video: HTMLVideoElement,
@@ -178,7 +174,6 @@ export function startLatencyGovernor(
   const lowestOwned = floor != null || options.latencyTarget != null ? slowRate : 1.0;
   const release = options.release ?? 0.15;
   const finishRate = options.finishRate ?? 1.03;
-  // Latency-targeting hysteresis: a catch-up in progress (see `release`).
   let catchingUp = false;
   const getTarget =
     options.getTarget ??
@@ -197,7 +192,6 @@ export function startLatencyGovernor(
   const tick = () => {
     if (video.paused || video.seeking) return;
 
-    // Hand control back to the user if they've chosen a speed outside our band.
     const rate = video.playbackRate;
     if (rate < lowestOwned - 0.005 || rate > ceiling) return;
 
@@ -205,9 +199,10 @@ export function startLatencyGovernor(
     const band = bandOf();
     const fb = forwardBuffer(video);
 
-    // A very large forward buffer means the user scrubbed back into the DVR window;
-    // leave it to them (Go Live snaps back to live).
-    if (fb > target + dvrSlack) {
+    // A deliberate user rewind or very large forward buffer means the viewer
+    // wants to stay behind live; leave it to them (Go Live snaps back to live).
+    if (options.isPausedByUser?.() || fb > target + dvrSlack) {
+      catchingUp = false;
       resetRate();
       return;
     }
@@ -295,7 +290,6 @@ export function startLatencyGovernor(
     // time-stretcher engaged for most of a session (measured 88% of ticks).
     if (desired === 1.0 && rate !== 1.0 && Math.abs(rate - 1.0) <= 0.0049) next = 1.0;
     if (Math.abs(next - rate) > 0.0049 || (next === 1.0 && rate !== 1.0)) {
-      // Round away float dust so repeated ramp arithmetic stays on clean values.
       video.playbackRate = Math.round(next * 1000) / 1000;
       const detail = usingLatency
         ? `behind-live ${(latency as number).toFixed(1)}s (target ${latencyTargetVal}s, buffer ${fb.toFixed(1)}s)`

@@ -10,6 +10,7 @@ import {
   isCosmeticsRegistryLoaded,
 } from '../services/supabaseService';
 import { COSMETIC_ASSET_CHAT_BY_SLUG } from './cosmeticAssets';
+import { useT } from '../i18n';
 
 // Paid tiers worth celebrating, highest first (a subscriber payment also grants
 // the supporter badge, so prefer announcing the higher tier). The free default
@@ -19,23 +20,14 @@ const PAID_SLUGS = ['streamnook-subscriber', 'streamnook-supporter'] as const;
 const NOTE_DURATION_MS = 7000;
 
 /**
- * A small, transient glass note that confirms a tier unlock the instant a paid
- * entitlement lands for the CURRENT user — e.g. right after they complete a
- * purchase on streamnook.app, delivered live through the cosmetics realtime
- * channel (no app restart). Deliberately a quiet auto-fading note rather than a
- * toast: this fires at most a couple of times in a user's lifetime, so it should
- * feel like a small reward, not a routine notification.
- *
- * Only a GROWTH in entitlements triggers it. The first observation after the
- * registry loads is recorded as a silent baseline, so existing supporters never
- * see it on launch.
+ * A quiet auto-fading glass note confirming a tier unlock the moment a paid entitlement
+ * lands live for the current user. Only a growth in entitlements triggers it; the first
+ * observation after the registry loads is a silent baseline.
  */
 export const EntitlementUnlockNote = () => {
+  const t = useT();
   const userId = useAppStore((s) => s.currentUser?.user_id);
 
-  // The entitlement slugs we've already accounted for. Null until a baseline is
-  // taken (which only happens once the registry has actually loaded), so the
-  // initial load is never mistaken for a new unlock.
   const knownSlugsRef = useRef<Set<string> | null>(null);
   const baselineUserIdRef = useRef<string | undefined>(undefined);
   const [unlocked, setUnlocked] = useState<{ slug: string; name: string } | null>(null);
@@ -47,10 +39,7 @@ export const EntitlementUnlockNote = () => {
       return;
     }
 
-    // Record what the user already owns so only a FUTURE growth counts as an
-    // unlock. Never notifies. No-op until Rust says the cosmetics have really
-    // loaded, so we don't baseline against an empty set and then "discover"
-    // their existing badges as brand new. A version above 0 is not enough:
+    // No-op until Rust says the cosmetics have really loaded. A version above 0 is not enough:
     // after a reboot or an update the first snapshot arrives before Rust's
     // read finishes (`cosmeticsLoaded: false`, no grants), and a baseline taken
     // from it announced every supporter's tier again on each launch.
@@ -63,10 +52,6 @@ export const EntitlementUnlockNote = () => {
       return true;
     };
 
-    // Fires on every cosmetics-registry change (load complete, realtime grant,
-    // focus refetch). Calling setState here is the endorsed pattern: state set
-    // from an external-system subscription callback, not synchronously in the
-    // effect body.
     const onChange = () => {
       if (knownSlugsRef.current === null || baselineUserIdRef.current !== userId) {
         establishBaseline();
@@ -87,8 +72,6 @@ export const EntitlementUnlockNote = () => {
       }
     };
 
-    // Baseline now if the registry is already loaded; otherwise onChange will
-    // take the baseline on the first load it observes.
     establishBaseline();
     const unsub = subscribeCosmeticsVersion(onChange);
     return unsub;
@@ -125,10 +108,10 @@ export const EntitlementUnlockNote = () => {
               <div className="space-y-1">
                 <p className="text-textPrimary text-xs font-semibold flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-amber-300 flex-shrink-0" />
-                  {unlocked.name} unlocked
+                  {t('entitlement-unlock-note-title', { name: unlocked.name })}
                 </p>
                 <p className="text-textSecondary text-xs leading-relaxed">
-                  Your badge and perks are active now. Thanks for supporting StreamNook.
+                  {t('entitlement-unlock-note-body')}
                 </p>
               </div>
             </div>

@@ -1,12 +1,5 @@
 // Playing a Twitch clip on the phone, without losing the live stream.
 //
-// A clip link in chat used to be a DEAD TAP on mobile. LinkPreviewCard routes a
-// clip to `openClipModal`, which flips a store field - but <ClipModal /> is
-// mounted only in the desktop shell (App.tsx), and MobileApp never imported it.
-// The state changed and nothing rendered.
-//
-// This is the mobile consumer of that same store field.
-//
 // It plays the clip in ITS OWN <video>, deliberately NOT through the mobile HLS
 // engine. Two reasons, both load-bearing:
 //   1. `resolve_clip_media` returns a signed direct MP4, and useMobileHlsEngine
@@ -15,11 +8,6 @@
 //   2. The engine's own header documents that there is exactly one player
 //      instance and that its module state would have to move into the hook if a
 //      second surface appeared. A private <video> here avoids forcing that.
-//
-// The Rust side was already built for this shape: resolve_clip_media's docstring
-// says it resolves "WITHOUT touching any global live-stream state ... so the
-// main stream/chat keeps running underneath and the user lands back exactly
-// where they were when the modal closes."
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../stores/AppStore';
@@ -29,6 +17,7 @@ import { usePageState } from '../ui/usePageState';
 import { openExternal } from '../../utils/openExternal';
 import { Logger } from '../../utils/logger';
 import PenroseMarch from '../../components/PenroseMarch';
+import { useT } from '../../i18n';
 
 interface ClipResolveResult {
   url: string;
@@ -45,6 +34,7 @@ const ClipBody: React.FC<{ url: string; title?: string; onClose: () => void }> =
   title,
   onClose,
 }) => {
+  const t = useT();
   const [src, setSrc] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -93,7 +83,7 @@ const ClipBody: React.FC<{ url: string; title?: string; onClose: () => void }> =
   }, []);
 
   return (
-    <MobileSheet open onClose={onClose} title={title ?? 'Clip'} maxHeightFraction={0.6}>
+    <MobileSheet open onClose={onClose} title={title ?? t('mobile-clip-sheet-title')} maxHeightFraction={0.6}>
       <div className="px-3 pb-3">
         <div className="relative w-full aspect-video bg-black rounded-lg overflow-hidden">
           {src ? (

@@ -93,23 +93,21 @@ describe('playNotificationSound', () => {
   });
 
   it('recreates a closed AudioContext on next play (SN-789)', async () => {
-    let created = 0;
-    let instance: FakeAudioContext | null = null;
+    const instances: FakeAudioContext[] = [];
     class TrackingAudioContext extends FakeAudioContext {
       constructor() {
         super();
-        created += 1;
-        instance = this;
+        instances.push(this);
       }
     }
     vi.stubGlobal('window', { AudioContext: TrackingAudioContext });
     vi.resetModules();
     const { playSound } = await import('./notificationSound');
     playSound('boop');
-    expect(created).toBe(1);
-    instance!.state = 'closed';
+    expect(instances).toHaveLength(1);
+    instances[0].state = 'closed';
     playSound('boop');
-    expect(created).toBe(2);
+    expect(instances).toHaveLength(2);
     expect(tonesStarted).toBe(2);
   });
 
@@ -176,6 +174,27 @@ describe('playNotificationSound', () => {
       playTestNotificationSound({ ...on, play_sound: false });
       playTestNotificationSound(undefined);
       expect(tonesStarted).toBe(0);
+    });
+
+    it('gates bursts of automation sounds so simultaneous go-lives do not stack (SN-714)', async () => {
+      const { playAutomationSound } = await import('./notificationSound');
+      for (let i = 0; i < 6; i++) playAutomationSound('boop', 100);
+      expect(tonesStarted).toBe(1);
+      vi.advanceTimersByTime(1500);
+      playAutomationSound('boop', 100);
+      expect(tonesStarted).toBe(2);
+    });
+
+    it('respects longer retro durations like granvals before allowing the next notification ping (SN-714)', async () => {
+      const { playNotificationSound } = await import('./notificationSound');
+      playNotificationSound('granvals');
+      const afterFirst = tonesStarted;
+      vi.advanceTimersByTime(2100);
+      playNotificationSound('boop');
+      expect(tonesStarted).toBe(afterFirst);
+      vi.advanceTimersByTime(1500);
+      playNotificationSound('boop');
+      expect(tonesStarted).toBe(afterFirst + 1);
     });
   });
 });

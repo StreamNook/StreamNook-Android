@@ -1,6 +1,5 @@
-// The identity chips beside a person's name: their worn 7TV paint, their
-// StreamNook atmosphere, and a link to their 7TV profile. One set, used by the
-// plain user card and a member's card, so the two always match.
+// The identity chips beside a person's name. One set, used by the plain user card and
+// a member's card, so the two always match.
 
 import { computePaintStyle } from '../../services/seventvService';
 import type { Atmosphere } from '../../services/atmospheres';
@@ -8,15 +7,13 @@ import { openBadgesOnStreamNookInMain, openBadgesWithPaintInMain } from '../../u
 import { Logger } from '../../utils/logger';
 import { SevenTVLogo } from '../emotesets/SevenTVLogo';
 import { Tooltip } from '../ui/Tooltip';
+import { useT } from '../../i18n';
 
 type Side = 'top' | 'bottom';
 
-/** The glass chip every identity chip shares: a soft top highlight and bottom
- *  shade, so a paint or atmosphere fill reads as a surface, not a sticker. */
 const CHIP =
   'relative inline-flex flex-shrink-0 items-center gap-1.5 overflow-hidden rounded-md border border-transparent px-2 py-0.5 text-[11px] font-bold leading-[1.35] shadow-[inset_1px_1px_0_0_rgba(255,255,255,0.10),inset_-1px_-1px_0_0_rgba(0,0,0,0.18)] transition-all hover:ring-1 hover:ring-accent/50 cursor-pointer';
 
-/** The worn 7TV paint, drawn as the chip's fill with its name knocked out. */
 export function PaintChip({
   paint,
   color,
@@ -26,9 +23,10 @@ export function PaintChip({
   color: string;
   side?: Side;
 }) {
+  const t = useT();
   const style = computePaintStyle(paint as never, color);
   return (
-    <Tooltip content={`7TV paint: ${paint.name}`} side={side}>
+    <Tooltip content={t('identity-chips-paint', { name: paint.name })} side={side}>
       <button
         onClick={(e) => {
           e.stopPropagation();
@@ -52,10 +50,10 @@ export function PaintChip({
   );
 }
 
-/** The applied StreamNook atmosphere, filled with its own swatch. */
 export function AtmosphereChip({ atmosphere, side = 'top' }: { atmosphere: Atmosphere; side?: Side }) {
+  const t = useT();
   return (
-    <Tooltip content={`Atmosphere: ${atmosphere.name}`} side={side}>
+    <Tooltip content={t('identity-chips-atmosphere', { name: atmosphere.name })} side={side}>
       <button
         onClick={(e) => {
           e.stopPropagation();
@@ -78,10 +76,10 @@ export function AtmosphereChip({ atmosphere, side = 'top' }: { atmosphere: Atmos
   );
 }
 
-/** Opens the person's 7TV profile, labeled with the 7TV logo. */
 export function SevenTvProfileButton({ seventvUserId, side = 'top' }: { seventvUserId: string; side?: Side }) {
+  const t = useT();
   return (
-    <Tooltip content="Open 7TV profile" side={side}>
+    <Tooltip content={t('identity-chips-open-7tv')} side={side}>
       <button
         onClick={async (e) => {
           e.stopPropagation();
@@ -93,7 +91,7 @@ export function SevenTvProfileButton({ seventvUserId, side = 'top' }: { seventvU
           }
         }}
         className={`${CHIP} bg-white/5 px-2.5`}
-        aria-label="Open 7TV profile"
+        aria-label={t('identity-chips-open-7tv')}
       >
         {/* 7TV brand blue is deliberately not tokenized: brand marks stay the
             same in every theme. */}

@@ -1,12 +1,11 @@
-// Stream tags (SN-298): the client rules for the watched stream's tag chips,
-// the Tag page's picks, its list's one retry and the tag search box. Rust owns
-// the tag rules themselves (services/stream_tags.rs: cleaning, lookalikes, the
-// typed offer); what lives here is drawing and each screen's own state.
+// Stream tags (SN-298): client rules for the stream's tag chips, the Tag page and the tag
+// search box. Rust owns the tag rules themselves (services/stream_tags.rs).
 //
 // Picks compare by lowercase only, which is Twitch's own tag equality and
 // Rust's `pick_key` (`to_lowercase`); both are the Unicode default lowercase.
 // Whitespace is Unicode White_Space exactly, which is Rust's
 // `char::is_whitespace` (JS `\s` differs: it has U+FEFF and lacks U+0085).
+import type { TranslateFn } from '../i18n';
 import type { TwitchStream } from '../types';
 import type { ProviderId } from '../types/providers';
 import type { AppState } from '../stores/AppStore';
@@ -43,37 +42,35 @@ export function stripTagSpace(s: string): string {
 }
 
 /** The words every tag surface uses (desktop Tag page, phone Tag screen, search). */
-export const TAG_COPY = {
-  pageTitle: 'Streams tagged',
-  screenTitle: 'Tags',
-  addTag: 'Add a tag',
-  searchTags: 'Search tags',
-  onScreen: 'Tags on these streams',
-  tooMany: 'Up to 5 tags',
-  failTitle: "Couldn't load these streams",
-  failBody: "Twitch didn't answer. Try again in a moment.",
-  tryAgain: 'Try again',
-  failMore: "Couldn't load more",
-  emptyOne: 'Nobody is live with this tag right now.',
-  emptyMany: 'Nobody is live with all of these tags. Remove one to see more.',
-  end: 'No more streams with these tags',
-  suggestFailed: "Couldn't reach Twitch for tag suggestions",
+export const TAG_COPY_KEYS = {
+  pageTitle: 'stream-tags-page-title',
+  screenTitle: 'stream-tags-screen-title',
+  addTag: 'stream-tags-add-tag',
+  searchTags: 'stream-tags-search-tags',
+  onScreen: 'stream-tags-on-screen',
+  tooMany: 'stream-tags-too-many',
+  failTitle: 'stream-tags-fail-title',
+  failBody: 'stream-tags-fail-body',
+  tryAgain: 'common-try-again',
+  failMore: 'stream-tags-fail-more',
+  emptyOne: 'stream-tags-empty-one',
+  emptyMany: 'stream-tags-empty-many',
+  end: 'stream-tags-end',
+  suggestFailed: 'stream-tags-suggest-failed',
 } as const;
 
 /** What a tag box shows under its field for `TAG_HINT_MS` after an Enter that found nothing. */
-export const ENTER_HINT = {
-  invalid: 'Tags are letters and numbers, up to 25',
-  failed: "Couldn't reach Twitch for tag suggestions",
+export const ENTER_HINT_KEYS = {
+  invalid: 'stream-tags-hint-invalid',
+  failed: 'stream-tags-suggest-failed',
 } as const;
 
-/** A chip's spoken name. */
-export function tagChipLabel(tag: string): string {
-  return `Show streams tagged ${tag}`;
+export function tagChipLabel(tag: string, t: TranslateFn): string {
+  return t('stream-tags-show-tagged', { tag });
 }
 
-/** The typed row's words in a suggestion list. */
-export function typedRowLabel(tag: string): string {
-  return `Show streams tagged "${tag}"`;
+export function typedRowLabel(tag: string, t: TranslateFn): string {
+  return t('stream-tags-show-tagged-quoted', { tag });
 }
 
 /** Same tags in the same order with the same text. Absent (null or undefined) equals only absent. */
@@ -141,7 +138,6 @@ export function typedPreview(query: string): string | null {
   return tag;
 }
 
-/** A card chip on the Tag page: toggle the tag, refusing a sixth. */
 export function togglePageTag(selected: readonly string[], tag: string): { tags: string[]; refused: boolean } {
   const next = toggleTag(selected, tag);
   if (next.length > MAX_PAGE_TAGS) return { tags: [...selected], refused: true };
@@ -220,7 +216,6 @@ export function streamTagView(answer: StreamTagAnswer | null, query: string): Ta
   return { labels, typed: listed ? null : preview, current: false, failed: false };
 }
 
-/** The Tag page's one automatic retry per tag set. */
 export interface TagPageRetry {
   key: string;
   retried: boolean;

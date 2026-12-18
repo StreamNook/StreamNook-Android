@@ -7,9 +7,10 @@ import { resolve } from 'node:path';
 
 const read = (p: string) => readFileSync(resolve(__dirname, p), 'utf8').replace(/\r\n/g, '\n');
 const home = read('Home.tsx');
+const catalog = read('../../src-tauri/crates/sn-i18n/locales/en-US.ftl');
+const english = (key: string) => catalog.match(new RegExp(`^${key} = (.*)$`, 'm'))?.[1];
 const squash = (s: string) => s.replace(/\s+/g, ' ');
 
-// Text from `from` up to and including `to`, or the test fails by name.
 const between = (src: string, from: string, to: string) => {
   const start = src.indexOf(from);
   expect(start, `missing: ${from}`).toBeGreaterThanOrEqual(0);
@@ -18,7 +19,6 @@ const between = (src: string, from: string, to: string) => {
   return src.slice(start, end + to.length);
 };
 
-// The design's invoke regex: every category call in Home, typed calls included.
 const CATEGORY_INVOKE = /invoke(<[^>]*>)?\('get_(streams_by_game|streams_by_game_name|clips_by_game|videos_by_game|category_info)'/g;
 
 const FLAG_WRITE =
@@ -161,9 +161,9 @@ describe('the rest of the category page', () => {
   });
 
   it('words every empty note through categoryNote, with no raw name in a sentence', () => {
-    expect(home).toContain("categoryNote('live', selectedCategory?.name ?? '')");
-    expect(home).toContain("categoryNote('clips', selectedCategory?.name ?? '')");
-    expect(home).toContain("categoryNote('videos', selectedCategory?.name ?? '')");
+    expect(home).toContain("categoryNote('live', selectedCategory?.name ?? '', t)");
+    expect(home).toContain("categoryNote('clips', selectedCategory?.name ?? '', t)");
+    expect(home).toContain("categoryNote('videos', selectedCategory?.name ?? '', t)");
     expect(home).not.toMatch(/No one is streaming \$\{/);
     expect(home).not.toMatch(/No clips have been generated for \{/);
     expect(home).not.toMatch(/No videos exist for \{/);
@@ -177,8 +177,6 @@ describe('the rest of the category page', () => {
   });
 
   it('joins selectedTagsKey with a written \\u0001 escape, never a raw control byte', () => {
-    // A raw control byte hid the file from ripgrep and the Edit tool; the
-    // separator is now spelled as an escape, so the key is unchanged.
     const line = home.split('\n').find((l) => l.includes('const selectedTagsKey'))!;
     expect(line).toContain(".join('\\u0001');");
     const raw = [...home].filter((c) => c < ' ' && !'\t\n\r'.includes(c));
@@ -193,7 +191,6 @@ describe('the Share button', () => {
     expect(handler).toContain('copyCategoryShareLink(');
     expect(handler).not.toContain('.catch(');
     expect(handler).not.toContain('try {');
-    // "Link copied!" only after the helper said true.
     expect(handler.indexOf('if (!copied')).toBeGreaterThan(0);
     expect(handler.indexOf('setCategoryShareCopied(true)')).toBeGreaterThan(handler.indexOf('if (!copied'));
   });
@@ -205,9 +202,11 @@ describe('the Share button', () => {
   });
 
   it('uses the app Tooltip and an aria-label, with no title attribute', () => {
-    const at = home.indexOf('aria-label="Share category"');
+    const label = "aria-label={t('home-share-category')}";
+    const at = home.indexOf(label);
     expect(at).toBeGreaterThan(0);
-    expect(home.indexOf('aria-label="Share category"', at + 1)).toBe(-1);
+    expect(home.indexOf(label, at + 1)).toBe(-1);
+    expect(english('home-share-category')).toBe('Share category');
     const button = home.slice(home.lastIndexOf('<button', at), home.indexOf('</button>', at));
     expect(button).not.toContain('title=');
     expect(home.slice(home.lastIndexOf('<Tooltip', at), at)).toContain('Tooltip content=');
@@ -216,12 +215,18 @@ describe('the Share button', () => {
 
 describe('the other places that name a category back', () => {
   it('say "Back to category" for a copy with no name', () => {
-    expect(read('NavFlipper.tsx')).toContain("reenter.name ? `Back to ${reenter.name}` : 'Back to category'");
+    expect(read('NavFlipper.tsx')).toContain(
+      "reenter.name\n      ? t('nav-flipper-back-to-name', { name: reenter.name })\n      : t('nav-flipper-back-category')",
+    );
+    expect(english('nav-flipper-back-to-name')).toBe('Back to { $name }');
+    expect(english('nav-flipper-back-category')).toBe('Back to category');
     const player = read('VideoPlayer.tsx');
     expect(player).toContain(
-      "content={streamOriginCategory ? (streamOriginCategory.name ? `Back to ${streamOriginCategory.name}` : 'Back to category') : 'Back'}",
+      "content={streamOriginCategory ? (streamOriginCategory.name ? t('video-player-back-to-named', { name: streamOriginCategory.name }) : t('video-player-back-to-category')) : t('common-back')}",
     );
-    // The stream branch already said it; nothing else builds this label from the bare name.
-    expect(player.match(/`Back to \$\{streamOriginCategory\.name\}`/g)).toHaveLength(1);
+    expect(player.match(/t\('video-player-back-to-named', \{ name: streamOriginCategory\.name \}\)/g)).toHaveLength(1);
+    expect(english('video-player-back-to-named')).toBe('Back to { $name }');
+    expect(english('video-player-back-to-category')).toBe('Back to category');
+    expect(english('common-back')).toBe('Back');
   });
 });

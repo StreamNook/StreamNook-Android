@@ -1,10 +1,8 @@
-// The emote button's deck and the teaching placeholder (Brandon's "Deck plus
-// placeholder", 2026-11-13): which face the button wears, which cards fan out
+// The emote button's deck and the teaching placeholder: which face the button wears, which cards fan out
 // from behind it, when the empty message box may teach, and which hint it
 // shows.
 //
-// Calm by design (Brandon 2026-11-19, "it flips way too much and is just too
-// in your face"): nothing here runs on a timer. The hint changes only when
+// Calm by design: nothing here runs on a timer. The hint changes only when
 // you open a chat or finish a message, and the face only for what the box
 // holds or a new emote of the moment (which Rust holds still for a while).
 //
@@ -23,11 +21,11 @@ export type HintKind = 'message' | 'slash' | 'gif';
  *  slash card and the GIF chip. The one in front is the button's face. */
 export type DeckCard = 'moment' | 'slash' | 'gif';
 
-/** Each hint's words, full and for a narrow composer row. */
+/** Each hint's words (sn-i18n ids), full and for a narrow composer row. */
 export const HINT_WORDS: Record<HintKind, { wide: string; narrow: string }> = {
-  message: { wide: 'Send a message', narrow: 'Message' },
-  slash: { wide: 'Type / for commands', narrow: 'Type /' },
-  gif: { wide: 'Search a GIF', narrow: 'Find a GIF' },
+  message: { wide: 'chat-send-placeholder', narrow: 'chat-hint-message-short' },
+  slash: { wide: 'chat-hint-slash', narrow: 'chat-hint-slash-short' },
+  gif: { wide: 'chat-hint-gif', narrow: 'chat-hint-gif-short' },
 };
 
 /** The hints a box may show: the prompt, then what its menu holds. */
@@ -70,8 +68,8 @@ export function desktopHints(s: {
   motionMode: string | undefined;
   lowPower: boolean;
 }): HintGate {
-  const layer = s.teaches && s.empty && !s.remindOverlay && hintsMayMove(s.motionMode, s.lowPower);
-  return { layer, active: layer && !s.engaged && s.slowWait <= 0 && !s.replying };
+  const layer = s.teaches && s.empty && !s.remindOverlay && !s.replying && hintsMayMove(s.motionMode, s.lowPower);
+  return { layer, active: layer && !s.engaged && s.slowWait <= 0 };
 }
 
 /**

@@ -10,13 +10,15 @@ import { agoLabel } from '../../utils/lastLive';
 import { BANNER_STYLE, GLAZE_BANNER, GLAZE_PILL } from '../ui/glazeButtons';
 import { Tooltip } from '../ui/Tooltip';
 import { StackCard } from '../chat/ChatOverlayStack';
-import { useCardPresence, type StackCardControl, type StackKind } from '../chat/chatTopStack';
+import { drawsCard, useCardNote, useCardPresence, type StackCardControl, type StackKind } from '../chat/chatTopStack';
+import { MARKS_ROOM } from '../chat/StackMarks';
+import { useT } from '../../i18n';
 
-const KIND_WORDS: Record<MentionKind, string> = {
-  mention: 'mentioned you',
-  reply: 'replied to you',
-  word: 'matched a highlight',
-  gift: 'gifted you a sub',
+const KIND_WORD_KEYS: Record<MentionKind, string> = {
+  mention: 'mention-context-card-kind-mention',
+  reply: 'mention-context-card-kind-reply',
+  word: 'mention-context-card-kind-word',
+  gift: 'mention-context-card-kind-gift',
 };
 
 export function MentionContextCard({
@@ -31,7 +33,10 @@ export function MentionContextCard({
   stack?: StackCardControl;
   measure?: (kind: StackKind, form: 'strip' | 'open' | 'line', height: number) => void;
 }) {
+  const t = useT();
+  const kindWords = t(KIND_WORD_KEYS[entry.kind]);
   useCardPresence(stack, stack ? entry.id : null);
+  useCardNote(stack, `${entry.sender_name} ${kindWords}`);
   // The message the viewer just opened is what they came for: the card opens
   // once as it appears (a fold after that is theirs).
   const openedFor = useRef<string | null>(null);
@@ -43,24 +48,22 @@ export function MentionContextCard({
     openedFor.current = entry.id;
     if (!isOpen) toggle?.();
   }, [placed, isOpen, toggle, entry.id]);
-  // Rust's text color for the sender, drawn as is.
   const color = entry.sender_color || undefined;
-  const ago = agoLabel(new Date(entry.at_ms).toISOString());
+  const ago = agoLabel(new Date(entry.at_ms).toISOString(), t);
   const dismiss = (
     <button type="button" onClick={onDismiss} className={`${GLAZE_PILL} h-6 shrink-0 px-2.5 text-[12px]`}>
-      Dismiss
+      {t('common-dismiss')}
     </button>
   );
 
   if (stack) {
-    if (!stack.placed || stack.form === 'folded') return null;
-    // One line: what it is, who, and a press to read it.
+    if (!stack.placed || !drawsCard(stack.form)) return null;
     if (stack.form !== 'open') {
       return (
         <StackCard kind="mention_context" control={stack} measure={measure}>
           <div
-            className={`${GLAZE_BANNER} flex h-9 w-full items-center gap-2 overflow-hidden pl-3 pr-1.5`}
-            style={BANNER_STYLE}
+            className={`${GLAZE_BANNER} flex h-9 w-full items-center gap-2 overflow-hidden pl-3`}
+            style={{ ...BANNER_STYLE, paddingRight: `calc(6px + ${MARKS_ROOM})` }}
             data-mention-context={entry.id}
           >
             <button
@@ -70,8 +73,8 @@ export function MentionContextCard({
               className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[12.5px]"
             >
               <span className="min-w-0 truncate font-semibold" style={{ color }}>{entry.sender_name}</span>
-              <span className="shrink-0 text-textMuted">{KIND_WORDS[entry.kind]}</span>
-              <span className="ml-auto shrink-0 text-[11px] text-textMuted">Older than chat history</span>
+              <span className="shrink-0 text-textMuted">{kindWords}</span>
+              <span className="ml-auto shrink-0 text-[11px] text-textMuted">{t('mention-context-card-older')}</span>
               <ChevronDown className="h-4 w-4 shrink-0 text-textSecondary" />
             </button>
             {dismiss}
@@ -87,16 +90,16 @@ export function MentionContextCard({
       style={BANNER_STYLE}
       data-mention-context={entry.id}
     >
-      <div className="flex h-5 items-center justify-between gap-3">
+      <div className="flex h-5 items-center justify-between gap-3" style={{ paddingRight: MARKS_ROOM }}>
         <span className="text-[11px] font-medium uppercase tracking-wide text-textSecondary">
-          Older than chat history
+          {t('mention-context-card-older')}
         </span>
         <div className="flex items-center gap-1.5">
           {stack && (
             <button
               type="button"
               onClick={stack.onToggle}
-              aria-label="Fold to one line"
+              aria-label={t('mention-context-card-fold')}
               className="flex h-6 w-6 items-center justify-center rounded-md text-textSecondary hover:bg-white/10"
             >
               <ChevronDown className="h-4 w-4 rotate-180" />
@@ -107,11 +110,11 @@ export function MentionContextCard({
       </div>
       <div className="mt-2 flex items-center gap-1.5 text-[12.5px]">
         <span className="min-w-0 truncate font-semibold" style={{ color }}>{entry.sender_name}</span>
-        <span className="shrink-0 text-textMuted">{KIND_WORDS[entry.kind]}</span>
+        <span className="shrink-0 text-textMuted">{kindWords}</span>
         {ago && <span className="ml-auto shrink-0 text-[11px] text-textMuted">{ago}</span>}
       </div>
       {entry.removed ? (
-        <p className="mt-1 text-[13px] italic leading-snug text-textMuted">Message deleted by a moderator</p>
+        <p className="mt-1 text-[13px] italic leading-snug text-textMuted">{t('mention-context-card-removed')}</p>
       ) : (
         <Tooltip content={entry.text} delay={500}>
           <p className="mt-1 line-clamp-4 break-words text-[13px] leading-snug text-textPrimary">

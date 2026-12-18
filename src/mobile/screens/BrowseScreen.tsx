@@ -22,6 +22,7 @@ import { SegmentedControl } from '../ui/SegmentedControl';
 import { ScreenHeader } from '../ui/ScreenHeader';
 import { TitleCapsule, ViewMenu } from '../ui/TitleControls';
 import { InboxTitleButton } from '../mentions/InboxTitleButton';
+import { StreamQueueTitleButton } from '../ui/StreamQueueSheet';
 import { SearchField } from '../ui/SearchField';
 import { EmptyNote } from '../ui/EmptyNote';
 import type { ProviderCategory } from '../../types/providers';
@@ -55,11 +56,10 @@ const NO_STREAMS: TwitchStream[] = [];
 // backend sums each game's viewers and sorts the page on that, which is also
 // why a page costs a request per game and is worth keeping to a sensible size.
 const CATEGORY_PAGE = 40;
+const MAX_LOADED_CATEGORIES = 400;
 
 // Top categories, module-cached for the session (pull-to-refresh reloads).
-// Carries the paging cursor with the items: without it, coming back to Browse
-// restored the list but not the position in it, so scrolling would have
-// restarted from page two every time.
+// Carries the paging cursor with the items, so coming back restores the position too.
 let topCategoriesCache: {
   items: TwitchCategory[];
   cursor: string | null;
@@ -99,6 +99,8 @@ export const BrowseScreen: React.FC = () => {
   const [categories, setCategories] = useState<TwitchCategory[]>(
     () => topCategoriesCache?.items ?? [],
   );
+  const categoriesRef = useRef<TwitchCategory[]>(categories);
+  categoriesRef.current = categories;
   const [categoriesCursor, setCategoriesCursor] = useState<string | null>(
     () => topCategoriesCache?.cursor ?? null,
   );
@@ -106,6 +108,9 @@ export const BrowseScreen: React.FC = () => {
     () => topCategoriesCache?.hasMore ?? true,
   );
   const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
+  const [loadMoreError, setLoadMoreError] = useState(false);
+  const emptyPagesRef = useRef(0);
   const moreSentinel = useRef<HTMLDivElement | null>(null);
   const [searching, setSearching] = useState(false);
   const [firstLoad, setFirstLoad] = useState(recommendedStreams.length === 0);
@@ -126,16 +131,20 @@ export const BrowseScreen: React.FC = () => {
 
   const loadCategories = async () => {
     setCategoriesLoading(true);
+    setLoadMoreError(false);
+    emptyPagesRef.current = 0;
     try {
       const [games, cursor] = await invoke<[TwitchCategory[], string | null]>(
         'get_top_games_paginated',
         { cursor: null, limit: CATEGORY_PAGE },
       );
-      const items = games ?? [];
-      topCategoriesCache = { items, cursor, hasMore: !!cursor };
+      const items = (games ?? []).slice(0, MAX_LOADED_CATEGORIES);
+      const nextHasMore = !!cursor && items.length < MAX_LOADED_CATEGORIES;
+      categoriesRef.current = items;
+      topCategoriesCache = { items, cursor, hasMore: nextHasMore };
       setCategories(items);
       setCategoriesCursor(cursor);
-      setHasMoreCategories(!!cursor);
+      setHasMoreCategories(nextHasMore);
     } catch (err) {
       Logger.warn('[BrowseScreen] categories load failed:', err);
     } finally {
@@ -143,35 +152,42 @@ export const BrowseScreen: React.FC = () => {
     }
   };
 
-  // The next page. Twitch's category list runs to hundreds of entries, and the
-  // cursor to reach them was already coming back from the backend and being
-  // dropped on the floor, which is the whole reason this list used to stop
-  // dead well short of what Twitch itself shows.
   const loadMoreCategories = async () => {
-    if (loadingMore || !hasMoreCategories || !categoriesCursor) return;
+    if (loadingMoreRef.current || loadingMore || !hasMoreCategories || !categoriesCursor) return;
+    loadingMoreRef.current = true;
     setLoadingMore(true);
+    setLoadMoreError(false);
     try {
       const [games, cursor] = await invoke<[TwitchCategory[], string | null]>(
         'get_top_games_paginated',
         { cursor: categoriesCursor, limit: CATEGORY_PAGE },
       );
       const page = games ?? [];
-      setCategories((prev) => {
-        // Twitch can repeat an entry across a cursor boundary as the live
-        // viewer ordering shifts underneath, and a duplicate key would break
-        // the grid.
-        const seen = new Set(prev.map((c) => c.id));
-        const merged = [...prev, ...page.filter((c) => !seen.has(c.id))];
-        topCategoriesCache = { items: merged, cursor, hasMore: !!cursor && page.length > 0 };
-        return merged;
-      });
+      // Compute synchronously against categoriesRef so React 19 async state
+      // updaters never leave reachedCap/addedCount stale (SN-589).
+      const prev = categoriesRef.current;
+      const seen = new Set(prev.map((c) => c.id));
+      const fresh = page.filter((c) => !seen.has(c.id));
+      const merged = [...prev, ...fresh].slice(0, MAX_LOADED_CATEGORIES);
+      const reachedCap = merged.length >= MAX_LOADED_CATEGORIES;
+      if (fresh.length === 0 && page.length === 0) {
+        emptyPagesRef.current += 1;
+      } else {
+        emptyPagesRef.current = 0;
+      }
+      const nextHasMore = !!cursor && !reachedCap && emptyPagesRef.current < 2;
+      categoriesRef.current = merged;
+      topCategoriesCache = { items: merged, cursor, hasMore: nextHasMore };
+      setCategories(merged);
       setCategoriesCursor(cursor);
-      setHasMoreCategories(!!cursor && page.length > 0);
+      setHasMoreCategories(nextHasMore);
     } catch (err) {
       Logger.warn('[BrowseScreen] categories page failed:', err);
-      // Stop asking rather than retry against the sentinel forever.
-      setHasMoreCategories(false);
+      // Keep pagination recoverable with a retry control instead of permanently
+      // sealing the list after one transient network error (SN-589).
+      setLoadMoreError(true);
     } finally {
+      loadingMoreRef.current = false;
       setLoadingMore(false);
     }
   };
@@ -190,7 +206,7 @@ export const BrowseScreen: React.FC = () => {
   useEffect(() => {
     const el = moreSentinel.current;
     if (!el) return;
-    if (mode !== 'categories' || categoryResults) return;
+    if (platform !== 'twitch' || mode !== 'categories' || categoryResults || categoriesLoading || loadMoreError) return;
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) void loadMoreCategories();
@@ -202,7 +218,7 @@ export const BrowseScreen: React.FC = () => {
     io.observe(el);
     return () => io.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, categoryResults, categoriesCursor, hasMoreCategories, loadingMore]);
+  }, [platform, mode, categoryResults, categoriesLoading, categoriesCursor, hasMoreCategories, loadingMore, loadMoreError]);
 
   const runSearch = async (q: string, seq: number, searchMode: BrowseMode) => {
     try {
@@ -276,8 +292,6 @@ export const BrowseScreen: React.FC = () => {
   // `is_live: false` from Twitch's streams answer. They get their own group.
   const liveStreams = useMemo(() => shownStreams.filter((s) => s.is_live !== false), [shownStreams]);
   const offlineChannels = useMemo(() => shownStreams.filter((s) => s.is_live === false), [shownStreams]);
-  // Browse already drew the badge but never fetched the statuses, so a train
-  // only ever showed for channels that happened to also be in your following.
   useHypeTrains(platform === 'twitch' ? shownStreams : NO_STREAMS);
   const shownCategories = categoryResults ?? categories;
 
@@ -308,6 +322,7 @@ export const BrowseScreen: React.FC = () => {
             <PlatformMenu options={[TWITCH_PLATFORM, KICK_PLATFORM]} value={platform} onChange={switchPlatform} />
           </TitleCapsule>
           {mode === 'live' && <ViewMenu value={view} onChange={setViewPersisted} />}
+          <StreamQueueTitleButton />
           <InboxTitleButton />
         </ScreenHeader>
         <div className="flex flex-col gap-2.5 px-4 pb-2">
@@ -323,23 +338,23 @@ export const BrowseScreen: React.FC = () => {
                 ? t('home-search-tags')
                 : mode === 'live'
                   ? platform === 'kick'
-                    ? 'Search Kick channels'
-                    : 'Search channels'
-                  : 'Search categories'
+                    ? t('m-browse-screen-search-kick')
+                    : t.or('nav-search-placeholder', 'Search channels')
+                  : t.or('home-search-placeholder', 'Search categories')
             }
           />
           <div className="flex">
             <SegmentedControl
-              label="Show"
+              label={t('common-show')}
               segments={
                 platform === 'twitch'
                   ? [
-                      { value: 'live', label: 'Live' },
+                      { value: 'live', label: t.or('home-tab-discover', 'Live') },
                       { value: 'categories', label: t('home-tab-categories') },
                       { value: 'tags', label: t('home-tab-tags') },
                     ]
                   : [
-                      { value: 'live', label: 'Live' },
+                      { value: 'live', label: t.or('home-tab-discover', 'Live') },
                       { value: 'categories', label: t('home-tab-categories') },
                     ]
               }
@@ -373,7 +388,7 @@ export const BrowseScreen: React.FC = () => {
               firstLoad || (searching && shownStreams.length === 0) ? (
                 <SkeletonCards />
               ) : shownStreams.length === 0 ? (
-                <EmptyNote text={streamResults ? 'No channels found.' : 'Nothing to recommend yet.'} />
+                <EmptyNote text={streamResults ? t('m-browse-screen-no-channels') : t('m-browse-screen-nothing-to-recommend')} />
               ) : (
                 <div className="sn-tabbar-clearance">
                   {liveStreams.length > 0 && (
@@ -408,15 +423,16 @@ export const BrowseScreen: React.FC = () => {
               <SkeletonTiles />
             ) : shownCategories.length === 0 ? (
               <EmptyNote
-                text={categoryResults ? 'No categories found.' : 'No categories yet, pull to refresh.'}
+                text={categoryResults ? t('m-browse-screen-no-categories') : t('m-browse-screen-no-categories-yet')}
                 hint={null}
               />
             ) : (
               <>
               <div className={`${TILE_GRID_CLASS} px-4`}>
-                {shownCategories.map((c, i) => (
-                  <SettleIn key={c.id} index={i} settled={categoriesSettled}>
+                {shownCategories.map((c, i) => {
+                  const tile = (
                     <CategoryTile
+                      key={c.id}
                       name={c.name}
                       boxArt={c.box_art_url}
                       viewers={c.viewer_count}
@@ -424,8 +440,17 @@ export const BrowseScreen: React.FC = () => {
                       twoLineName={!!categoryResults}
                       onPress={() => openBrowseCategory(c)}
                     />
-                  </SettleIn>
-                ))}
+                  );
+                  // Cap entrance animations to the first visible tiles so
+                  // scrolling hundreds of categories stays responsive (SN-596).
+                  return i < 18 ? (
+                    <SettleIn key={c.id} index={i} settled={categoriesSettled}>
+                      {tile}
+                    </SettleIn>
+                  ) : (
+                    tile
+                  );
+                })}
               </div>
               {/* Sits below the grid so coming into view means the list is running
                   out. Only while browsing: search returns one fixed set of results
@@ -435,7 +460,23 @@ export const BrowseScreen: React.FC = () => {
                 <div ref={moreSentinel} className="sn-tabbar-clearance">
                   {loadingMore && (
                     <div className="py-4 text-center text-[12px] text-textMuted">
-                      Loading more categories
+                      {t('m-browse-screen-loading-more')}
+                    </div>
+                  )}
+                  {!loadingMore && loadMoreError && hasMoreCategories && (
+                    <div className="py-4 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => void loadMoreCategories()}
+                        className="glass-button px-4 py-2 text-[12.5px] font-medium text-textPrimary"
+                      >
+                        {t('browse-categories-retry')}
+                      </button>
+                    </div>
+                  )}
+                  {!loadingMore && !hasMoreCategories && categories.length >= MAX_LOADED_CATEGORIES && (
+                    <div className="py-4 text-center text-[12px] text-textMuted">
+                      {t('browse-categories-capped', { count: MAX_LOADED_CATEGORIES })}
                     </div>
                   )}
                 </div>

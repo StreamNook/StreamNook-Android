@@ -113,6 +113,13 @@ describe('onePerCategory', () => {
     const list = [b('moltorino', 'moltorino-supporter_plus', 'moltorino'), b('moltorino', 'moltorino-supporter', 'moltorino-owned')];
     expect(onePerCategory(list).map((x) => x.id)).toEqual(['moltorino-supporter_plus']);
   });
+
+  it('preserves multiple BadgeHQ badges with or without a category', () => {
+    expect(wearCategory(b('badgehq', 'badgehq-developer'))).toBe('badgehq:badgehq-developer');
+    expect(wearCategory(b('badgehq', 'badgehq-miami_sunset', 'badgehq-miami_sunset'))).toBe('badgehq:badgehq-miami_sunset');
+    const list = [b('badgehq', 'badgehq-developer'), b('badgehq', 'badgehq-miami_sunset')];
+    expect(onePerCategory(list).map((x) => x.id)).toEqual(['badgehq-developer', 'badgehq-miami_sunset']);
+  });
 });
 
 describe('toggleLoadoutBadge', () => {
@@ -151,6 +158,13 @@ describe('toggleLoadoutBadge', () => {
     ]);
     expect(toggleLoadoutBadge(['bttv:bttv-Translator'], 'BTTV:bttv-pro')).toEqual(['BTTV:bttv-pro']);
   });
+
+  it('keeps multiple BadgeHQ loadout badges on together', () => {
+    expect(toggleLoadoutBadge(['badgehq:badgehq-developer'], 'badgehq:badgehq-miami_sunset')).toEqual([
+      'badgehq:badgehq-developer',
+      'badgehq:badgehq-miami_sunset',
+    ]);
+  });
 });
 
 describe('Homies custom badges toggle on their own', () => {
@@ -175,6 +189,19 @@ describe('Homies custom badges toggle on their own', () => {
   it('hiding both hides every Homies badge', () => {
     const out = visibleChatterBadges({ hidden_badge_providers: ['homies', 'homies-custom'] }, twitch, seventv, list);
     expect(out.thirdParty.map((b) => b.title)).toEqual(['ffz']);
+  });
+
+  it('hiding Limerino works case-insensitively across real member badge payloads (SN-923)', () => {
+    const spaceboy = [
+      tp('ffz'),
+      { ...tp('homies'), id: 'homies:homies-custom', title: 'Homies Custom' },
+      tp('limerino'),
+      tp('bchat'),
+      tp('badgehq'),
+      tp('chatlee'),
+    ];
+    const out = visibleChatterBadges({ hidden_badge_providers: ['Limerino'] }, twitch, seventv, spaceboy);
+    expect(out.thirdParty.map((b) => b.provider)).toEqual(['ffz', 'homies', 'bchat', 'badgehq', 'chatlee']);
   });
 });
 

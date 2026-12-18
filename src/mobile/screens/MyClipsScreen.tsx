@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowLeft, LinkSimple, MinusCircle } from 'phosphor-react';
+import { t as translate, useT } from '../../i18n';
 import { useAppStore } from '../../stores/AppStore';
 import { useMobileNavStore } from '../navStore';
 import { DrillInScreen } from '../ui/DrillInScreen';
@@ -15,7 +16,6 @@ import { MediaRowButton } from '../ui/MediaRowButton';
 import { MobileSheet } from '../ui/MobileSheet';
 import { Logger } from '../../utils/logger';
 
-/** One row of `my_clips_list` (Rust `MyClipRow`). */
 interface MyClip {
   slug: string;
   title: string;
@@ -33,7 +33,6 @@ interface MyClip {
 
 const MY_CLIPS_CHANGED = 'my-clips://changed';
 
-/** Rust's list into `set`; a failed read keeps what shows (or shows none). */
 function readClips(set: React.Dispatch<React.SetStateAction<MyClip[] | null>>): Promise<void> {
   return invoke<MyClip[]>('my_clips_list').then(set, (e: unknown) => {
     Logger.warn('[MyClips] could not read Your clips:', e);
@@ -42,6 +41,7 @@ function readClips(set: React.Dispatch<React.SetStateAction<MyClip[] | null>>): 
 }
 
 export const MyClipsScreen: React.FC = () => {
+  const t = useT();
   const open = useMobileNavStore((s) => s.myClipsOpen);
   const setOpen = useMobileNavStore((s) => s.setMyClipsOpen);
 
@@ -56,11 +56,11 @@ export const MyClipsScreen: React.FC = () => {
         <button
           onClick={() => setOpen(false)}
           className="sn-touch flex items-center justify-center text-textSecondary"
-          aria-label="Back"
+          aria-label={t('common-back')}
         >
           <ArrowLeft size={22} />
         </button>
-        <h1 className="text-[17px] font-bold text-textPrimary">Your clips</h1>
+        <h1 className="text-[17px] font-bold text-textPrimary">{t('m-my-clips-screen-title')}</h1>
       </div>
       {open && <MyClipsList />}
     </DrillInScreen>
@@ -68,6 +68,7 @@ export const MyClipsScreen: React.FC = () => {
 };
 
 const MyClipsList: React.FC = () => {
+  const t = useT();
   // null until the first answer, so "No clips yet" never flashes before it.
   const [clips, setClips] = useState<MyClip[] | null>(null);
   const [held, setHeld] = useState<MyClip | null>(null);
@@ -104,7 +105,7 @@ const MyClipsList: React.FC = () => {
 
   const copyLink = (clip: MyClip) => {
     void navigator.clipboard?.writeText(clip.url).catch(() => {});
-    useAppStore.getState().addToast('Link copied', 'success', undefined, { notice: 'copied' });
+    useAppStore.getState().addToast(translate('m-my-clips-screen-link-copied'), 'success', undefined, { notice: 'copied' });
   };
 
   const forget = async (clip: MyClip) => {
@@ -114,7 +115,7 @@ const MyClipsList: React.FC = () => {
       await invoke('my_clips_forget', { slug: clip.slug });
     } catch (e) {
       Logger.warn('[MyClips] could not remove a clip:', e);
-      useAppStore.getState().addToast('Could not remove the clip.', 'error');
+      useAppStore.getState().addToast(translate('m-my-clips-screen-remove-failed'), 'error');
     }
     await load();
   };
@@ -125,16 +126,18 @@ const MyClipsList: React.FC = () => {
       style={{ paddingBottom: 'calc(var(--sn-safe-b, 0px) + 16px)' }}
     >
       {clips?.length === 0 && (
-        <EmptyNote text="No clips yet" hint="Clips you make while watching show up here." />
+        <EmptyNote text={t('m-my-clips-screen-empty')} hint={t('m-my-clips-screen-empty-hint')} />
       )}
       {!!clips?.length && (
-        <div className="flex flex-col gap-3.5 px-4 py-2">
+        <div className="flex flex-col gap-2.5 px-4 py-2">
           {clips.map((clip) => (
             <MediaRowButton
               key={clip.slug}
               thumbnailUrl={clip.thumbnailUrl}
               title={clip.title}
-              lines={[`${clip.channelName || clip.channelLogin} · ${clip.ageLabel}`, clip.lengthLabel]}
+              kind="clip"
+              durationLabel={clip.lengthLabel}
+              lines={[`${clip.channelName || clip.channelLogin} · ${clip.ageLabel}`]}
               onOpen={() => play(clip)}
               onHold={() => setHeld(clip)}
             />
@@ -153,7 +156,7 @@ const MyClipsList: React.FC = () => {
             className="flex min-h-12 items-center gap-3 text-[15px] text-textPrimary"
           >
             <LinkSimple size={18} />
-            Copy link
+            {t('common-copy-link')}
           </button>
           <button
             type="button"
@@ -165,7 +168,7 @@ const MyClipsList: React.FC = () => {
             className="flex min-h-12 items-center gap-3 text-[15px] text-error"
           >
             <MinusCircle size={18} />
-            Remove from Your clips
+            {t('m-my-clips-screen-remove')}
           </button>
         </div>
       </MobileSheet>

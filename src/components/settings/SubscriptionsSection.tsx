@@ -11,6 +11,8 @@ import {
   type PastSubscription,
 } from '../../services/twitchService';
 import type { IvrSubageSummary } from '../../types';
+import { useT, type TranslateFn } from '../../i18n';
+import { useFormat } from '../../i18n/format';
 
 // USD list price per tier per month. The spend figure is an estimate only:
 // regional pricing varies, active Prime / gifted subs cost nothing (and are
@@ -24,8 +26,8 @@ const itemV = {
   show: { opacity: 1, y: 0, transition: { duration: 0.2, ease: 'easeOut' as const } },
 };
 
-const activeTierLabel = (s: MySubscription): string =>
-  s.isGift ? 'Gift' : s.isPrime ? 'Prime' : `Tier ${s.tier}`;
+const activeTierLabel = (s: MySubscription, t: TranslateFn): string =>
+  s.isGift ? t('subscriptions-section-gift') : s.isPrime ? 'Prime' : t('subscriptions-section-tier', { tier: s.tier });
 
 interface Row {
   key: string;
@@ -37,6 +39,8 @@ interface Row {
 }
 
 const SubscriptionsSection = ({ login }: { login: string }) => {
+  const t = useT();
+  const fmt = useFormat();
   // null = still loading active list; [] = loaded but none (or fetch failed).
   const [subs, setSubs] = useState<MySubscription[] | null>(null);
   const [past, setPast] = useState<PastSubscription[]>([]);
@@ -71,7 +75,6 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
                 login,
                 channel: s.channelLogin,
               }).catch(() => null);
-              // Lifetime months subscribed, not the current streak.
               return [s.channelLogin.toLowerCase(), data?.lifetime_months ?? 0] as const;
             }),
         );
@@ -100,7 +103,6 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
   const primeCount = active.filter((s) => s.isPrime).length;
   const giftCount = active.filter((s) => s.isGift && !s.isPrime).length;
 
-  // Sum past periods per channel (a channel can have several lapsed periods).
   const pastByChannel = new Map<string, { name: string; tier: 1 | 2 | 3; months: number }>();
   for (const p of pastAll) {
     const k = p.channelLogin.toLowerCase();
@@ -114,7 +116,6 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
   }
   const activeByChannel = new Map(active.map((s) => [s.channelLogin.toLowerCase(), s]));
 
-  // ── Spend ──────────────────────────────────────────────────────────────
   // Count each channel's FULL tenure once. Active channels use IVR cumulative
   // months (the lifetime total, which already includes any earlier lapsed
   // periods) at the current tier. Past-only channels price each lapsed period
@@ -129,12 +130,11 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
     if (!s.isPrime && !s.isGift) spend += TIER_PRICE[s.tier] * Math.max(1, m);
   }
   for (const p of pastAll) {
-    if (activeByChannel.has(p.channelLogin.toLowerCase())) continue; // covered by cumulative
+    if (activeByChannel.has(p.channelLogin.toLowerCase())) continue;
     spend += TIER_PRICE[p.tier] * p.months;
     totalMonths += p.months;
   }
 
-  // ── Display rows: union of active + past channels ──────────────────────
   const rowKeys = new Set<string>([...activeByChannel.keys(), ...pastByChannel.keys()]);
   const rows: Row[] = [...rowKeys]
     .map((k): Row => {
@@ -147,7 +147,7 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
       return {
         key: k,
         name: a?.channelDisplayName ?? pst!.name,
-        label: a ? activeTierLabel(a) : `Tier ${pst!.tier}`,
+        label: a ? activeTierLabel(a, t) : t('subscriptions-section-tier', { tier: pst!.tier }),
         months: tenureKnown ? months : undefined,
         status: a ? 'active' : 'past',
         free: a ? a.isPrime || a.isGift : false,
@@ -163,47 +163,45 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h4 className="text-[15px] font-semibold leading-tight text-textPrimary">
-            Subscriptions
+            {t('subscriptions-section-title')}
           </h4>
           <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] tabular-nums text-textMuted">
-            {!loading ? `${rows.length} channels` : 'twitch subscriptions'}
+            {!loading
+              ? t('subscriptions-section-channel-count', { count: rows.length })
+              : t('subscriptions-section-twitch-subscriptions')}
           </span>
         </div>
       </div>
 
       {loading ? (
-        <p className="text-sm italic text-textSecondary">Loading your subscriptions…</p>
+        <p className="text-sm italic text-textSecondary">{t('subscriptions-section-loading')}</p>
       ) : rows.length === 0 ? (
-        <p className="text-sm italic text-textSecondary">No subscriptions found.</p>
+        <p className="text-sm italic text-textSecondary">{t('subscriptions-section-none')}</p>
       ) : (
         <>
-          {/* Spend headline */}
           <div className="glaze-inset rounded-[10px] mb-3.5 p-3.5">
             <div className="mb-1 flex items-center gap-2">
               <DollarSign size={15} strokeWidth={2.25} style={{ color: '#8fd4b4' }} />
               <span className="font-mono text-[10.5px] font-medium uppercase tracking-[0.08em] text-textMuted">
-                Poured into Twitch
+                {t('subscriptions-section-poured')}
               </span>
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-3xl font-extrabold tracking-[-0.02em] tabular-nums text-textPrimary">
-                ${Math.round(spend).toLocaleString()}
+                {fmt.number(Math.round(spend), { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })}
               </span>
               <span className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-textMuted">
-                estimated across {totalMonths.toLocaleString()} months
+                {t('subscriptions-section-estimated', { count: totalMonths, shown: fmt.number(totalMonths) })}
               </span>
             </div>
             <p className="mt-1.5 text-[11px] leading-snug text-textSecondary">
-              Tier price times your total months subscribed to each channel. Active Prime and gifts
-              are excluded; past subs are counted at tier price (their Prime/gift status isn't
-              exposed). US pricing assumed, so treat it as a ballpark.
+              {t('subscriptions-section-estimate-note')}
             </p>
           </div>
 
-          {/* Breakdown */}
           <div className="mb-4 flex flex-wrap gap-2 text-[11px]">
             <span className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-textSecondary">
-              {paid.length} paid
+              {t('subscriptions-section-paid', { count: paid.length })}
             </span>
             {primeCount > 0 && (
               <span className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-textSecondary">
@@ -212,12 +210,12 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
             )}
             {giftCount > 0 && (
               <span className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-textSecondary">
-                <Gift size={11} /> {giftCount} gifted
+                <Gift size={11} /> {t('subscriptions-section-gifted', { count: giftCount })}
               </span>
             )}
             {pastByChannel.size > 0 && (
               <span className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-textMuted">
-                {pastByChannel.size} past
+                {t('subscriptions-section-past', { count: pastByChannel.size })}
               </span>
             )}
           </div>
@@ -232,7 +230,7 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
               size={14}
               className={`transition-transform duration-200 ${expanded ? 'rotate-90' : ''}`}
             />
-            {expanded ? 'Hide channels' : `Show all ${rows.length} channels`}
+            {expanded ? t('subscriptions-section-hide') : t('subscriptions-section-show-all', { count: rows.length })}
           </button>
           {expanded && (
             <motion.div
@@ -254,7 +252,7 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
                   >
                     {r.name}
                   </span>
-                  <Tooltip content={r.status === 'past' ? `${r.label} (ended)` : r.label} side="left">
+                  <Tooltip content={r.status === 'past' ? t('subscriptions-section-ended', { label: r.label }) : r.label} side="left">
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                         r.status === 'active' && !r.free
@@ -266,7 +264,7 @@ const SubscriptionsSection = ({ login }: { login: string }) => {
                     </span>
                   </Tooltip>
                   <span className="w-16 text-right text-[11px] tabular-nums text-textMuted">
-                    {r.months === undefined ? '…' : r.months > 0 ? `${r.months} mo` : ''}
+                    {r.months === undefined ? '…' : r.months > 0 ? t('subscriptions-section-months-short', { count: r.months }) : ''}
                   </span>
                 </motion.div>
               ))}

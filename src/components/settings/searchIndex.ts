@@ -22,6 +22,8 @@ export interface SettingsIndexEntry {
    *  offered: a row drawn only for some accounts. Search and the update-notes
    *  links skip the entry while the need is unmet. */
   needs?: string;
+  /** A plugin row: choosing it opens the plugin's home or Marketplace page. */
+  plugin?: { id: string; action: 'home' | 'detail' };
 }
 
 /** An entry's searchable texts, read once (the index never changes). */
@@ -150,7 +152,6 @@ export const findSettingsEntry = (title: string, tab?: string | null): SettingsI
 // of the haystack, so pack synonyms in. Keep this in sync with the command
 // palette catalog in src/utils/commandPaletteSources.ts.
 export const SETTINGS_INDEX: SettingsIndexEntry[] = [
-  // === Player ===
   {
     tab: 'Player',
     section: 'Player Buttons',
@@ -269,6 +270,27 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   },
   {
     tab: 'Player',
+    section: 'Auto-Switch',
+    sectionId: 'settings-section-auto-switch',
+    title: 'Advance queue when stream ends',
+    description: 'Automatically load the next channel in your Stream Queue when the current stream goes offline. Up next, stream queue, auto advance.'
+  },
+  {
+    tab: 'Player',
+    section: 'Auto-Switch',
+    sectionId: 'settings-section-auto-switch',
+    title: 'Switch queue if category changes',
+    description: 'Automatically advance to the next channel in your Stream Queue if the streamer switches to a different game or category. Drop farming, game switch.'
+  },
+  {
+    tab: 'Player',
+    section: 'Auto-Switch',
+    sectionId: 'settings-section-auto-switch',
+    title: 'Skip offline queued streams',
+    description: 'Pass over offline channels in your Stream Queue until a live stream is found, leaving offline entries in place. Live only.'
+  },
+  {
+    tab: 'Player',
     section: 'Offline Chat',
     sectionId: 'settings-section-offline-chat',
     title: 'Offline Chat',
@@ -349,8 +371,22 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Player',
     section: 'Latency & Buffering',
     sectionId: 'settings-section-latency',
+    title: 'Stream-bar latency pill',
+    description: 'Shows live latency beside the LIVE button on the player bar with health state and click-to-jump-live. Live delay, latency readout, stream bar stats.'
+  },
+  {
+    tab: 'Player',
+    section: 'Latency & Buffering',
+    sectionId: 'settings-section-latency',
     title: 'Buffer',
     description: 'How much video the player keeps loaded ahead of playback; more is steadier on a shaky connection but adds delay. Previously "Buffer up to a set length".'
+  },
+  {
+    tab: 'Player',
+    section: 'Playback',
+    sectionId: 'settings-section-video-player',
+    title: 'Flip video horizontally',
+    description: 'Mirrors the stream picture left to right without flipping controls or overlays.'
   },
   {
     tab: 'Player',
@@ -376,6 +412,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     section: 'Picture',
     title: 'Title bar auto-hide',
     description: 'The title bar slides away while a stream plays, so the picture fills the window; move the mouse to the top edge to bring it back. Hide title bar while watching, auto-hide top bar, hover toolbar, borderless, distraction-free, edge to edge, without full screen.'
+  },
+  {
+    tab: 'Player',
+    section: 'Picture',
+    title: 'Always show stream info',
+    description: 'Keeps the stream title, tags, action buttons, and bottom player bar visible without hovering the video.'
   },
   {
     tab: 'Player',
@@ -468,7 +510,6 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Picture',
     description: 'The window shape and what surrounds the video: 16:9 window, cinema mode letterbox bars, ambient glow.'
   },
-  // === Theme ===
   {
     tab: 'Theme',
     section: 'Theme',
@@ -498,7 +539,62 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
       ? 'Use any font you want for the app. Type a name like Poppins, Bebas Neue, or Rubik and it loads automatically.'
       : 'Use any font you want for the app. Type a name like Poppins, Bebas Neue, or Rubik and it loads automatically, or type the name of a font already installed on this PC.'
   },
-  // === Chat ===
+  {
+    tab: 'Chat',
+    section: 'Chat Profiles',
+    sectionId: 'settings-section-chat-profiles',
+    title: 'Chat profiles',
+    description: 'Saved ways for chat to look and filter, like Watching, Streaming, Modding and Fast Chat, that you can switch between. Presets.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Profiles',
+    sectionId: 'settings-section-chat-profiles',
+    title: 'Auto-switch when broadcasting',
+    description: 'Automatically switch to a chat profile while OBS, Streamlabs, or Prism Live Studio is running, even when Streamer Mode is off.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Header',
+    sectionId: 'settings-section-chat-header',
+    title: 'Show the bar',
+    description: 'Show or hide the bar above chat (the chat header), choose what is on it and drag it in order: linked chats, look and filter, chat profile, closet, viewers, pinned message, translate, search, pop out.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Translation',
+    sectionId: 'settings-section-chat-translation',
+    title: 'Show Translate on messages',
+    description: 'Show a Translate action on chat messages so individual lines can be translated on demand while preserving emotes, mentions, and links.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Translation',
+    sectionId: 'settings-section-chat-translation',
+    title: 'Translate into',
+    description: 'Choose the language chat messages translate into, or follow your app and device language automatically.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Translation',
+    sectionId: 'settings-section-chat-translation',
+    title: 'Translate every chat',
+    description: 'Automatically translate (auto-translate) new messages in every open chat, and see which chats you turned on one by one.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Translation',
+    sectionId: 'settings-section-chat-translation',
+    title: 'Translate from',
+    description: 'Translate every language, only the languages you pick, or all except the ones you already read.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Translation',
+    sectionId: 'settings-section-chat-translation',
+    title: 'Languages on this device',
+    description: 'The languages downloaded for translating chat, how much space each takes, and a way to download more ahead of time or remove them. Translation is private and works offline.'
+  },
   {
     tab: 'Chat',
     section: 'Combined Chat',
@@ -546,7 +642,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Chat',
     section: 'Channel Points',
     title: 'Channel Points',
-    description: 'Auto-claim the bonus chest on the stream you are watching. Channel points, bonus claim, points automation is a separate opt-in plugin.'
+    description: 'Auto-claim the bonus chest on the stream you are watching. Channel points and bonus claim.'
   },
   {
     tab: 'Chat',
@@ -604,6 +700,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Top card',
     parent: 'Predictions',
     description: 'Pick which card sits on top when a poll and a prediction run at the same time. Previously "When both are running".'
+  },
+  {
+    tab: 'Chat',
+    section: 'Hype Train',
+    title: 'Hype Train bar',
+    description: 'Show the hype train progress bar at the top of chat while a hype train runs. Hide hype train, hype train banner, progress bar.'
   },
   {
     tab: 'Chat',
@@ -796,8 +898,20 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   {
     tab: 'Chat',
     section: 'Message Layout',
+    title: 'Chat background',
+    description: 'Adds a subtle theme-matched pattern or glow behind chat messages: soft glow, dot grid, fine grid, aurora mesh or vignette. Backdrop, wallpaper.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Message Layout',
     title: 'Spacing',
     description: 'Blank space between one message and the next; more room means fewer messages on screen. Previously "Message spacing".'
+  },
+  {
+    tab: 'Chat',
+    section: 'Message Layout',
+    title: 'Padding style',
+    description: 'How much room each message gets: Cozy, Compact or Twitch. Density, spacing, padding.'
   },
   {
     tab: 'Chat',
@@ -1003,8 +1117,26 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   {
     tab: 'Chat',
     section: 'Chat Input',
+    title: 'Match chat font size',
+    description: 'Scales the message box text to match your chat font size instead of staying at 14px. Composer text size, input font, bigger message box.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Input',
+    title: 'Emote preview in message box',
+    description: 'Shows recognized emotes in a compact strip above the message box as you type, so you can confirm they matched before sending. Emote strip, typed emotes preview.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Input',
     title: 'Hide emote button',
     description: 'Remove the emote button (the smiley, or the emote chat is using most) from inside the message box, and with it the menu of emotes, GIFs and commands (the command list moved into that menu; "Hide command button" is gone). Tab completion, : search and typing / still work. Previously "Hide the emote button".'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Input',
+    title: 'Default emote tab',
+    description: 'Which tab the emote picker opens on first. Falls back to the channel default when that tab is not available. Emote picker, starting tab, open tab, recent, favorites, 7TV.'
   },
   {
     tab: 'Chat',
@@ -1018,6 +1150,13 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Show gains',
     parent: 'Wallet balance',
     description: 'A "+N" rises off the wallet button for every points gain (watching, the bonus chest, predictions) and for bits you buy, or only for the bonus chest. Hover the button to see why your points went up.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Input',
+    title: 'Hide bits balance',
+    parent: 'Wallet balance',
+    description: 'Hides your bits balance on the wallet button and hover card while keeping channel points visible. Hide bits, bits balance, wallet.'
   },
   {
     tab: 'Chat',
@@ -1047,6 +1186,27 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     sectionId: 'settings-section-emote-tab-completion',
     title: 'Colon emotes',
     description: 'Type : and a letter to open the emote menu and see where each emote comes from. Previously "Colon list" and "Show the emote list when you type :".'
+  },
+  {
+    tab: 'Chat',
+    section: 'Autocomplete',
+    sectionId: 'settings-section-emote-tab-completion',
+    title: 'Suggest while typing',
+    description: 'Shows matching emotes as soon as you type 3 or more letters of an emote name, without needing : first. Press Tab to complete. Emote suggestions, inline emote search.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Autocomplete',
+    sectionId: 'settings-section-emote-tab-completion',
+    title: 'Live picker search',
+    description: 'Filters the open emote picker as you type in the message box. Picking an emote replaces the word you were typing. Emote picker, live search.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Autocomplete',
+    sectionId: 'settings-section-emote-tab-completion',
+    title: 'Colon & suggestion matching',
+    description: 'Starts With needs the emote to begin with what you typed; Contains matches it anywhere in the name when typing after a colon or inline.'
   },
   {
     tab: 'Chat',
@@ -1102,6 +1262,13 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   {
     tab: 'Chat',
     section: 'Chat Behavior',
+    title: 'Stay paused while hovered',
+    parent: 'Hover pause',
+    description: 'Keep chat paused for as long as your mouse stays over it, and start counting down only once it leaves. Until mouse leaves, hold while hovered.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Chat Behavior',
     title: 'Resume after',
     parent: 'Hover pause',
     description: 'How long chat waits after your mouse stops or leaves before it moves again. Hover delay, resume delay.'
@@ -1130,6 +1297,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     section: 'Emote Effects',
     title: 'BetterTTV modifiers',
     description: 'Applies BetterTTV modifiers (w! wide, h! and v! flips, c! cursed, p! party, s! shake) to the emote after them, the way BetterTTV does. Previously "BetterTTV emote modifiers".'
+  },
+  {
+    tab: 'Chat',
+    section: 'Emote Effects',
+    title: 'Show emote modifier text',
+    description: 'Shows hidden emote modifier codes like w! or c! beside modified emotes while keeping their visual effects.'
   },
   {
     tab: 'Chat',
@@ -1244,6 +1417,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   },
   {
     tab: 'Chat',
+    section: 'Chat Behavior',
+    title: 'Message batching',
+    description: 'Groups incoming messages over a short window so very fast chats stay easier to read while moderation and your own messages still appear right away.'
+  },
+  {
+    tab: 'Chat',
     section: 'Names & Badges',
     title: 'Paint shadows',
     description: 'Some paints stack several drop shadows for readability; keep them all, just one, or none if names look too noisy. Previously "Paint drop shadows". Visual controls for 7TV-rendered usernames (paints), including drop shadows.'
@@ -1307,9 +1486,27 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   },
   {
     tab: 'Chat',
+    section: 'StreamNook',
+    title: 'StreamNook',
+    description: 'StreamNook-native chat highlights for Ethereal and Mythic tier holders and cross-channel alerts when another StreamNook member chats.'
+  },
+  {
+    tab: 'Chat',
+    section: 'StreamNook',
+    title: 'Tier highlights',
+    description: 'Adds a subtle colored edge and wash to Ethereal (#1) and Mythic (#2-#10) StreamNook badge holders in chat, with no flash or sound.'
+  },
+  {
+    tab: 'Chat',
+    section: 'StreamNook',
+    title: 'StreamNook user alerts',
+    description: 'Tells you when another StreamNook member chats in a channel you have open but are not looking at, so you can jump to it.'
+  },
+  {
+    tab: 'Chat',
     section: 'Highlight Phrases',
     title: 'Highlight Phrases',
-    description: 'Highlight chat messages that match specific words, names, or patterns, with a flash or, with Keep tinted, a color that stays. Mentions of your own name and replies to you are always highlighted; these are extra.'
+    description: 'Highlight chat messages that match specific words, names, or patterns, with a flash or, with Keep tinted, a color that stays. Mentions of your own name and replies to you are always highlighted; these are extra. Supports per-phrase sound, volume, and cooldown.'
   },
   {
     tab: 'Chat',
@@ -1345,13 +1542,13 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Chat',
     section: 'Username Highlights',
     title: 'Username Highlights',
-    description: 'Always highlight messages from specific users by login. Match is case-insensitive.'
+    description: 'Always highlight messages from specific users by login. Match is case-insensitive. Supports per-user sound, volume, and cooldown.'
   },
   {
     tab: 'Chat',
     section: 'Badge Highlights',
     title: 'Badge Highlights',
-    description: 'Highlight every message from users carrying a specific Twitch badge. Use name/version (e.g. moderator/1) or name/* to match any version.'
+    description: 'Highlight every message from users carrying a specific Twitch badge. Use name/version (e.g. moderator/1) or name/* to match any version. Supports per-badge sound, volume, and cooldown.'
   },
   {
     tab: 'Chat',
@@ -1488,6 +1685,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     section: 'Full Screen Chat',
     title: 'Side',
     description: 'Which edge the full screen chat column comes up on; Auto follows Chat Placement. Overlay side, left, right.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Full Screen Chat',
+    title: 'Keep beside video',
+    description: 'Shifts the video aside so full screen chat sits next to the stream instead of covering it. Drag the inner edge of full screen chat to resize it. Push video, side by side, do not cover the stream.'
   },
   {
     tab: 'Chat',
@@ -1680,6 +1883,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   {
     tab: 'Chat',
     section: 'Emotes',
+    title: 'Blur unlisted 7TV emotes',
+    description: 'Blur 7TV emotes not approved for listing on 7tv.app. Select a blurred emote to reveal it. Unlisted emotes, blur 7tv, unapproved emotes.'
+  },
+  {
+    tab: 'Chat',
+    section: 'Emotes',
     title: 'Emote words',
     description: 'Show the word typed with each emote, under it, after it or in a chip, so emote-heavy chat reads as sentences. Emote names, emote labels, emote captions, readable chat, 7TV readability, the name beside each emote.'
   },
@@ -1839,7 +2048,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Chat',
     section: 'Names & Badges',
     title: 'Add-on badges',
-    description: 'Badges from 7TV, FFZ, Chatterino, Homies, Limerino, JilChat and the other badge services, plus StreamNook membership badges. Third-party badges.'
+    description: 'Badges from 7TV, FFZ, Chatterino, Homies, Limerino, JilChat, BadgeHQ, Chatlee and the other badge services, plus StreamNook membership badges. Third-party badges.'
   },
   {
     tab: 'Chat',
@@ -1916,7 +2125,6 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Test upload',
     description: 'Sends a 1-pixel test image to the host you picked and shows the link it came back with. Try it.'
   },
-  // === Moderation ===
   {
     tab: 'Moderation',
     section: 'Moderation Actions',
@@ -1930,6 +2138,13 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     sectionId: 'settings-section-streamer-mode',
     title: 'Activation',
     description: 'Hide viewer counts, link previews, restricted users and highlight sounds while live. Auto-detects OBS, Streamlabs, XSplit, Twitch Studio and vMix. Previously "Streamer mode".'
+  },
+  {
+    tab: 'Moderation',
+    section: 'Streamer Mode',
+    sectionId: 'settings-section-streamer-mode',
+    title: 'Auto-switch profile when live',
+    description: 'Switches to a chat profile by itself while OBS, Streamlabs or Prism Live Studio is running, even with Streamer Mode off.'
   },
   {
     tab: 'Moderation',
@@ -2065,7 +2280,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: 'Moderation',
     section: 'Removed Messages',
     title: 'Action notices',
-    description: 'Add an extra system row to chat when a mod times someone out, bans, or deletes a message (on top of the strikethrough you already see). Previously "Announce mod actions inline".'
+    description: 'Show ban, timeout, and deletion notices inline in chat as an extra system row when a mod times someone out, bans, or deletes a message (on top of the strikethrough you already see). Previously "Announce mod actions inline".'
   },
   {
     tab: 'Moderation',
@@ -2103,7 +2318,6 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: '/undo',
     description: 'Reverses the most recent /nuke in this channel. Bans and timeouts are lifted; deleted messages stay gone because Twitch cannot restore them.'
   },
-  // === Overlay ===
   {
     tab: 'Overlay',
     section: 'Stream Overlay',
@@ -2383,6 +2597,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     section: 'Emotes & Badges',
     title: 'Personal emotes',
     description: "Show or hide 7TV personal emotes on the overlay. A subscriber's own set works in every channel, so chatters show emotes your channel never added. Unknown emotes, random emotes, emotes not in my channel. Previously \"7TV personal emotes\"."
+  },
+  {
+    tab: 'Overlay',
+    section: 'Emotes & Badges',
+    title: 'Blur unlisted 7TV emotes',
+    description: 'Blur 7TV emotes not approved for listing on 7tv.app on the stream overlay. Unlisted emotes, blur 7tv, unapproved emotes.'
   },
   {
     tab: 'Overlay',
@@ -2708,7 +2928,6 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Super Chat currency',
     description: 'Convert every YouTube Super Chat on the overlay into one currency, or show each as it was sent.'
   },
-  // === Interface ===
   {
     tab: 'Interface',
     section: 'Language',
@@ -2797,6 +3016,13 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   },
   {
     tab: 'Interface',
+    section: 'Animations',
+    sectionId: 'settings-section-motion',
+    title: 'Leaderboard shimmer',
+    description: 'Animates the gold, silver, and bronze shimmer on the top three channels in the Stats points leaderboard.'
+  },
+  {
+    tab: 'Interface',
     section: 'Window',
     sectionId: 'settings-section-window',
     title: 'Close button',
@@ -2844,16 +3070,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Window',
     description: 'What the close button does (minimize to tray or quit), whether settings open in a centered window, and what full screen hides.'
   },
-  // === Profile ===
   {
     tab: 'Profile',
     section: 'Accounts',
     title: 'Platform accounts',
     description: 'Connect or disconnect Kick and YouTube. Sign in, link platform, add account, multi-platform, Kick account, YouTube account, followed channels, subscriptions.'
   },
-  // === Integrations ===
-  // Platform accounts used to be indexed here; they moved to Profile → Accounts
-  // with the Twitch ones, so searching "Kick" lands where the accounts are.
   {
     tab: 'Integrations',
     section: 'Discord Rich Presence',
@@ -2879,10 +3101,9 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   {
     tab: 'Integrations',
     section: 'Ad Blocking',
-    title: 'Ad Blocking',
-    description: 'Block Twitch ads with the ad blocker plugin. Ad-free, TTV LOL, proxy, splice. Plugin integration panels appear here once installed.'
+    title: 'Ad-Free',
+    description: "Block ads on streams you don't already get ad-free. Plugin panels appear here once installed."
   },
-  // === Notifications ===
   // "Notify me about" rows are drawn from Rust's alert type list
   // (src-tauri/src/services/alert_types.json, the desktop ones), with its
   // titles; searchIndex.coverage.test.ts reads that list to check them.
@@ -3003,8 +3224,27 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   {
     tab: 'Notifications',
     section: 'Notify me about',
+    title: 'Emote drops',
+    description: 'When a new emote you can earn appears, and before one you started closes. Clicking it opens the Emotes tab with what you can earn now.'
+  },
+  {
+    tab: 'Notifications',
+    section: 'Notify me about',
     title: 'New badges',
     description: 'When a new global badge becomes available to earn. Previously "When new badges appear".'
+  },
+  {
+    tab: 'Notifications',
+    section: 'Notify me about',
+    title: 'Ending-soon badges',
+    description: 'Before an earnable badge you do not own closes'
+  },
+  {
+    tab: 'Notifications',
+    section: 'Notify me about',
+    parent: 'Ending-soon badges',
+    title: 'Reminder timing',
+    description: 'When to warn before a badge closes'
   },
   {
     tab: 'Notifications',
@@ -3057,6 +3297,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Try one',
     parent: 'Predictions',
     description: 'Shows a sample prediction notification. Nothing is bet.'
+  },
+  {
+    tab: 'Notifications',
+    section: 'Notify me about',
+    title: 'Emote Chests',
+    description: 'When you get an Emote Chest to open, within a few minutes and on any device. Clicking it opens your Emote Collection. Legendary Emotes.'
   },
   {
     tab: 'Notifications',
@@ -3167,7 +3413,6 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'About',
     description: 'About notifications and how to use them.'
   },
-  // === Automations ===
   {
     tab: 'Automations',
     section: 'Status',
@@ -3235,7 +3480,6 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Activity',
     description: 'What your rules did, would have done in Test, and skipped, today and earlier. Try a message: a sample message, sender or event against your rules, to see which would act and what they would post. Log, history, test, preview.'
   },
-  // === Cache ===
   {
     tab: 'Cache',
     section: 'Cache',
@@ -3272,7 +3516,6 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Followed channels',
     description: 'Scan your follows to see how many emotes are missing and how much space they need, then download them in the background while you do something else. Previously "Download emotes for every channel you follow".'
   },
-  // === Command Palette ===
   {
     tab: 'Command Palette',
     section: 'Keyboard Shortcuts',
@@ -3305,7 +3548,6 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Snippet Manager',
     description: 'Star the snippets you use most, bind aliases for instant matching, and add your own copypastas.'
   },
-  // === Keybindings ===
   {
     tab: 'Keybindings',
     section: 'Application',
@@ -3342,7 +3584,6 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     title: 'Multi-view Shortcuts',
     description: 'Keyboard shortcuts for MultiChat windows. Hotkeys, binds, combos.'
   },
-  // === Support ===
   {
     tab: 'Support',
     section: 'Community Discord',
@@ -3406,10 +3647,15 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   {
     tab: 'Support',
     section: 'Account Data',
+    title: 'Chat translation',
+    description: "Chat is translated on this device, so no chat line is sent anywhere. Only the language files are downloaded, from StreamNook's server. Privacy."
+  },
+  {
+    tab: 'Support',
+    section: 'Account Data',
     title: 'Privacy policy',
     description: 'Opens streamnook.app/privacy: everything StreamNook keeps, who can see it, and how to have it deleted.'
   },
-  // === Backup ===
   {
     tab: 'Backup',
     section: 'Backup & Restore',

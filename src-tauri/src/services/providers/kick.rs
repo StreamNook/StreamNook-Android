@@ -20,10 +20,14 @@ use super::{
 use crate::models::chat_layout::{
     Badge, ChatMessage, LayoutResult, MessageMetadata, MessageSegment, ReplyInfo,
 };
+use crate::services::i18n;
+use crate::services::seventv_eventapi;
+use crate::utils::capped::{capped, put_keeping, Capped};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use sn_i18n::FluentValue;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -54,7 +58,65 @@ const PONG_TIMEOUT_SECS: u64 = 30;
 /// How long the read loop waits for the next frame: the idle mark, or the pong
 /// deadline once a ping is out.
 fn read_wait(ping_out: bool) -> Duration {
-    Duration::from_secs(if ping_out { PONG_TIMEOUT_SECS } else { READ_TIMEOUT_SECS })
+    read_wait_with_idle(ping_out, READ_TIMEOUT_SECS)
+}
+
+fn read_wait_with_idle(ping_out: bool, idle_secs: u64) -> Duration {
+    Duration::from_secs(if ping_out { PONG_TIMEOUT_SECS } else { idle_secs })
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const SUBSCRIBE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Parse a Pusher `data` field that may be either an object or a double-encoded JSON string.
+fn parse_pusher_data(frame: &Value) -> Option<Value> {
+    match frame.get("data")? {
+        Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+        other @ Value::Object(_) => Some(other.clone()),
+        _ => None,
+    }
+}
+
+/// Extract a Pusher numeric error code from a `pusher:error` frame's `data`.
+fn pusher_error_code(frame: &Value) -> Option<u16> {
+    let data = parse_pusher_data(frame)?;
+    let code = data.get("code")?;
+    code.as_u64()
+        .or_else(|| code.as_str().and_then(|s| s.parse::<u64>().ok()))
+        .and_then(|n| u16::try_from(n).ok())
+}
+
+/// Whether a `pusher:error` frame requires tearing down and reconnecting the
+/// Kick chatroom socket. Per Pusher WS v7, 4000-4299 are connection-fatal or
+/// reconnect codes; >= 4300 or `None` after chatroom subscribe are non-fatal
+/// unless explicitly scoped to the chatroom channel itself (SN-741).
+fn is_fatal_pusher_error(
+    code: Option<u16>,
+    sub_confirmed: bool,
+    frame_channel: Option<&str>,
+    chatroom_channel: &str,
+) -> bool {
+    if code.is_some_and(|c| (4000..4300).contains(&c)) {
+        return true;
+    }
+    if !sub_confirmed {
+        return true;
+    }
+    frame_channel.is_some_and(|ch| ch == chatroom_channel)
+}
+
+/// Whether a Pusher frame confirms subscription to `chatroom_channel`.
+/// Raw Pusher WS v7 sends `pusher_internal:subscription_succeeded` over the
+/// wire (SDKs translate that to `pusher:subscription_succeeded`).
+fn is_chatroom_sub_confirmed(frame: &Value, chatroom_channel: &str) -> bool {
+    let event = frame.get("event").and_then(|e| e.as_str()).unwrap_or("");
+    let channel = frame.get("channel").and_then(|c| c.as_str());
+    channel == Some(chatroom_channel)
+        && (matches!(
+            event,
+            "pusher_internal:subscription_succeeded" | "pusher:subscription_succeeded"
+        ) || event.starts_with("App\\Events\\"))
 }
 
 /// Wakes every Kick socket to ping at once (see `probe_sockets`).
@@ -98,12 +160,11 @@ pub struct KickViewerState {
 /// Cached viewer state per channel, with the time each was taken. Negatives are
 /// cached too, so a probe that fails (signed out, bot-defense block) backs off
 /// for the full window instead of retrying on every render.
-static KICK_CAN_MOD: OnceLock<std::sync::Mutex<HashMap<String, (KickViewerState, Instant)>>> =
-    OnceLock::new();
+static KICK_CAN_MOD: OnceLock<std::sync::Mutex<Capped<(KickViewerState, Instant)>>> = OnceLock::new();
 const MOD_TTL: Duration = Duration::from_secs(300);
 
-fn mod_cache() -> &'static std::sync::Mutex<HashMap<String, (KickViewerState, Instant)>> {
-    KICK_CAN_MOD.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+fn mod_cache() -> &'static std::sync::Mutex<Capped<(KickViewerState, Instant)>> {
+    KICK_CAN_MOD.get_or_init(|| std::sync::Mutex::new(capped()))
 }
 
 struct Connection {
@@ -159,15 +220,32 @@ impl ChatProvider for KickProvider {
         {
             let mut conns = self.conns.lock().await;
             if let Some(conn) = conns.get_mut(&slug) {
-                // Already connected or connecting: just record the new consumer.
-                conn.consumers.insert(window.to_string());
-                return Ok(());
+                let dead = conn.task.as_ref().is_some_and(|t| t.is_finished());
+                if !dead {
+                    // Already connected or connecting: record the consumer and probe
+                    // open sockets so a silent/wedged Pusher connection recycles (SN-741).
+                    conn.consumers.insert(window.to_string());
+                    if conn.task.is_some() {
+                        probe_sockets();
+                    }
+                    return Ok(());
+                }
+                // A previous stream task exited unexpectedly: release its stale
+                // resources and keep existing consumers while respawning below.
+                let mut consumers = conns.remove(&slug).map(|c| c.consumers).unwrap_or_default();
+                dec_bridge_users();
+                kick_emotes::release(&slug);
+                consumers.insert(window.to_string());
+                conns.insert(slug.clone(), Connection { consumers, task: None });
+                kick_emotes::open(&slug);
+            } else {
+                // Reserve the slot (task None) before the slow resolve so a concurrent
+                // connect for this slug doesn't spin a second resolver webview.
+                let mut consumers = HashSet::new();
+                consumers.insert(window.to_string());
+                conns.insert(slug.clone(), Connection { consumers, task: None });
+                kick_emotes::open(&slug);
             }
-            // Reserve the slot (task None) before the slow resolve so a concurrent
-            // connect for this slug doesn't spin a second resolver webview.
-            let mut consumers = HashSet::new();
-            consumers.insert(window.to_string());
-            conns.insert(slug.clone(), Connection { consumers, task: None });
         }
 
         // Count this pending connection as a bridge user IMMEDIATELY - before the
@@ -191,7 +269,10 @@ impl ChatProvider for KickProvider {
                 // Resolution failed: release the bridge-user count we took above
                 // and free the reserved slot so a retry can run.
                 dec_bridge_users();
-                self.conns.lock().await.remove(&slug);
+                let mut conns = self.conns.lock().await;
+                conns.remove(&slug);
+                kick_emotes::release(&slug);
+                seventv_eventapi::unsubscribe_channel_on(&slug, "kick").await;
                 return Err(e);
             }
         };
@@ -235,14 +316,16 @@ impl ChatProvider for KickProvider {
                     dec_bridge_users();
                 }
             }
+            crate::services::chat_history::ChatHistory::clear_channel(&key::make_key("kick", &slug));
             // Nobody is watching this channel any more, so its cached room state
             // must go too: a rejoin re-seeds it, and keeping it would replay stale
             // modes to the next client that attaches.
             crate::services::irc_service::remove_provider_room_state(&key::make_key("kick", &slug))
                 .await;
-            // And its live 7TV feed: nothing reads this channel's set now.
-            crate::services::seventv_eventapi::unsubscribe_channel_on(&slug, "kick").await;
+            // And its live 7TV feed: nothing reads this channel's set now. Marked
+            // left first, so a resolve finishing now subscribes to nothing.
             kick_emotes::release(&slug);
+            crate::services::seventv_eventapi::unsubscribe_channel_on(&slug, "kick").await;
         }
         Ok(())
     }
@@ -263,6 +346,8 @@ impl ChatProvider for KickProvider {
                 dec_bridge_users();
                 log::debug!("[Kick] released '{}' with window '{}'", slug, window);
             }
+            crate::services::chat_history::ChatHistory::clear_channel(&key::make_key("kick", slug));
+            kick_emotes::release(slug);
             dropped.push(slug.clone());
             false
         });
@@ -272,7 +357,6 @@ impl ChatProvider for KickProvider {
             crate::services::irc_service::remove_provider_room_state(&key::make_key("kick", &slug))
                 .await;
             crate::services::seventv_eventapi::unsubscribe_channel_on(&slug, "kick").await;
-            kick_emotes::release(&slug);
         }
     }
 
@@ -285,12 +369,12 @@ impl ChatProvider for KickProvider {
         };
 
         let Some(token) = crate::services::kick_auth_service::access_token().await else {
-            return Ok(drop("Connect your Kick account to send"));
+            return Ok(drop(&i18n::t("rs-kick-connect-to-send")));
         };
         // The official chat API addresses the channel by its numeric broadcaster
         // user id, which we captured into the channel metadata during resolve.
         let Some(broadcaster_user_id) = channel_meta(&slug).and_then(|m| m.user_id) else {
-            return Ok(drop("Kick channel isn't resolved yet — try again in a moment"));
+            return Ok(drop(&i18n::t("rs-kick-channel-not-resolved")));
         };
 
         // Kick renders a native emote only from its `[emote:id:name]` token, so
@@ -318,7 +402,10 @@ impl ChatProvider for KickProvider {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
             log::warn!("[Kick] send failed (HTTP {}): {}", status, body);
-            return Ok(drop(&format!("Kick send failed (HTTP {status})")));
+            return Ok(drop(&i18n::t_args(
+                "rs-kick-send-failed",
+                &[("status", FluentValue::from(status.to_string()))],
+            )));
         }
         // A typed send counts toward Kick's pace for automated posts and is
         // never refused by it; the result below is exactly what it was.
@@ -462,7 +549,7 @@ pub async fn viewer_state(slug: &str) -> KickViewerState {
     if let Some((state, at)) = mod_cache()
         .lock()
         .ok()
-        .and_then(|m| m.get(&slug_lc).cloned())
+        .and_then(|mut m| m.get(&slug_lc).cloned())
     {
         if at.elapsed() < MOD_TTL {
             return state;
@@ -501,7 +588,7 @@ pub async fn viewer_state(slug: &str) -> KickViewerState {
         state.subscribed_for
     );
     if let Ok(mut m) = mod_cache().lock() {
-        m.insert(slug_lc, (state.clone(), Instant::now()));
+        m.put(slug_lc, (state.clone(), Instant::now()));
     }
     state
 }
@@ -515,7 +602,7 @@ pub async fn ban_user(
 ) -> Result<()> {
     let token = crate::services::kick_auth_service::access_token()
         .await
-        .ok_or_else(|| anyhow!("Connect your Kick account to moderate"))?;
+        .ok_or_else(|| anyhow!("{}", i18n::t("rs-kick-connect-to-moderate")))?;
     let mut body = json!({
         "broadcaster_user_id": broadcaster_user_id,
         "user_id": target_user_id,
@@ -535,7 +622,16 @@ pub async fn ban_user(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("Kick ban failed (HTTP {}): {}", status, text));
+        return Err(anyhow!(
+            "{}",
+            i18n::t_args(
+                "rs-kick-ban-failed",
+                &[
+                    ("status", FluentValue::from(status.to_string())),
+                    ("body", FluentValue::from(text)),
+                ],
+            )
+        ));
     }
     Ok(())
 }
@@ -544,7 +640,7 @@ pub async fn ban_user(
 pub async fn unban_user(broadcaster_user_id: u64, target_user_id: u64) -> Result<()> {
     let token = crate::services::kick_auth_service::access_token()
         .await
-        .ok_or_else(|| anyhow!("Connect your Kick account to moderate"))?;
+        .ok_or_else(|| anyhow!("{}", i18n::t("rs-kick-connect-to-moderate")))?;
     let resp = crate::services::http::client_unbounded()
         .delete("https://api.kick.com/public/v1/moderation/bans")
         .bearer_auth(&token)
@@ -557,7 +653,16 @@ pub async fn unban_user(broadcaster_user_id: u64, target_user_id: u64) -> Result
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("Kick unban failed (HTTP {}): {}", status, text));
+        return Err(anyhow!(
+            "{}",
+            i18n::t_args(
+                "rs-kick-unban-failed",
+                &[
+                    ("status", FluentValue::from(status.to_string())),
+                    ("body", FluentValue::from(text)),
+                ],
+            )
+        ));
     }
     Ok(())
 }
@@ -567,7 +672,7 @@ pub async fn unban_user(broadcaster_user_id: u64, target_user_id: u64) -> Result
 pub async fn delete_message(message_id: &str) -> Result<()> {
     let token = crate::services::kick_auth_service::access_token()
         .await
-        .ok_or_else(|| anyhow!("Connect your Kick account to moderate"))?;
+        .ok_or_else(|| anyhow!("{}", i18n::t("rs-kick-connect-to-moderate")))?;
     let url = format!("https://api.kick.com/public/v1/chat/{}", message_id);
     let resp = crate::services::http::client_unbounded()
         .delete(&url)
@@ -577,7 +682,16 @@ pub async fn delete_message(message_id: &str) -> Result<()> {
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("Kick delete failed (HTTP {}): {}", status, text));
+        return Err(anyhow!(
+            "{}",
+            i18n::t_args(
+                "rs-kick-delete-failed",
+                &[
+                    ("status", FluentValue::from(status.to_string())),
+                    ("body", FluentValue::from(text)),
+                ],
+            )
+        ));
     }
     Ok(())
 }
@@ -639,10 +753,10 @@ pub struct KickChannelMeta {
 }
 
 // Per-channel live metadata captured during resolve, keyed by lowercase slug.
-static KICK_META: OnceLock<std::sync::Mutex<HashMap<String, KickChannelMeta>>> = OnceLock::new();
+static KICK_META: OnceLock<std::sync::Mutex<Capped<KickChannelMeta>>> = OnceLock::new();
 
-fn kick_meta_cache() -> &'static std::sync::Mutex<HashMap<String, KickChannelMeta>> {
-    KICK_META.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+fn kick_meta_cache() -> &'static std::sync::Mutex<Capped<KickChannelMeta>> {
+    KICK_META.get_or_init(|| std::sync::Mutex::new(capped()))
 }
 
 /// The cached live metadata for a slug, if resolved. Returned by the
@@ -651,22 +765,96 @@ pub fn channel_meta(slug: &str) -> Option<KickChannelMeta> {
     kick_meta_cache()
         .lock()
         .ok()
-        .and_then(|m| m.get(&slug.to_lowercase()).cloned())
+        .and_then(|mut m| m.get(&slug.to_lowercase()).cloned())
 }
 
-/// Resolve a channel through the hidden webview if we don't already hold a
-/// usable record, and return the cached meta either way.
+// When each slug's meta was committed, kept beside `KICK_META` and written only
+// by `commit_resolved`, so a signed playback URL's age is known.
+static KICK_META_AT: OnceLock<std::sync::Mutex<Capped<Instant>>> = OnceLock::new();
+
+/// How long a committed playback URL is trusted when its signature carries no
+/// readable `exp` claim.
+const PLAYBACK_FRESH_FALLBACK: Duration = Duration::from_secs(60);
+/// Seconds before a signed playback URL's `exp` at which it is already treated
+/// as stale, so the player never opens a URL that expires while it loads.
+pub(crate) const PLAYBACK_EXP_MARGIN_SECS: u64 = 15;
+
+fn meta_stamps() -> &'static std::sync::Mutex<Capped<Instant>> {
+    KICK_META_AT.get_or_init(|| std::sync::Mutex::new(capped()))
+}
+
+fn meta_stamp(slug_lc: &str) -> Option<Instant> {
+    meta_stamps().lock().ok().and_then(|mut m| m.get(slug_lc).copied())
+}
+
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The `exp` claim of a JWT, or None when the token is not a readable JWT.
+fn jwt_exp(token: &str) -> Option<u64> {
+    use base64::Engine as _;
+    let mut parts = token.split('.');
+    let (_header, payload, _signature) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok()?.get("exp")?.as_u64()
+}
+
+/// The expiry of a signed playback URL: the `exp` of the first query value
+/// that is a readable JWT.
+pub(crate) fn signed_url_expiry(signed: &str) -> Option<u64> {
+    let parsed = url::Url::parse(signed).ok()?;
+    let exp = parsed.query_pairs().find_map(|(_, value)| jwt_exp(&value));
+    exp
+}
+
+/// Whether a playback URL committed at `stamped_at` may still be opened: before
+/// its `exp` (less a margin) when the signature carries one, otherwise within
+/// `PLAYBACK_FRESH_FALLBACK` of the commit. An unstamped entry is never fresh.
+fn playback_is_fresh(stamped_at: Option<Instant>, exp: Option<u64>, now: Instant, now_unix: u64) -> bool {
+    let Some(at) = stamped_at else {
+        return false;
+    };
+    match exp {
+        Some(exp) => now_unix.saturating_add(PLAYBACK_EXP_MARGIN_SECS) < exp,
+        None => now.saturating_duration_since(at) < PLAYBACK_FRESH_FALLBACK,
+    }
+}
+
+/// Whether a cached meta entry answers an `ensure_resolved` call as it is.
+fn cached_meta_usable(meta: &KickChannelMeta, require_playback: bool, playback_fresh: bool) -> bool {
+    !require_playback || (meta.playback_url.is_some() && playback_fresh)
+}
+
+/// Resolve a channel (http first, the hidden webview as fallback) if we don't
+/// already hold a usable record, and return the cached meta either way.
 ///
 /// This exists so the WATCH path can obtain `playback_url` without opening chat:
 /// the chat adapter populates the same cache as a side effect of connecting, so
-/// a channel you're already chatting in resolves for free. `require_playback`
-/// forces a re-resolve when a cached record predates playback capture (or when
-/// its signed master URL is stale), since a meta entry without a playback URL is
-/// useless to the player.
+/// a channel you're already chatting in resolves for free. Without
+/// `require_playback` any cached record is returned as it is. With it, a cached
+/// record is reused only while its signed playback URL is fresh (see
+/// `playback_is_fresh`); a record with no playback URL, or a stale one, is
+/// re-resolved, since the player cannot open either.
 pub async fn ensure_resolved(slug: &str, require_playback: bool) -> Result<KickChannelMeta> {
     let slug_lc = slug.to_lowercase();
     if let Some(meta) = channel_meta(&slug_lc) {
-        if !require_playback || meta.playback_url.is_some() {
+        let fresh = require_playback
+            && playback_is_fresh(
+                meta_stamp(&slug_lc),
+                meta.playback_url.as_deref().and_then(signed_url_expiry),
+                Instant::now(),
+                unix_now(),
+            );
+        if cached_meta_usable(&meta, require_playback, fresh) {
             return Ok(meta);
         }
     }
@@ -709,8 +897,9 @@ pub(crate) async fn resolve_channel(slug: &str) -> Result<u64> {
 fn commit_resolved(slug_lc: &str, resolved: ResolvedChannel) {
     // Seed the room modes we already learned during resolve, so a channel that is
     // (say) subscriber-only says so immediately instead of only after the next
-    // ChatroomUpdatedEvent, which may never come.
-    if let Some(settings) = &resolved.chatroom_settings {
+    // ChatroomUpdatedEvent, which may never come. Only for an open chat: leaving
+    // one is what clears its modes.
+    if let Some(settings) = resolved.chatroom_settings.as_ref().filter(|_| kick_emotes::is_open(slug_lc)) {
         let key = key::make_key("kick", slug_lc);
         let rs = build_roomstate(settings, &key);
         tokio::spawn(async move {
@@ -720,38 +909,45 @@ fn commit_resolved(slug_lc: &str, resolved: ResolvedChannel) {
     }
     if !resolved.sub_badges.is_empty() {
         if let Ok(mut m) = sub_badges_cache().lock() {
-            m.insert(slug_lc.to_string(), resolved.sub_badges);
+            put_keeping(&mut m, slug_lc.to_string(), resolved.sub_badges, kick_emotes::is_open);
         }
     }
     if let Some(meta) = resolved.meta {
         let uid = meta.user_id;
         if let Ok(mut m) = kick_meta_cache().lock() {
-            m.insert(slug_lc.to_string(), meta);
+            put_keeping(&mut m, slug_lc.to_string(), meta, kick_emotes::is_open);
+        }
+        if let Ok(mut m) = meta_stamps().lock() {
+            put_keeping(&mut m, slug_lc.to_string(), Instant::now(), kick_emotes::is_open);
         }
         if let Some(uid) = uid {
             let slug_owned = slug_lc.to_string();
+            let chat = seventv_eventapi::want_channel_if(slug_lc, "kick", || kick_emotes::is_open(slug_lc));
             tokio::spawn(async move {
                 kick_emotes::refresh(&slug_owned, uid).await;
                 // Live 7TV events for this channel (emote-set edits + present
                 // users' cosmetics), the same feed Twitch channels get. Skips
                 // itself when the channel isn't on 7TV, leaving the TTL refetch
-                // above as the only source, exactly as before.
-                crate::services::seventv_eventapi::subscribe_channel_on(
-                    &slug_owned,
-                    &uid.to_string(),
-                    "kick",
-                )
-                .await;
+                // above as the only source, exactly as before, and when its chat
+                // is not open or was left while the emotes were fetched.
+                if let Some(chat) = chat {
+                    seventv_eventapi::subscribe_wanted(&slug_owned, &uid.to_string(), "kick", chat).await;
+                }
             });
         }
     }
 }
 
-/// Drop a channel's cached meta so the next `ensure_resolved` re-runs the
-/// webview. Used when a signed playback URL stops working mid-session.
+/// Drop a channel's cached meta and its commit stamp so the next
+/// `ensure_resolved` resolves it again. Used when a signed playback URL stops
+/// working.
 pub fn invalidate_meta(slug: &str) {
+    let slug_lc = slug.to_lowercase();
     if let Ok(mut m) = kick_meta_cache().lock() {
-        m.remove(&slug.to_lowercase());
+        m.pop(&slug_lc);
+    }
+    if let Ok(mut m) = meta_stamps().lock() {
+        m.pop(&slug_lc);
     }
 }
 
@@ -764,7 +960,7 @@ static RESOLVE_SEQ: AtomicU64 = AtomicU64::new(0);
 // Per-channel custom subscriber badges (months -> image src) captured from the
 // channel API during resolution, keyed by slug. std Mutex for sync reads from
 // the (sync) message parser.
-static SUB_BADGES: OnceLock<std::sync::Mutex<HashMap<String, Vec<(u32, String)>>>> = OnceLock::new();
+static SUB_BADGES: OnceLock<std::sync::Mutex<Capped<Vec<(u32, String)>>>> = OnceLock::new();
 
 fn pending() -> &'static Mutex<HashMap<String, oneshot::Sender<ResolvedChannel>>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
@@ -775,8 +971,8 @@ fn pending_emotes(
     PENDING_EMOTES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn sub_badges_cache() -> &'static std::sync::Mutex<HashMap<String, Vec<(u32, String)>>> {
-    SUB_BADGES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+fn sub_badges_cache() -> &'static std::sync::Mutex<Capped<Vec<(u32, String)>>> {
+    SUB_BADGES.get_or_init(|| std::sync::Mutex::new(capped()))
 }
 
 /// Called by `report_kick_chatroom` when the resolver webview (keyed by its unique
@@ -1208,16 +1404,29 @@ async fn run_connection(slug: String, chatroom_id: u64) {
     }
 }
 
+async fn send_ws_with_timeout<S>(write: &mut S, msg: Message) -> Result<()>
+where
+    S: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    timeout(WRITE_TIMEOUT, write.send(msg))
+        .await
+        .map_err(|_| anyhow!("pusher write timed out"))?
+        .map_err(|e| anyhow!("pusher write failed: {e}"))
+}
+
 async fn connect_and_stream(chatroom_id: u64, channel_id: Option<u64>, channel_key: &str) -> Result<()> {
     let (app_key, cluster) = pusher_app().await;
-    let (ws, _) = connect_async(pusher_url(&app_key, &cluster)).await?;
+    let (ws, _) = timeout(CONNECT_TIMEOUT, connect_async(pusher_url(&app_key, &cluster)))
+        .await
+        .map_err(|_| anyhow!("pusher connect timed out"))??;
     let (mut write, mut read) = ws.split();
 
+    let chatroom_channel = format!("chatrooms.{}.v2", chatroom_id);
     let subscribe = json!({
         "event": "pusher:subscribe",
-        "data": { "channel": format!("chatrooms.{}.v2", chatroom_id) }
+        "data": { "channel": chatroom_channel }
     });
-    write.send(Message::text(subscribe.to_string())).await?;
+    send_ws_with_timeout(&mut write, Message::text(subscribe.to_string())).await?;
 
     // Also join the channel-scoped socket, which carries the broadcaster events the
     // chatroom socket doesn't: new followers, hosts/raids, and stream live/offline.
@@ -1227,15 +1436,31 @@ async fn connect_and_stream(chatroom_id: u64, channel_id: Option<u64>, channel_k
     if let Some(cid) = channel_id {
         for ch in [format!("channel.{}", cid), format!("channel_{}", cid)] {
             let sub = json!({ "event": "pusher:subscribe", "data": { "channel": ch } });
-            let _ = write.send(Message::text(sub.to_string())).await;
+            let _ = send_ws_with_timeout(&mut write, Message::text(sub.to_string())).await;
         }
     }
 
     // A ping is out with nothing back yet (see PONG_TIMEOUT_SECS).
     let mut ping_out = false;
+    let mut idle_secs = READ_TIMEOUT_SECS;
+    let mut sub_confirmed = false;
+    let sub_deadline = Instant::now() + SUBSCRIBE_CONFIRM_TIMEOUT;
     loop {
+        let wait_dur = if !sub_confirmed {
+            let rem = sub_deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(anyhow!(
+                    "chatroom subscription {} was not confirmed within {}s",
+                    chatroom_channel,
+                    SUBSCRIBE_CONFIRM_TIMEOUT.as_secs()
+                ));
+            }
+            read_wait_with_idle(ping_out, idle_secs).min(rem)
+        } else {
+            read_wait_with_idle(ping_out, idle_secs)
+        };
         let next = tokio::select! {
-            next = timeout(read_wait(ping_out), read.next()) => next.map_err(|_| ()),
+            next = timeout(wait_dur, read.next()) => next.map_err(|_| ()),
             _ = PROBE.notified(), if !ping_out => Err(()),
         };
         // Anything that arrives proves the socket alive, the pong included.
@@ -1246,12 +1471,18 @@ async fn connect_and_stream(chatroom_id: u64, channel_id: Option<u64>, channel_k
             // Idle, or the app came back: a Pusher ping. Still unanswered at
             // the pong deadline, the socket is dead and the caller reconnects.
             Err(()) => {
+                if !sub_confirmed && Instant::now() >= sub_deadline {
+                    return Err(anyhow!(
+                        "chatroom subscription {} timed out without confirmation",
+                        chatroom_channel
+                    ));
+                }
                 if ping_out {
                     log::warn!("[Kick] {} sent nothing back in {}s after a ping; reconnecting", channel_key, PONG_TIMEOUT_SECS);
                     return Ok(());
                 }
                 let ping = json!({ "event": "pusher:ping", "data": {} });
-                if write.send(Message::text(ping.to_string())).await.is_err() {
+                if send_ws_with_timeout(&mut write, Message::text(ping.to_string())).await.is_err() {
                     return Ok(());
                 }
                 ping_out = true;
@@ -1261,20 +1492,54 @@ async fn connect_and_stream(chatroom_id: u64, channel_id: Option<u64>, channel_k
                 let Ok(frame) = serde_json::from_str::<Value>(&txt) else {
                     continue;
                 };
+                if !sub_confirmed && is_chatroom_sub_confirmed(&frame, &chatroom_channel) {
+                    sub_confirmed = true;
+                }
                 match frame.get("event").and_then(|e| e.as_str()).unwrap_or("") {
+                    "pusher:connection_established" => {
+                        if let Some(data) = parse_pusher_data(&frame) {
+                            if let Some(secs) = data.get("activity_timeout").and_then(|v| v.as_u64()) {
+                                // Ping slightly ahead of Pusher's advertised idle timeout.
+                                idle_secs = secs.saturating_sub(15).clamp(30, READ_TIMEOUT_SECS);
+                            }
+                        }
+                    }
+                    "pusher_internal:subscription_succeeded" | "pusher:subscription_succeeded" => {
+                        // Already marked `sub_confirmed` above when channel matches.
+                    }
                     "pusher:ping" => {
                         let pong = json!({ "event": "pusher:pong", "data": {} });
-                        let _ = write.send(Message::text(pong.to_string())).await;
+                        if send_ws_with_timeout(&mut write, Message::text(pong.to_string())).await.is_err() {
+                            return Ok(());
+                        }
                     }
                     "pusher:error" => {
-                        log::warn!("[Kick] pusher error: {}", frame.get("data").unwrap_or(&Value::Null));
-                    }
-                    "pusher:subscription_error" => {
+                        let code = pusher_error_code(&frame);
+                        let frame_ch = frame.get("channel").and_then(|c| c.as_str());
                         log::warn!(
-                            "[Kick] subscription refused on {}: {}",
-                            frame.get("channel").and_then(|c| c.as_str()).unwrap_or("?"),
+                            "[Kick] pusher error on {} (code={:?}, ch={:?}): {}",
+                            channel_key,
+                            code,
+                            frame_ch,
                             frame.get("data").unwrap_or(&Value::Null)
                         );
+                        if code.is_some_and(|c| (4000..4100).contains(&c)) {
+                            *pusher_app_cache().lock().unwrap() = None;
+                        }
+                        if is_fatal_pusher_error(code, sub_confirmed, frame_ch, &chatroom_channel) {
+                            return Err(anyhow!("pusher error {:?} on {}", code, channel_key));
+                        }
+                    }
+                    "pusher:subscription_error" => {
+                        let ch = frame.get("channel").and_then(|c| c.as_str()).unwrap_or("?");
+                        log::warn!(
+                            "[Kick] subscription refused on {}: {}",
+                            ch,
+                            frame.get("data").unwrap_or(&Value::Null)
+                        );
+                        if ch == chatroom_channel || ch == "?" {
+                            return Err(anyhow!("chatroom subscription refused on {}", ch));
+                        }
                     }
                     "App\\Events\\ChatMessageEvent" => {
                         if let Some(msg) = parse_chat_message(&frame, channel_key) {
@@ -1364,7 +1629,9 @@ async fn connect_and_stream(chatroom_id: u64, channel_id: Option<u64>, channel_k
                 }
             }
             Ok(Some(Ok(Message::Ping(p)))) => {
-                let _ = write.send(Message::Pong(p)).await;
+                if send_ws_with_timeout(&mut write, Message::Pong(p)).await.is_err() {
+                    return Ok(());
+                }
             }
             Ok(Some(Ok(Message::Close(frame)))) => {
                 // Pusher's 4000-4099 closes are app-level refusals (retired key,
@@ -1555,6 +1822,7 @@ fn parse_chat_message(frame: &Value, channel_key: &str) -> Option<ChatMessage> {
                 parent_user_id: parent_id,
                 parent_user_login: parent_name.to_lowercase(),
                 parent_shown_name: String::new(),
+                parent_color: String::new(),
             }
         })
     } else {
@@ -1729,10 +1997,25 @@ fn parse_subscription(frame: &Value, channel_key: &str) -> Option<ChatMessage> {
     let (msg_id, system_msg) = if months > 1 {
         (
             "resub",
-            format!("{} subscribed for {} months!", username, months),
+            i18n::t_args(
+                "rs-kick-resub",
+                &[
+                    ("user", FluentValue::from(username.as_str())),
+                    (
+                        "months",
+                        FluentValue::from(i64::try_from(months).unwrap_or(i64::MAX)),
+                    ),
+                ],
+            ),
         )
     } else {
-        ("sub", format!("{} subscribed!", username))
+        (
+            "sub",
+            i18n::t_args(
+                "rs-kick-sub",
+                &[("user", FluentValue::from(username.as_str()))],
+            ),
+        )
     };
     let mut msg = build_event_message(channel_key, &username, msg_id, &system_msg, &user_id);
     // Carry the cumulative months in the Twitch tag vocabulary so the activity feed's
@@ -1755,7 +2038,7 @@ fn parse_gifted_subs(frame: &Value, channel_key: &str) -> Option<ChatMessage> {
     let data: Value = serde_json::from_str(frame.get("data")?.as_str()?).ok()?;
     let gifter = name_from(data.get("gifter_username"))
         .or_else(|| name_from(data.get("gifter")))
-        .unwrap_or_else(|| "Anonymous".to_string());
+        .unwrap_or_else(|| i18n::t("rs-kick-anonymous"));
     let recipients: Vec<String> = data
         .get("gifted_usernames")
         .or_else(|| data.get("giftees"))
@@ -1769,12 +2052,27 @@ fn parse_gifted_subs(frame: &Value, channel_key: &str) -> Option<ChatMessage> {
     let (msg_id, system_msg) = if recipients.len() == 1 {
         (
             "subgift",
-            format!("{} gifted a subscription to {}!", gifter, recipients[0]),
+            i18n::t_args(
+                "rs-kick-sub-gift-single",
+                &[
+                    ("gifter", FluentValue::from(gifter.as_str())),
+                    ("user", FluentValue::from(recipients[0].as_str())),
+                ],
+            ),
         )
     } else {
         (
             "submysterygift",
-            format!("{} gifted {} subscriptions!", gifter, recipients.len()),
+            i18n::t_args(
+                "rs-kick-sub-gift-multi",
+                &[
+                    ("gifter", FluentValue::from(gifter.as_str())),
+                    (
+                        "count",
+                        FluentValue::from(i64::try_from(recipients.len()).unwrap_or(i64::MAX)),
+                    ),
+                ],
+            ),
         )
     };
     // The gifter is the actor on this row, so their id (when the payload carries
@@ -2041,7 +2339,7 @@ fn parse_badges(identity: Option<&Value>, slug: &str) -> Vec<Badge> {
     let subs = sub_badges_cache()
         .lock()
         .ok()
-        .and_then(|m| m.get(&slug.to_lowercase()).cloned());
+        .and_then(|mut m| m.get(&slug.to_lowercase()).cloned());
 
     // (sort_order, Badge). Kick renders the MERGED set of `badges` (role badges)
     // and `badges_v2` (level / gamification art) ordered by each entry's
@@ -2102,7 +2400,13 @@ fn parse_badges(identity: Option<&Value>, slug: &str) -> Vec<Badge> {
             // Friendly tooltip: "Level 16" when the metadata carries a level.
             let level = b.pointer("/metadata/level").and_then(|l| l.as_u64());
             let title = match (name, level) {
-                ("level", Some(n)) => format!("Level {}", n),
+                ("level", Some(n)) => i18n::t_args(
+                    "rs-kick-badge-level",
+                    &[(
+                        "level",
+                        FluentValue::from(i64::try_from(n).unwrap_or(i64::MAX)),
+                    )],
+                ),
                 _ => name.to_string(),
             };
             ordered.push((
@@ -2147,7 +2451,7 @@ pub(crate) fn sub_badge_or_lowest(subs: &[(u32, String)], months: u32) -> Option
 /// The Kick channel `slug`'s custom subscriber art from the resolve cache, as
 /// `sub_badge_or_lowest` picks it.
 pub fn sub_badge_art(slug: &str, months: u32) -> Option<String> {
-    let subs = sub_badges_cache().lock().ok().and_then(|m| m.get(&slug.to_lowercase()).cloned())?;
+    let subs = sub_badges_cache().lock().ok().and_then(|mut m| m.get(&slug.to_lowercase()).cloned())?;
     sub_badge_or_lowest(&subs, months)
 }
 
@@ -2178,6 +2482,7 @@ fn parse_segments(content: &str, slug: &str) -> (Vec<MessageSegment>, String) {
                     modifier_flags: None,
                     is_personal: None,
                     local_path: None,
+                    is_unlisted: false,
                 });
                 plain.push_str(name);
             } else {
@@ -2229,6 +2534,7 @@ fn push_text_run(segments: &mut Vec<MessageSegment>, plain: &mut String, text: &
                     modifier_flags: None,
                     is_personal: None,
                     local_path: None,
+                    is_unlisted: e.is_unlisted,
                 });
             }
             None => buf.push_str(&word),
@@ -2278,6 +2584,141 @@ mod tests {
         let (segs, plain) = parse_segments("just talking", "test");
         assert_eq!(plain, "just talking");
         assert_eq!(segs.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod playback_freshness_tests {
+    use super::*;
+    use base64::Engine as _;
+
+    fn jwt(payload: &str) -> String {
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload);
+        format!("eyJhbGciOiJFUzM4NCJ9.{}.c2ln", body)
+    }
+
+    fn master(token: &str) -> String {
+        format!(
+            "https://abc.us-west-2.playback.live-video.net/api/video/v1/us-west-2.1.channel.x.m3u8?token={}&player_version=1.0",
+            token
+        )
+    }
+
+    fn meta_with(playback_url: Option<&str>) -> KickChannelMeta {
+        KickChannelMeta {
+            is_live: true,
+            playback_url: playback_url.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_signed_url_is_fresh_until_shortly_before_its_exp() {
+        let stamped_at = Instant::now();
+        let stamped = Some(stamped_at);
+        let now = stamped_at + Duration::from_secs(600);
+        assert!(playback_is_fresh(stamped, Some(10_000), now, 9_000));
+        assert!(!playback_is_fresh(stamped, Some(10_000), now, 10_000 - PLAYBACK_EXP_MARGIN_SECS));
+        assert!(!playback_is_fresh(stamped, Some(10_000), now, 12_000));
+    }
+
+    #[test]
+    fn without_an_exp_a_url_is_fresh_for_the_fallback_window() {
+        let stamped = Some(Instant::now());
+        let soon_after = stamped.unwrap() + Duration::from_secs(5);
+        let past_window = stamped.unwrap() + PLAYBACK_FRESH_FALLBACK + Duration::from_secs(1);
+        assert!(playback_is_fresh(stamped, None, soon_after, 0));
+        assert!(!playback_is_fresh(stamped, None, past_window, 0));
+    }
+
+    #[test]
+    fn an_unstamped_entry_is_never_fresh() {
+        assert!(!playback_is_fresh(None, Some(u64::MAX), Instant::now(), 0));
+        assert!(!playback_is_fresh(None, None, Instant::now(), 0));
+    }
+
+    #[test]
+    fn reads_exp_from_the_signed_master_url() {
+        let url = master(&jwt(r#"{"aws:channel-arn":"arn","exp":1765300000}"#));
+        assert_eq!(signed_url_expiry(&url), Some(1_765_300_000));
+    }
+
+    #[test]
+    fn a_malformed_or_missing_jwt_has_no_exp() {
+        assert_eq!(jwt_exp("not-a-jwt"), None);
+        assert_eq!(jwt_exp("a.b"), None);
+        assert_eq!(jwt_exp("a.!!!.c"), None);
+        assert_eq!(jwt_exp(&format!("{}.extra", jwt(r#"{"exp":5}"#))), None);
+        assert_eq!(jwt_exp(&jwt("not json")), None);
+        assert_eq!(jwt_exp(&jwt(r#"{"sub":"x"}"#)), None);
+        assert_eq!(jwt_exp(&jwt(r#"{"exp":"soon"}"#)), None);
+        assert_eq!(signed_url_expiry(&master("plain")), None);
+        assert_eq!(signed_url_expiry("not a url"), None);
+    }
+
+    #[test]
+    fn a_stale_cached_playback_url_is_resolved_again() {
+        let meta = meta_with(Some("https://example.test/master.m3u8"));
+        assert!(cached_meta_usable(&meta, true, true));
+        assert!(!cached_meta_usable(&meta, true, false));
+        assert!(!cached_meta_usable(&meta_with(None), true, true));
+    }
+
+    #[test]
+    fn without_require_playback_any_cached_entry_is_used() {
+        assert!(cached_meta_usable(&meta_with(None), false, false));
+        assert!(cached_meta_usable(&meta_with(Some("https://example.test/m.m3u8")), false, false));
+    }
+
+    #[test]
+    fn committing_meta_stamps_it_and_invalidating_clears_the_stamp() {
+        let slug = "freshness-stamp-test";
+        assert_eq!(meta_stamp(slug), None);
+        commit_resolved(
+            slug,
+            ResolvedChannel {
+                chatroom_id: 1,
+                sub_badges: Vec::new(),
+                meta: Some(meta_with(Some("https://example.test/master.m3u8"))),
+                chatroom_settings: None,
+            },
+        );
+        assert!(meta_stamp(slug).is_some());
+        assert!(channel_meta(slug).is_some());
+
+        invalidate_meta("Freshness-Stamp-Test");
+        assert_eq!(meta_stamp(slug), None);
+        assert!(channel_meta(slug).is_none());
+    }
+
+    #[test]
+    fn channels_resolved_without_a_chat_are_forgotten_and_an_open_chats_is_kept() {
+        let mut metas = crate::utils::capped::capped_at::<KickChannelMeta>(8);
+        kick_emotes::open("meta-cap-open");
+        put_keeping(&mut metas, "meta-cap-open".into(), meta_with(None), kick_emotes::is_open);
+        for i in 0..40 {
+            put_keeping(&mut metas, format!("meta-cap-{i}"), meta_with(None), kick_emotes::is_open);
+        }
+        kick_emotes::release("meta-cap-open");
+        assert_eq!(metas.len(), 8);
+        assert!(metas.contains("meta-cap-open"), "sending needs it as long as the chat is open");
+        assert!(metas.contains("meta-cap-39") && !metas.contains("meta-cap-0"));
+        assert_eq!(kick_meta_cache().lock().unwrap().cap().get(), crate::utils::capped::CAP);
+    }
+
+    #[test]
+    fn a_resolve_without_meta_leaves_no_stamp() {
+        let slug = "freshness-no-meta-test";
+        commit_resolved(
+            slug,
+            ResolvedChannel {
+                chatroom_id: 1,
+                sub_badges: Vec::new(),
+                meta: None,
+                chatroom_settings: None,
+            },
+        );
+        assert_eq!(meta_stamp(slug), None);
     }
 }
 
@@ -2587,7 +3028,7 @@ fn kick_slug_spellings(name: &str) -> Vec<String> {
 pub async fn resolve_slug(name: &str) -> Result<String, String> {
     let name = name.trim().trim_start_matches('@').to_ascii_lowercase();
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-        return Err("That isn't a Kick channel name.".to_string());
+        return Err(i18n::t("rs-kick-invalid-channel-name"));
     }
     let mut unreachable = false;
     for spelling in kick_slug_spellings(&name) {
@@ -2600,7 +3041,10 @@ pub async fn resolve_slug(name: &str) -> Result<String, String> {
     if unreachable {
         Ok(name)
     } else {
-        Err(format!("No Kick channel called \"{}\". Check the spelling.", name))
+        Err(i18n::t_args(
+            "rs-kick-channel-not-found",
+            &[("name", FluentValue::from(name.as_str()))],
+        ))
     }
 }
 
@@ -2757,5 +3201,35 @@ mod roomstate_tests {
         assert_eq!(out["subs_only"], false);
         assert_eq!(out["followers_only"], -1);
         assert_eq!(out["emote_only"], false);
+    }
+
+    #[test]
+    fn pusher_error_code_reads_object_and_encoded_string_payloads() {
+        let obj = serde_json::json!({ "event": "pusher:error", "data": { "code": 4001, "message": "App key not found" } });
+        let txt = serde_json::json!({ "event": "pusher:error", "data": "{\"code\":4200,\"message\":\"reconnect\"}" });
+        assert_eq!(pusher_error_code(&obj), Some(4001));
+        assert_eq!(pusher_error_code(&txt), Some(4200));
+    }
+
+    #[test]
+    fn pusher_internal_subscription_succeeded_and_error_classification() {
+        let wire = serde_json::json!({
+            "event": "pusher_internal:subscription_succeeded",
+            "channel": "chatrooms.12345.v2",
+            "data": "{}"
+        });
+        assert!(is_chatroom_sub_confirmed(&wire, "chatrooms.12345.v2"));
+        assert!(!is_chatroom_sub_confirmed(&wire, "chatrooms.99999.v2"));
+        let aux = serde_json::json!({
+            "event": "pusher_internal:subscription_succeeded",
+            "channel": "channel.12345",
+            "data": "{}"
+        });
+        assert!(!is_chatroom_sub_confirmed(&aux, "chatrooms.12345.v2"));
+        assert!(is_fatal_pusher_error(Some(4001), true, None, "chatrooms.12345.v2"));
+        assert!(is_fatal_pusher_error(Some(4200), true, None, "chatrooms.12345.v2"));
+        assert!(!is_fatal_pusher_error(Some(4301), true, Some("channel.12345"), "chatrooms.12345.v2"));
+        assert!(!is_fatal_pusher_error(None, true, None, "chatrooms.12345.v2"));
+        assert!(is_fatal_pusher_error(None, false, None, "chatrooms.12345.v2"));
     }
 }

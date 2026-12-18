@@ -16,6 +16,8 @@ import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore, ensureHomeSnapshotSync } from '../../stores/AppStore';
+import { initStreamQueueListener } from '../../stores/streamQueueStore';
+import { ensureCosmeticsClosetStarted } from '../../stores/cosmeticsClosetStore';
 import {
   handleSeventvCosmeticUpdate,
   handleSeventvEmoteSetUpdate,
@@ -40,7 +42,7 @@ import {
   stableNotifyId,
   syncBackgroundChecks,
 } from '../notifications';
-import { bootNowMs, consumePendingTap } from '../nativeBridge';
+import { bootNowMs, consumePendingTap, refreshAndroidWidgets } from '../nativeBridge';
 import { openWhisperByKey } from '../whispers/whisperInbox';
 import { createPhoneLinkDoors, openInboundLink } from '../../utils/inboundLinkOpen';
 import { installHeldLinkRelease, installWarmTaps, makePhoneLinkDeps, phoneShouldHold } from './phoneLinkDeps';
@@ -49,10 +51,19 @@ import { noticeHidden } from '../../utils/notices';
 import { openMentionById } from '../mentions/mentionInbox';
 import { applyPlaybackAdapt, watchNetworkKind, type PlaybackAdapt } from '../player/linkAdapt';
 import { useFollowsStore, type ProviderStreamRow } from '../../stores/followsStore';
+import { useChatTabsStore } from '../chat/chatTabsStore';
+import { useMobileNavStore } from '../navStore';
+import {
+  dispatchMobileStreamnookUserAlert,
+  jumpMobileStreamnookAlert,
+  listenWindowStreamnookUserAlert,
+} from '../../components/inbox/streamnookUserAlertDispatch';
+import { playNotificationSound } from '../../utils/notificationSound';
 import type { ProviderFollow } from '../../types';
 import type { ProviderId } from '../../types/providers';
 import { streamProvider } from '../../utils/streamProvider';
 import { Logger } from '../../utils/logger';
+import { t as translate } from '../../i18n';
 import { SENDER_ID, SETTINGS_UPDATED_EVENT, type SettingsUpdatedPayload } from '../../utils/settingsBroadcast';
 
 export function useMobileBoot(): void {
@@ -85,6 +96,9 @@ export function useMobileBoot(): void {
       if (isMounted) cleanupFunctions.push(fn);
       else fn();
     };
+
+    addCleanup(initStreamQueueListener());
+    ensureCosmeticsClosetStarted();
 
     // False until a settings read has actually succeeded. A failed read must
     // not stop the boot (every listener below would go missing with it), but
@@ -174,12 +188,17 @@ export function useMobileBoot(): void {
       // paint on frame one. Mirrors the desktop block in App.tsx.
       const { currentUser, isAuthenticated } = useAppStore.getState();
       if (isAuthenticated && currentUser?.user_id) {
-        const { registerOwnCosmeticAccounts, revalidateOwnCosmetics, getFullProfileWithFallback } =
-          await import('../../services/cosmeticsCache');
-        const { seedOwnIdentitiesFromCache, getResolvedIdentity, getIdentityWithCache } =
-          await import('../../services/identityService');
-        const { registerOwnAtmospheres } = await import('../../stores/chatUserStore');
-        const { listAccounts } = await import('../../services/accountService');
+        const [
+          { registerOwnCosmeticAccounts, revalidateOwnCosmetics, getFullProfileWithFallback },
+          { seedOwnIdentitiesFromCache, getResolvedIdentity, getIdentityWithCache },
+          { registerOwnAtmospheres },
+          { listAccounts },
+        ] = await Promise.all([
+          import('../../services/cosmeticsCache'),
+          import('../../services/identityService'),
+          import('../../stores/chatUserStore'),
+          import('../../services/accountService'),
+        ]);
         const selfId = currentUser.user_id;
         const selfLogin = currentUser.login || currentUser.username;
 
@@ -223,62 +242,47 @@ export function useMobileBoot(): void {
         }
       }
 
-      // Live 7TV emote-set updates + cosmetics pushed from the Rust EventAPI socket.
-      await addListener<EmoteSetUpdatePayload>('7tv://emote-set-update', (event) => {
-        void handleSeventvEmoteSetUpdate(event.payload);
-      });
-      await addListener<CosmeticUpdatePayload>('7tv://cosmetic-update', (event) => {
-        void handleSeventvCosmeticUpdate(event.payload);
-      });
-
-      // Ad auto-pivot: backend re-resolved a clean player URL; applying it
-      // changes streamUrl, which the mobile hls engine reloads from.
-      await addListener<{ url: string; region?: string; channel?: string }>('ad-pivot', (event) => {
-        const { url, region } = event.payload;
-        if (url) useAppStore.getState().applyAdPivot(url, region);
-      });
-
-      // The core's link governor moved the rendition or the cushion (a phone
-      // on a poor link). A URL means the relay restarted and the player
-      // reloads on it; otherwise the engine picks the cushion up by itself.
-      await addListener<PlaybackAdapt>('playback-adapt', (event) => {
-        applyPlaybackAdapt(event.payload);
-      });
+      await Promise.all([
+        addListener<EmoteSetUpdatePayload>('7tv://emote-set-update', (event) => {
+          void handleSeventvEmoteSetUpdate(event.payload);
+        }),
+        addListener<CosmeticUpdatePayload>('7tv://cosmetic-update', (event) => {
+          void handleSeventvCosmeticUpdate(event.payload);
+        }),
+        addListener<{ url: string; region?: string; channel?: string; mode?: string; entitled?: boolean }>('ad-pivot', (event) => {
+          const { url, region, mode, entitled } = event.payload;
+          if (url) useAppStore.getState().applyAdPivot(url, region, { mode, entitled });
+        }),
+        addListener<PlaybackAdapt>('playback-adapt', (event) => {
+          applyPlaybackAdapt(event.payload);
+        }),
+      ]);
       // Phone Auto starts no higher than cellular carries: Rust hears the
       // network kind now and on every change.
       addCleanup(watchNetworkKind());
 
-      // Follow/unfollow actions elsewhere ask the shell to refresh the list.
-      await addListener<void>('refresh-following-list', () => {
-        void useAppStore.getState().loadFollowedStreams();
-      });
-
-      // Kick follows. The app keeps its own list (Kick exposes none to us) and
-      // Rust's provider_live_service owns liveness, pushing provider-live-update.
-      // The initial pull only paints what it already knows. Mirrors App.tsx.
-      void useFollowsStore.getState().hydrate();
-      void useFollowsStore.getState().refreshLive();
-      await addListener<{ provider: ProviderId; streams: ProviderStreamRow[] }>(
-        'provider-live-update',
-        (event) => {
-          useFollowsStore.getState().setProviderLive(event.payload.provider, event.payload.streams ?? []);
-        },
-      );
-      // Rust re-read the Kick follow list (a follow made on kick.com).
-      await addListener<{ follows: ProviderFollow[] }>('provider-follows-changed', (event) => {
-        useFollowsStore.setState({ follows: event.payload.follows ?? [] });
-      });
-      // The Kick stream being watched ended, reported the moment the backend
-      // learns it. Without this the player froze on its last frame until the
-      // slower liveness poll agreed. Same match as desktop.
-      await addListener<{ provider: ProviderId; channel: string }>('provider-stream-offline', (event) => {
-        const watching = useAppStore.getState().currentStream;
-        if (!watching) return;
-        const sameChannel =
-          (watching.user_login || '').toLowerCase() === (event.payload.channel || '').toLowerCase();
-        if (streamProvider(watching) !== event.payload.provider || !sameChannel) return;
-        void useAppStore.getState().handleStreamOffline();
-      });
+      await Promise.all([
+        addListener<void>('refresh-following-list', () => {
+          void useAppStore.getState().loadFollowedStreams();
+        }),
+        addListener<{ provider: ProviderId; streams: ProviderStreamRow[] }>(
+          'provider-live-update',
+          (event) => {
+            useFollowsStore.getState().setProviderLive(event.payload.provider, event.payload.streams ?? []);
+          },
+        ),
+        addListener<{ follows: ProviderFollow[] }>('provider-follows-changed', (event) => {
+          useFollowsStore.setState({ follows: event.payload.follows ?? [] });
+        }),
+        addListener<{ provider: ProviderId; channel: string }>('provider-stream-offline', (event) => {
+          const watching = useAppStore.getState().currentStream;
+          if (!watching) return;
+          const sameChannel =
+            (watching.user_login || '').toLowerCase() === (event.payload.channel || '').toLowerCase();
+          if (streamProvider(watching) !== event.payload.provider || !sameChannel) return;
+          void useAppStore.getState().handleStreamOffline();
+        }),
+      ]);
 
       // ---- System notifications -------------------------------------------
       //
@@ -403,56 +407,116 @@ export function useMobileBoot(): void {
       // notification ids this listener never had, and the Rust 60s poll that
       // fed this event no longer runs on Android at all.
 
+      try {
+        addCleanup(
+          await listenWindowStreamnookUserAlert((alert) => {
+            const appState = useAppStore.getState();
+            const navState = useMobileNavStore.getState();
+            dispatchMobileStreamnookUserAlert({
+              alert,
+              isVisible: document.visibilityState === 'visible',
+              inPip: navState.inPip,
+              addToast: appState.addToast,
+              playSound: playNotificationSound,
+              soundVolume: appState.settings.live_notifications?.sound_volume,
+              jumpMobileChannel: (target) => {
+                const current = useAppStore.getState();
+                const chatTabs = useChatTabsStore.getState();
+                jumpMobileStreamnookAlert(target, {
+                  isWatching: Boolean(current.currentStream),
+                  tabs: chatTabs.tabs,
+                  setActiveTab: chatTabs.setActive,
+                  startStream: (openKey) => {
+                    void current.startStream(openKey);
+                  },
+                });
+              },
+            });
+          }),
+        );
+      } catch (e) {
+        Logger.warn('[MobileBoot] Failed to set up listener for StreamNook user alerts:', e);
+      }
+
       // Badges arrive as an ARRAY, since the scanner can surface several at
       // once. One notification each; there are rarely more than a couple. The
       // id is the same key the background worker hashes, so however many lanes
       // see a badge, the shade holds one row for it.
-      await addListener<
-        Array<{
-          badge_set_id?: string;
-          badge_version?: string;
-          badge_name: string;
-          badge_image_url?: string;
-          badge_description?: string;
-        }>
-      >('badge-notification', (event) => {
-        const prefs = notifyPrefs();
-        if (prefs?.enabled === false || prefs?.show_badge_notifications === false) return;
-        for (const badge of event.payload ?? []) {
-          void postSystemNotification({
-            id: stableNotifyId(`badge:${badge.badge_set_id}-v${badge.badge_version}`),
-            title: `New badge: ${badge.badge_name}`,
-            body: badge.badge_description,
-            channelId: NOTIFY_CHANNEL.badges,
-          });
-        }
-      });
-
-      await addListener<{ drop_name?: string; campaign_name?: string }>('drop-ready', (event) => {
-        const prefs = notifyPrefs();
-        if (prefs?.enabled === false || prefs?.show_drops_notifications === false) return;
-        const d = event.payload;
-        void postSystemNotification({
-          title: 'Drop ready to claim',
-          body: [d?.drop_name, d?.campaign_name].filter(Boolean).join(' · ') || undefined,
-          channelId: NOTIFY_CHANNEL.drops,
-        });
-      });
-
-      await addListener<{ benefit_name?: string; campaign_name?: string }>(
-        'drop-claimed',
-        (event) => {
+      await Promise.all([
+        addListener<
+          Array<{
+            badge_set_id?: string;
+            badge_version?: string;
+            badge_name: string;
+            badge_image_url?: string;
+            badge_description?: string;
+          }>
+        >('badge-notification', (event) => {
+          const prefs = notifyPrefs();
+          if (prefs?.enabled === false || prefs?.show_badge_notifications === false) return;
+          for (const badge of event.payload ?? []) {
+            void postSystemNotification({
+              id: stableNotifyId(`badge:${badge.badge_set_id}-v${badge.badge_version}`),
+              title: translate('m-use-mobile-boot-new-badge', { name: badge.badge_name }),
+              body: badge.badge_description,
+              channelId: NOTIFY_CHANNEL.badges,
+            });
+          }
+        }),
+        addListener<{ drop_name?: string; campaign_name?: string }>('drop-ready', (event) => {
           const prefs = notifyPrefs();
           if (prefs?.enabled === false || prefs?.show_drops_notifications === false) return;
-          if (noticeHidden(prefs, 'drop_claimed')) return;
           const d = event.payload;
           void postSystemNotification({
-            title: 'Drop claimed',
-            body: [d?.benefit_name, d?.campaign_name].filter(Boolean).join(' · ') || undefined,
+            title: translate('m-use-mobile-boot-drop-ready'),
+            body: [d?.drop_name, d?.campaign_name].filter(Boolean).join(' · ') || undefined,
             channelId: NOTIFY_CHANNEL.drops,
           });
-        },
-      );
+        }),
+        addListener<{ benefit_name?: string; campaign_name?: string }>(
+          'drop-claimed',
+          (event) => {
+            const prefs = notifyPrefs();
+            if (prefs?.enabled === false || prefs?.show_drops_notifications === false) return;
+            if (noticeHidden(prefs, 'drop_claimed')) return;
+            const d = event.payload;
+            void postSystemNotification({
+              title: translate('m-use-mobile-boot-drop-claimed'),
+              body: [d?.benefit_name, d?.campaign_name].filter(Boolean).join(' · ') || undefined,
+              channelId: NOTIFY_CHANNEL.drops,
+            });
+          },
+        ),
+      ]);
+
+      // Keep placed Android Home Screen widgets fresh whenever badge, emote,
+      // drops, auth, or locale state changes (debounced 2 s; no-op at 0 widgets).
+      let widgetTimer: ReturnType<typeof setTimeout> | null = null;
+      const scheduleWidgetRefresh = () => {
+        if (widgetTimer !== null) clearTimeout(widgetTimer);
+        widgetTimer = setTimeout(() => {
+          widgetTimer = null;
+          refreshAndroidWidgets();
+        }, 2_000);
+      };
+      addCleanup(() => {
+        if (widgetTimer !== null) {
+          clearTimeout(widgetTimer);
+          widgetTimer = null;
+        }
+      });
+      scheduleWidgetRefresh();
+      await Promise.all([
+        addListener('badge-standing-changed', scheduleWidgetRefresh),
+        addListener('emote-standing-changed', scheduleWidgetRefresh),
+        addListener('watch-drops://changed', scheduleWidgetRefresh),
+        addListener('drop-ready', scheduleWidgetRefresh),
+        addListener('drop-claimed', scheduleWidgetRefresh),
+        addListener('twitch-login-complete', scheduleWidgetRefresh),
+        addListener('drops-login-complete', scheduleWidgetRefresh),
+        addListener('account-roster-changed', scheduleWidgetRefresh),
+        addListener('app-locale-changed', scheduleWidgetRefresh),
+      ]);
 
       // Supabase presence + the server-driven registries (membership, cosmetics
       // catalog + ownership, atmospheres). Without these the cosmetics surfaces

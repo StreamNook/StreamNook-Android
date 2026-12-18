@@ -88,7 +88,11 @@ vi.mock('../rewards/MobileEvolution', () => ({ MobileEvolution: () => null }));
 vi.mock('../rewards/BadgeSortMenu', () => ({ BadgeSortMenu: () => null }));
 vi.mock('../rewards/WatchPlaceCards', () => ({ PlaceCategoryCard: () => null, PlaceChannelCard: () => null }));
 vi.mock('../ui/ScreenHeader', () => ({ ScreenHeader: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
-vi.mock('../ui/TitleControls', () => ({ TitleSegments: () => null }));
+vi.mock('../ui/TitleControls', () => ({
+  TitleSegments: () => null,
+  TitleCapsule: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock('../ui/PlatformMenu', () => ({ TitleMenu: () => null }));
 vi.mock('../ui/PullToRefresh', () => ({ PullToRefresh: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock('../ui/SearchField', () => ({ SearchField: () => null }));
 vi.mock('../ui/SettleIn', () => ({
@@ -104,7 +108,8 @@ vi.mock('../../services/watchPlaces', () => ({ resolveWatchPlaces: () => new Pro
 
 import { RewardsScreen } from './RewardsScreen';
 import { useMobileNavStore } from '../navStore';
-import { BADGE_LOAD_FAILED_TEXT, BADGE_NOT_FOUND_TEXT } from '../../utils/badgeLinkOpen';
+import { BADGE_LOAD_FAILED_KEY, BADGE_NOT_FOUND_KEY } from '../../utils/badgeLinkOpen';
+import { t } from '../../i18n';
 
 const tile = (key: string, title: string) => ({
   key,
@@ -214,7 +219,6 @@ afterEach(async () => {
 const plainReads = () => spies.loadGallery.mock.calls.filter((call) => call[1] === false).length;
 
 describe('a badge link opens at once', () => {
-  // Fails if the sheet waits for the read, or the placeholder and the tile do not share the art box and title line.
   it('shows the placeholder at once, and a cached hit fills it in place with no refresh and no toast', async () => {
     await mount();
     await openLink('clover/3');
@@ -231,38 +235,35 @@ describe('a badge link opens at once', () => {
     expect(plainReads()).toBe(1);
   });
 
-  // Fails if a miss after the refresh shows a toast or a Try again that cannot help.
   it('a miss, then a refresh, then a miss says not found with no Try again', async () => {
     await mount();
     await openLink('clover/3');
     await settleRead(0, loadedWall([]));
     await settleRefresh(0, true);
     await settleRead(1, loadedWall([]));
-    expect(slot()?.textContent).toBe(BADGE_NOT_FOUND_TEXT);
+    expect(slot()?.textContent).toBe(t(BADGE_NOT_FOUND_KEY));
     expect(tryAgain()).toBeUndefined();
     expect(spies.toast).not.toHaveBeenCalled();
   });
 
-  // Fails if offline reads as "not found", or a refused refresh with a loaded cache reads as failed.
   it('a refused refresh answers from the cached wall: offline is failed, a loaded wall without it is missing', async () => {
     await mount();
     await openLink('clover/3');
     await settleRead(0, OFFLINE);
     await settleRefresh(0, false);
-    expect(slot()?.textContent).toBe(BADGE_LOAD_FAILED_TEXT);
+    expect(slot()?.textContent).toBe(t(BADGE_LOAD_FAILED_KEY));
     expect(tryAgain()).toBeDefined();
     await openLink('other/1');
     await settleRead(1, loadedWall([tile('clover/3', 'Clover')]));
     await settleRefresh(1, false);
-    expect(slot()?.textContent).toBe(BADGE_NOT_FOUND_TEXT);
+    expect(slot()?.textContent).toBe(t(BADGE_NOT_FOUND_KEY));
   });
 
-  // Fails if Try again loses focus, accepts a second press, or its answer cannot fill the sheet.
   it('a thrown read fails with Try again, which reads again, keeps focus and fills in place', async () => {
     await mount();
     await openLink('clover/3');
     await failRead(0);
-    expect(slot()?.textContent).toBe(BADGE_LOAD_FAILED_TEXT);
+    expect(slot()?.textContent).toBe(t(BADGE_LOAD_FAILED_KEY));
     const button = await pressTryAgain();
     expect(wall.getBadgeWall).toHaveBeenCalledTimes(2);
     expect(tryAgain()).toBe(button);
@@ -272,7 +273,6 @@ describe('a badge link opens at once', () => {
     expect(tileShown('Clover')).toBe(true);
   });
 
-  // Fails if a retry's answer opens a sheet the person closed meanwhile.
   it('a retry answer after the sheet was closed writes nothing', async () => {
     await mount();
     await openLink('clover/3');
@@ -287,7 +287,6 @@ describe('a badge link opens at once', () => {
     expect(tileShown('Clover')).toBe(false);
   });
 
-  // Fails if a new link inherits the Try again press made on the sheet before it.
   it('a new link after a Try again shows the loading body, for another key and for the same key', async () => {
     await mount();
     await openLink('clover/3');
@@ -310,7 +309,6 @@ describe('the 6 s limit', () => {
       await vi.advanceTimersByTimeAsync(ms);
     });
 
-  // Fails without the limit, or if the timer refreshes the wall or cancels the read.
   it('a read still pending at 6 s fails the sheet; a late miss writes nothing and a late hit fills it', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await act(async () => root.render(<RewardsScreen />));
@@ -321,7 +319,7 @@ describe('the 6 s limit', () => {
     await tick(5999);
     expect(loadingBody()).toBe(true);
     await tick(1);
-    expect(slot()?.textContent).toBe(BADGE_LOAD_FAILED_TEXT);
+    expect(slot()?.textContent).toBe(t(BADGE_LOAD_FAILED_KEY));
     expect(plainReads()).toBe(0);
     await act(async () => {
       wall.reads[0].resolve(loadedWall([]));
@@ -335,13 +333,13 @@ describe('the 6 s limit', () => {
       wall.reads[1].resolve(loadedWall([]));
     });
     await tick(0);
-    expect(slot()?.textContent).toBe(BADGE_LOAD_FAILED_TEXT);
+    expect(slot()?.textContent).toBe(t(BADGE_LOAD_FAILED_KEY));
     expect(plainReads()).toBe(1);
     await act(async () => {
       useMobileNavStore.getState().openBadgeLink('other/1');
     });
     await tick(6000);
-    expect(slot()?.textContent).toBe(BADGE_LOAD_FAILED_TEXT);
+    expect(slot()?.textContent).toBe(t(BADGE_LOAD_FAILED_KEY));
     await act(async () => {
       wall.reads[2].resolve(loadedWall([tile('other/1', 'Other')]));
     });
@@ -379,7 +377,6 @@ describe('links that close sheets close this one', () => {
     expect(loadingBody()).toBe(true);
   });
 
-  // Fails if a watch link's close leaves the sheet, or the read's late answer reopens it.
   it('a watch link during the read closes the sheet, and the answer writes nothing', async () => {
     await mount();
     await openLink('clover/3');
@@ -393,7 +390,6 @@ describe('links that close sheets close this one', () => {
     expect(tileShown('Clover')).toBe(false);
   });
 
-  // Fails if a badge key left by an earlier link outlives a later category link.
   it('opens nothing on mount after a badge link that a category link replaced', async () => {
     await act(async () => {
       useMobileNavStore.getState().openBadgeLink('a/1');

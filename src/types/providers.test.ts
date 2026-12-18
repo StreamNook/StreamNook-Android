@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { t } from '../i18n';
 import {
   PROVIDER_IDS,
   PROVIDER_WATCH,
@@ -17,9 +18,6 @@ describe('canGridProvider', () => {
     expect(canGridProvider('kick')).toBe(true);
   });
 
-  // YouTube was refused here until youtube_dash was keyed by stream id. The
-  // assertion is flipped rather than deleted: it is the record of that gate
-  // having been deliberately opened.
   it('admits YouTube now that the relay is per-stream', () => {
     expect(PROVIDER_WATCH.youtube.playback).toBe(true);
     expect(canGridProvider('youtube')).toBe(true);
@@ -31,9 +29,6 @@ describe('canGridProvider', () => {
     }
   });
 
-  // TikTok was refused here while its tile cropped a portrait picture to a
-  // strip. Flipped rather than deleted, like YouTube's: the record that the gate
-  // was opened on purpose, once each tile had its own relay session and fit.
   it('admits TikTok now that a tile fits a portrait picture', () => {
     expect(PROVIDER_WATCH.tiktok.playback).toBe(true);
     expect(canGridProvider('tiktok')).toBe(true);
@@ -44,24 +39,22 @@ describe('canGridProvider', () => {
 describe('gridRefusal', () => {
   it('returns null exactly when the provider is allowed', () => {
     for (const p of PROVIDER_IDS) {
-      expect(gridRefusal(p) === null).toBe(canGridProvider(p));
+      expect(gridRefusal(p, t) === null).toBe(canGridProvider(p));
     }
   });
 
   it('gives a non-empty reason for every refused provider', () => {
     for (const p of PROVIDER_IDS.filter((p) => !canGridProvider(p))) {
-      expect(gridRefusal(p)).toBeTruthy();
+      expect(gridRefusal(p, t)).toBeTruthy();
     }
   });
 
   it('has no reason to give for a provider it allows', () => {
-    expect(gridRefusal('youtube')).toBeNull();
+    expect(gridRefusal('youtube', t)).toBeNull();
     expect(GRID_BLOCKED.youtube).toBeUndefined();
   });
 });
 
-// A provider whose playback flips on later must not become grid-eligible by
-// accident. This forces that to be a decision someone makes on purpose.
 describe('the gate cannot widen silently', () => {
   it('every watchable provider is either grid-eligible or explicitly blocked', () => {
     for (const p of WATCHABLE_PROVIDERS) {

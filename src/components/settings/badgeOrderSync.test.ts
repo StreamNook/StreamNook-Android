@@ -5,15 +5,20 @@
 import { describe, expect, it } from 'vitest';
 import { BADGE_TIER_DEFAULT_ORDER, moveTier, swapTiers, type BadgeOrderChangedEvent } from '../../utils/badgeOrder';
 import {
-  HIDDEN_ERROR,
+  HIDDEN_ERROR_KEY,
   HIDDEN_PATH,
-  ORDER_ERROR,
+  ORDER_ERROR_KEY,
   ORDER_PATH,
-  STALE_LINE,
+  STALE_LINE_KEY,
   createBadgeOrderSync,
   drawnShown,
   type SendArgs,
 } from './badgeOrderSync';
+import { t } from '../../i18n';
+
+const HIDDEN_ERROR = t(HIDDEN_ERROR_KEY);
+const ORDER_ERROR = t(ORDER_ERROR_KEY);
+const STALE_LINE = t(STALE_LINE_KEY);
 
 const D = [...BADGE_TIER_DEFAULT_ORDER];
 
@@ -47,7 +52,6 @@ function harness(label = 'main') {
   return { sync, calls, hidden, store, toasts, displays, event: (e: BadgeOrderChangedEvent) => onEvent(e) };
 }
 
-/** Lets the answers' `.then` callbacks run. */
 const settle = () => new Promise<void>((r) => setTimeout(r, 0));
 
 const answer = (outcome: 'applied' | 'unchanged' | 'stale', order: readonly string[], rev: number) => ({

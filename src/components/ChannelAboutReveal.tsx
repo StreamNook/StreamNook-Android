@@ -12,6 +12,7 @@ import { ARMED_DANGER_CLASS } from '../hooks/useConfirmPress';
 import { LiveAlertBell } from './LiveAlertBell';
 import { DonateButton } from './charity/DonateButton';
 import StreamerAboutPanel from './StreamerAboutPanel';
+import { useT } from '../i18n';
 
 interface ChannelAboutRevealProps {
   /** Reveal is available (a real stream is playing, not MultiNook). */
@@ -22,34 +23,28 @@ interface ChannelAboutRevealProps {
   children: ReactNode;
 }
 
-// A smooth tween (not a spring) for the two-state swap. Both layers run the SAME
-// tween, so they stay frame-synced with no overshoot — the seam between video and
-// About never flickers. It still reads as a single snap: the wheel/click flips
-// the state and this just animates cleanly to it.
+// A tween, not a spring: both layers run the same one, so they stay frame-synced
+// with no overshoot and the seam between video and About never flickers.
 const SNAP = { type: 'tween', duration: 0.4, ease: [0.4, 0, 0.2, 1] } as const;
-// Minimum wheel delta to flip states — keeps a stray nudge from triggering.
 const WHEEL_THRESHOLD = 24;
 
 /**
- * Twitch-style channel reveal. Scrolling down over the player snaps an About
- * drawer up from below, pushing the video up and out of view; scrolling up at
- * the top of the About snaps back to the video. It is a magnetized two-state
- * swap (no partial scroll), and the stream KEEPS PLAYING the whole time — the
- * video element is only translated by a CSS transform, never unmounted.
+ * Twitch-style channel reveal: a magnetized two-state swap between the video
+ * and an About drawer. The stream keeps playing the whole time; the video is
+ * only translated by a CSS transform, never unmounted.
  */
 export default function ChannelAboutReveal({ enabled, channelLogin, children }: ChannelAboutRevealProps) {
+  const t = useT();
   const [showAbout, setShowAbout] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const aboutScrollRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  // True when the player area is taller than the ~16:9 video, so there's a black
-  // letterbox bar below it big enough to hold the About hint clear of the stream.
   const [hasBottomBar, setHasBottomBar] = useState(false);
   const currentStream = useAppStore((s) => s.currentStream);
   const playerOverlayButtons = useAppStore((s) => s.settings.player_overlay_buttons);
   // Platform vocabulary: YouTube calls the free relationship "Subscribe" and the
   // paid one "Join", which is the exact inverse of Twitch's wording.
-  const terms = platformTerms(streamProvider(currentStream));
+  const terms = platformTerms(streamProvider(currentStream), t);
   const openStreamerMedia = useAppStore((s) => s.openStreamerMedia);
 
   // Never reveal over a fullscreen stream. Best-effort via the Tauri window
@@ -89,8 +84,6 @@ export default function ChannelAboutReveal({ enabled, channelLogin, children }: 
   // Shift + scroll down, so neither has to be given up for the other.
   const revealOn = useAppStore((s) => scrollAboutRevealOn(s.settings.video_player));
   const revealNeedsShift = useAppStore((s) => aboutRevealNeedsShift(s.settings.video_player));
-  // True only when a plain, unmodified scroll down opens the drawer. That's the
-  // case the small bottom hint pill was designed for.
   const plainScrollReveals = revealOn && !revealNeedsShift;
 
   const active = enabled && !!channelLogin && !isFullscreen;
@@ -122,16 +115,12 @@ export default function ChannelAboutReveal({ enabled, channelLogin, children }: 
     enabled: open,
   });
 
-  // Reset to the stream when the channel changes (render-phase, React's "adjust
-  // state on prop change" pattern — not an effect, so it converges immediately
-  // and avoids the synchronous-setState-in-effect cascade).
   const [shownFor, setShownFor] = useState(channelLogin);
   if (channelLogin !== shownFor) {
     setShownFor(channelLogin);
     if (showAbout) setShowAbout(false);
   }
 
-  // Always open the About at the top.
   useEffect(() => {
     if (open && aboutScrollRef.current) aboutScrollRef.current.scrollTop = 0;
   }, [open]);
@@ -169,8 +158,6 @@ export default function ChannelAboutReveal({ enabled, channelLogin, children }: 
       const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
       if (delta > WHEEL_THRESHOLD) setShowAbout(true);
     } else {
-      // On the About: it scrolls normally; an upward scroll AT THE TOP returns
-      // to the stream.
       const el = aboutScrollRef.current;
       if (el && el.scrollTop <= 0 && e.deltaY < -WHEEL_THRESHOLD) setShowAbout(false);
     }
@@ -180,16 +167,12 @@ export default function ChannelAboutReveal({ enabled, channelLogin, children }: 
     // Stays bound while the About is open regardless of the wheel setting, so
     // scrolling up at the top always returns to the stream.
     <div ref={rootRef} className="group/reveal flex-1 relative overflow-hidden bg-background" onWheel={active && (revealOn || open) ? onWheel : undefined}>
-      {/* Video layer — pushed fully up and out when the About is revealed. The
-          stream keeps playing; this is only a transform. */}
       <motion.div className="absolute inset-0" animate={{ y: open ? '-100%' : '0%' }} transition={SNAP}>
         {children}
       </motion.div>
 
       {active && (
         <>
-          {/* About drawer — rises from below to fully cover the area. Parked
-              off-screen (pointer-events off) until revealed. */}
           <motion.div
             className="absolute inset-0 z-30 flex flex-col bg-background"
             style={{ pointerEvents: open ? 'auto' : 'none' }}
@@ -203,10 +186,8 @@ export default function ChannelAboutReveal({ enabled, channelLogin, children }: 
                 className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-textSecondary transition-colors hover:bg-glass-hover hover:text-textPrimary"
               >
                 <ChevronUp className="h-3.5 w-3.5" />
-                Back to stream
+                {t('channel-about-reveal-back')}
               </button>
-              {/* Channel actions, mirrored from the player overlay so you can act
-                  without leaving the About — including its visibility setting. */}
               <div className="ml-auto flex items-center gap-2">
                 {/* Live alerts, left of Follow so its arrival never moves Follow.
                     py-[7px] around the 14 px icon makes it the 28 px of the text
@@ -277,7 +258,7 @@ export default function ChannelAboutReveal({ enabled, channelLogin, children }: 
                     onClick={() => currentStream && openStreamerMedia(currentStream)}
                     className="flex items-center px-3 py-1.5 glass-button rounded-lg text-xs font-semibold text-textPrimary"
                   >
-                    Clips &amp; VODs
+                    {t('channel-about-reveal-clips-vods')}
                   </button>
                 )}
               </div>
@@ -292,11 +273,8 @@ export default function ChannelAboutReveal({ enabled, channelLogin, children }: 
             </div>
           </motion.div>
 
-          {/* Scroll affordance, pinned to the bottom edge. Only shown when a bottom
-              letterbox bar can hold it (so it never sits over the video). Mounted
-              while the bar exists so it FADES (not pops) with the open/hover swap —
-              opacity-0 while the About is open, and on hover so it never collides
-              with the player's bottom controls (which only appear on hover). */}
+          {/* Only shown when a bottom letterbox bar can hold it, so it never sits
+              over the video. Stays mounted so it fades rather than pops. */}
           {(hasBottomBar || !plainScrollReveals) && (
             <button
               type="button"
@@ -313,7 +291,7 @@ export default function ChannelAboutReveal({ enabled, channelLogin, children }: 
                   : `bottom-16 pointer-events-none opacity-0 ${open ? '' : 'group-hover/reveal:pointer-events-auto group-hover/reveal:opacity-80'}`
               }`}
             >
-              About
+              {t('channel-about-reveal-about')}
               <ChevronDown className="h-3 w-3" />
             </button>
           )}

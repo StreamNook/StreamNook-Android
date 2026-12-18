@@ -3,9 +3,10 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Search, X, Check, Tag as TagIcon, CornerDownLeft } from 'lucide-react';
 import { useCategoryTagSuggestions } from '../../hooks/useCategoryTagSuggestions';
 import { hasTag } from '../../utils/tagFilter';
+import { Rich } from '../../i18n/Rich';
+import { useT } from '../../i18n';
 
 export interface CategorySearchBoxProps {
-    // Text in the box: Rust's tag matches for it drop down below.
     value: string;
     onChange: (value: string) => void;
     // The category whose tags are offered. Rust pools them (the category's own
@@ -14,7 +15,6 @@ export interface CategorySearchBoxProps {
     // Changes whenever the category's loaded streams change, so the list
     // picks up the tags they brought.
     revision: unknown;
-    // Currently active tag filters (chips live in the parent).
     selectedTags: readonly string[];
     onToggleTag: (tag: string) => void;
     placeholder?: string;
@@ -31,6 +31,7 @@ export const CategorySearchBox = ({
     onToggleTag,
     placeholder = '',
 }: CategorySearchBoxProps) => {
+    const t = useT();
     const [isOpen, setIsOpen] = useState(false);
     const containerRef = useRef<HTMLDivElement>(null);
 
@@ -108,7 +109,7 @@ export const CategorySearchBox = ({
                     >
                         <div className="px-3 pt-2 pb-1 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-textSecondary/50">
                             <TagIcon size={11} />
-                            {q ? `Tags matching "${q}"` : 'Suggested tags'}
+                            {q ? t('category-search-box-matching', { query: q }) : t('category-search-box-suggested')}
                         </div>
                         <div className="py-1 max-h-[280px] overflow-y-auto custom-scrollbar">
                             {visibleTags.map((tag) => {
@@ -137,7 +138,13 @@ export const CategorySearchBox = ({
                                 className="w-full text-left px-3 py-2 text-sm flex items-center gap-2 border-t border-white/5 text-textSecondary hover:bg-white/10 hover:text-accent transition-colors outline-none"
                             >
                                 <CornerDownLeft size={13} className="shrink-0" />
-                                <span className="truncate">Filter by tag <span className="font-bold text-textPrimary">"{typedTag}"</span></span>
+                                <span className="truncate">
+                                    <Rich
+                                        id="category-search-box-filter-by-tag"
+                                        args={{ tag: typedTag }}
+                                        tags={{ tag: (c) => <span className="font-bold text-textPrimary">{c}</span> }}
+                                    />
+                                </span>
                             </button>
                         )}
                     </motion.div>
